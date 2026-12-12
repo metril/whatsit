@@ -4,7 +4,7 @@ import { HOMEBOX_ACCOUNT } from "../stubs/homebox.ts";
 import { OIDC_USER } from "../stubs/oidc.ts";
 import { PAPERLESS_ACCOUNT } from "../stubs/paperless.ts";
 import { expect, test } from "./fixtures.ts";
-import { firstStartToConnected, signedOutScreens } from "./journey.ts";
+import { firstStartToConnected, sheetScreens, signedOutScreens } from "./journey.ts";
 
 const none = async () => {};
 
@@ -31,8 +31,9 @@ test("no accessibility violations", async ({ page, env }, info) => {
     checked.push(name);
   };
   await firstStartToConnected(page, env, check);
+  await sheetScreens(page, env, check);
   await signedOutScreens(page, env, check);
-  expect(checked.length).toBeGreaterThanOrEqual(14);
+  expect(checked.length).toBeGreaterThanOrEqual(23);
 });
 
 test("no sideways scrolling", async ({ page, env }) => {
@@ -44,6 +45,7 @@ test("no sideways scrolling", async ({ page, env }) => {
     expect.soft(overflow, `sideways scroll on "${name}"`).toEqual({ page: 0, body: 0 });
   };
   await firstStartToConnected(page, env, check);
+  await sheetScreens(page, env, check);
   await signedOutScreens(page, env, check);
 });
 

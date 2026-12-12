@@ -336,3 +336,63 @@ button, input, select, textarea { font: inherit; color: inherit; }
   .shoot-bottom { grid-row: 2; align-content: end; padding-top: 12px; overflow: auto; }
   .tray { flex-wrap: wrap; overflow: visible; }
 }
+
+/* Home: the big Shoot button and the latest shoots */
+.shoot-button { min-height: 96px; font-size: 2rem; letter-spacing: -0.02em; width: min(100%, 26rem); text-decoration: none; }
+.recent { list-style: none; margin: 0; padding: 0; max-width: 44rem; display: grid; }
+.recent li { border-top: 1px solid var(--line); }
+.recent li:last-child { border-bottom: 1px solid var(--line); }
+.recent a { display: grid; grid-template-columns: 4.5rem 1fr auto; gap: 14px; align-items: center; min-height: 72px; padding-block: 10px; color: inherit; text-decoration: none; }
+.recent a:hover strong { text-decoration: underline; text-underline-offset: 4px; }
+.recent-cover { display: block; width: 4.5rem; height: 3.5rem; padding: 0; overflow: hidden; background: var(--film); box-shadow: none; }
+.recent-cover::before, .recent-cover::after { display: none; }
+.recent-cover img, .recent-none { display: block; width: 100%; height: 100%; object-fit: cover; }
+.recent-text { display: grid; gap: 2px; }
+.recent-count { font-weight: 650; text-align: right; }
+
+/* Contact sheet: black frames on white, charcoal in the dark, red marks for what is chosen */
+.sheet-page { max-width: none; }
+.sheet-layout { display: grid; gap: 28px; align-items: start; }
+.sheet { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 14px; }
+@media (min-width: 900px) { .sheet { grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 26px 18px; } }
+.sheet-item { display: grid; gap: 6px; align-content: start; }
+.sheet-frame { position: relative; display: block; width: 100%; padding: 0 0 4px; border: 0; cursor: pointer; text-align: left; font: inherit; }
+.sheet-frame::before, .sheet-frame::after { margin: 5px 4px; height: 8px; }
+.sheet-frame .film-body.sheet-picture { margin: 0 6px; padding: 0; aspect-ratio: 4 / 3; display: grid; place-items: center; overflow: hidden; background: var(--film); }
+.sheet-picture img, .picture { display: block; width: 100%; height: 100%; object-fit: cover; }
+.frame-note { position: absolute; left: 6px; right: 6px; top: 18px; aspect-ratio: 4 / 3; display: grid; place-items: center; padding: 10px; color: var(--on-film); font-size: .875rem; font-weight: 600; text-align: center; text-wrap: balance; pointer-events: none; }
+.picture-note { display: block; padding: 10px; color: var(--on-film); font-size: .875rem; font-weight: 600; text-align: center; text-wrap: balance; }
+.sheet-frame .film-caption { padding: 4px 10px 0; font-size: .9375rem; min-height: 2rem; align-items: center; }
+.sheet-frame .grease { padding: 0 9px; }
+.sheet-frame .grease svg { stroke-width: 2.5; }
+.sheet-frame:hover { filter: brightness(1.25); }
+.sheet-item[data-selected] .sheet-frame { outline: 3px solid var(--accent); outline-offset: 2px; }
+.sheet-frame:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.sheet-item[data-selected] .sheet-frame:focus-visible { outline: 3px solid var(--ink); box-shadow: 0 0 0 6px var(--accent); }
+.sheet-place { font-weight: 600; font-size: .9375rem; line-height: 1.3; overflow-wrap: anywhere; }
+.sheet-empty { padding: 28px 0; border-top: 1px solid var(--line); max-width: 40rem; }
+@media (min-width: 1100px) {
+  .sheet-layout { grid-template-columns: minmax(0, 1fr) 24rem; }
+  .sheet-side { position: sticky; top: 24px; display: grid; gap: 14px; max-height: calc(100dvh - 48px); overflow: auto; padding-right: 4px; }
+}
+.sheet-big { margin: 0; display: grid; gap: 8px; }
+.sheet-big .film-body { margin: 0 8px; padding: 0; aspect-ratio: 4 / 3; overflow: hidden; background: var(--film); display: grid; place-items: center; }
+.sheet-big .film { padding-bottom: 8px; }
+
+.viewer { display: flex; flex-direction: column; gap: 10px; min-height: 0; height: 100%; }
+.viewer-stage { flex: 1 1 auto; min-height: 0; display: grid; place-items: center; background: var(--film); border-radius: var(--radius); overflow: hidden; touch-action: pan-y; }
+.viewer-stage .picture { object-fit: contain; max-height: 100%; }
+.viewer-place { font-weight: 650; overflow-wrap: anywhere; }
+.viewer-count { font-size: .9375rem; }
+.viewer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.undo-bar { position: fixed; z-index: 20; left: 12px; right: 12px; bottom: calc(76px + env(safe-area-inset-bottom)); display: grid; gap: 6px; max-width: 28rem; }
+.undo-bar p { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px 4px 16px; background: var(--film); color: var(--on-film); border-radius: var(--radius); font-weight: 600; }
+.undo-bar .btn-quiet { color: var(--on-film); }
+.undo-bar .btn-quiet:hover:not(:disabled) { background: rgb(255 255 255 / .14); }
+.undo-bar :focus-visible { outline-color: var(--on-film); }
+@media (min-width: 900px) { .undo-bar { left: calc(var(--rail) + 40px); bottom: 24px; } }
+@media (max-width: 520px) {
+  .recent a { grid-template-columns: 4.5rem 1fr; row-gap: 2px; }
+  .recent-count { grid-column: 2; text-align: left; }
+}

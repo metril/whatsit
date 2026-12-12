@@ -105,3 +105,39 @@ export interface Receipt {
   sha256: string;
   bytes: number;
 }
+export interface Photo {
+  id: string;
+  group_id: string;
+  /** stored: kept, the picture is still being made. ready: can be shown. unreadable: kept, but can't be opened. */
+  state: "stored" | "ready" | "unreadable";
+  width: number | null;
+  height: number | null;
+  taken_at: string;
+  taken_by: string;
+}
+export interface Group {
+  id: string;
+  place_id: string | null;
+  place_path: string[];
+  photos: Photo[];
+}
+export interface Session {
+  id: string;
+  collection: Collection;
+  created_by: string;
+  created_at: string;
+  finished: boolean;
+  groups: Group[];
+}
+export interface SessionSummary {
+  id: string;
+  created_by: string;
+  created_at: string;
+  finished: boolean;
+  photo_count: number;
+  cover_photo_id: string | null;
+}
+export interface GroupIn {
+  place_id: string | null;
+  place_path: string[];
+}

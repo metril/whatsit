@@ -143,7 +143,7 @@ jobs:
       - run: docker load --input "$RUNNER_TEMP/image.tar"
       - run: npm ci
       - run: npm run typecheck
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium webkit
       - run: npx playwright test
         env:
           E2E_IMAGE: whatsit:e2e

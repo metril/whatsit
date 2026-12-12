@@ -25,3 +25,15 @@ export const useHealth = () => useQuery({ queryKey: ["health"], queryFn: api.hea
 export const useCollections = () => useQuery({ queryKey: ["collections"], queryFn: api.collections });
 export const usePlaces = (collectionId: string) =>
   useQuery({ queryKey: ["places", collectionId], queryFn: () => api.places(collectionId) });
+/** How often an open session is read again while it is unfinished and the page is shown. Tests shorten it. */
+export const sheetPoll = { ms: 3000 };
+/** How long a removed photo can be brought back. Tests shorten it. */
+export const undoWindow = { ms: 10_000 };
+export const useSession = (sessionId: string) =>
+  useQuery({
+    queryKey: ["session", sessionId],
+    queryFn: () => api.session(sessionId),
+    // The desktop fills up while the phone shoots; nothing is asked of the server for a page nobody can see.
+    refetchInterval: (q) => (q.state.data?.finished ? false : sheetPoll.ms),
+    refetchIntervalInBackground: false,
+  });

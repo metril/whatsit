@@ -2,12 +2,16 @@ import type {
   CollectionList,
   Connections,
   ConnService,
+  Group,
+  GroupIn,
   Health,
   Me,
   OidcIn,
   Place,
   PlaceIn,
   Receipt,
+  Session,
+  SessionSummary,
   Settings,
   SettingsIn,
   TestResult,
@@ -140,7 +144,16 @@ export const api = {
   places: (collectionId: string) => request<Place[]>("GET", `/collections/${enc(collectionId)}/places`),
   createPlace: (collectionId: string, body: PlaceIn) =>
     request<Place>("POST", `/collections/${enc(collectionId)}/places`, body),
+  sessions: (collectionId: string) => request<SessionSummary[]>("GET", `/sessions?collection=${enc(collectionId)}`),
+  session: (sid: string) => request<Session>("GET", `/sessions/${enc(sid)}`),
+  finishSession: (sid: string, finished: boolean) => request<Session>("PATCH", `/sessions/${enc(sid)}`, { finished }),
+  moveGroup: (sid: string, gid: string, body: GroupIn) => request<Group>("PATCH", `/sessions/${enc(sid)}/groups/${enc(gid)}`, body),
+  removePhoto: (pid: string) => request<void>("DELETE", `/photos/${enc(pid)}`),
+  restorePhoto: (pid: string) => request<void>("POST", `/photos/${enc(pid)}/restore`),
 };
+
+/** Where a picture is served: only the re-encoded one, never the original. */
+export const pictureUrl = (photoId: string, size: "thumb" | "view") => `/api/v1/photos/${enc(photoId)}/image?size=${size}`;
 
 /** What the phone's uploader sends. A 401 here never closes the camera, and every call says whose photos these are. */
 export const upload = {

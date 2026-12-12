@@ -6,6 +6,14 @@ export const OIDC_CLIENT_ID = "whatsit-e2e";
 export const OIDC_CLIENT_SECRET = "oidc-secret-for-tests";
 export const OIDC_ADMIN_GROUP = "whatsit-admins";
 export const OIDC_USER = "Olive Oidc";
+export const OIDC_USER_B = "Bea Oidc";
+
+/** Who can sign in. Olive is the admin; Bea is an ordinary person. */
+const PEOPLE = {
+  olive: { sub: "olive-1", name: OIDC_USER, email: "olive@example.com", groups: [OIDC_ADMIN_GROUP] },
+  bea: { sub: "bea-2", name: OIDC_USER_B, email: "bea@example.com", groups: ["whatsit-people"] },
+};
+export type OidcPerson = keyof typeof PEOPLE;
 
 const b64 = (data: Buffer | string) => Buffer.from(data).toString("base64url");
 
@@ -13,11 +21,12 @@ const b64 = (data: Buffer | string) => Buffer.from(data).toString("base64url");
  * A provider that approves every sign-in on its own (no login page) and signs real RS256 ID
  * tokens, so whatsit's own verification is what is under test.
  */
-export async function startOidc(): Promise<Stub & { issuer: string }> {
+export async function startOidc(): Promise<Stub & { issuer: string; signInAs: (who: OidcPerson) => void }> {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const jwk = { ...publicKey.export({ format: "jwk" }), use: "sig", alg: "RS256" };
   const kid = createHash("sha256").update(JSON.stringify(jwk)).digest("hex").slice(0, 16);
-  const codes = new Map<string, { nonce: string | null; redirect: string; challenge: string }>();
+  const codes = new Map<string, { nonce: string | null; redirect: string; challenge: string; who: OidcPerson }>();
+  let next: OidcPerson = "olive";
   let issuer = "";
 
   const stub = await listen(async (req, res, url) => {
@@ -43,7 +52,7 @@ export async function startOidc(): Promise<Stub & { issuer: string }> {
         return json(res, 400, { error: "invalid_request", error_description: "PKCE with S256 is required" });
       }
       const code = randomBytes(12).toString("hex");
-      codes.set(code, { nonce: url.searchParams.get("nonce"), redirect, challenge });
+      codes.set(code, { nonce: url.searchParams.get("nonce"), redirect, challenge, who: next });
       const back = new URL(redirect);
       back.searchParams.set("code", code);
       back.searchParams.set("state", url.searchParams.get("state") ?? "");
@@ -66,14 +75,14 @@ export async function startOidc(): Promise<Stub & { issuer: string }> {
       const claims = b64(
         JSON.stringify({
           iss: issuer,
-          sub: "olive-1",
+          sub: PEOPLE[pending.who].sub,
           aud: OIDC_CLIENT_ID,
           iat: now,
           exp: now + 300,
           nonce: pending.nonce,
-          name: OIDC_USER,
-          email: "olive@example.com",
-          groups: [OIDC_ADMIN_GROUP],
+          name: PEOPLE[pending.who].name,
+          email: PEOPLE[pending.who].email,
+          groups: PEOPLE[pending.who].groups,
         }),
       );
       const signature = sign("RSA-SHA256", Buffer.from(`${header}.${claims}`), privateKey);
@@ -87,5 +96,5 @@ export async function startOidc(): Promise<Stub & { issuer: string }> {
     json(res, 404, {});
   });
   issuer = stub.url;
-  return { ...stub, issuer };
+  return { ...stub, issuer, signInAs: (who) => void (next = who) };
 }
