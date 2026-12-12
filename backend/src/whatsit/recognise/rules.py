@@ -1,0 +1,74 @@
+"""The rules code enforces on what the AI says. Its output is untrusted text."""
+
+import re
+import unicodedata
+
+from whatsit.ai.types import AiError
+from whatsit.recognise import sizes
+from whatsit.recognise.schema import Found, Item
+from whatsit.schemas import Tag
+
+MAX_ITEMS = 30
+LIMITS = {"name": 255, "manufacturer": 255, "model_number": 255, "serial_number": 255,
+          "description": 1000, "notes": 1000, "size": 60}  # fmt: skip
+MAX_QUANTITY = 100_000
+
+
+def clean_text(text: str, limit: int) -> str:
+    """No control or invisible formatting characters, one space between words, cut to `limit`."""
+    out = []
+    for ch in text:
+        kind = unicodedata.category(ch)
+        if ch in "\t\n\r\v\f" or kind in ("Zl", "Zp"):
+            out.append(" ")
+        elif kind not in ("Cc", "Cf"):
+            out.append(ch)
+    return re.sub(r"\s+", " ", "".join(out)).strip()[:limit].strip()
+
+
+def clean_found(f: Found, known: dict[str, Tag] | None = None) -> Item | None:
+    """None when the item has no name. Picture and box are set by the caller."""
+    text = {k: clean_text(getattr(f, k), n) for k, n in LIMITS.items()}
+    if not text["name"]:
+        return None
+    size = text["size"]
+    size_text = clean_text(f.size_text, 200)
+    if f.size_source == "none" or not sizes.readable(size, size_text):
+        size = ""
+    checks: list[str] = []
+    fastener = sizes.is_fastener(text["name"])
+    if not size and not f.assortment and (f.needs_size or fastener):
+        checks.append("size_needed")
+    if size and (
+        f.size_source in ("ruler", "caliper") or not sizes.unit_confirmed(size, size_text)
+    ):
+        checks.append("size_unconfirmed")
+    if f.assortment:
+        checks.append("assortment")
+    if not f.sure:
+        checks.append("ai_unsure")
+    name = sizes.strip_sizes(text["name"], size, fastener) or "Unnamed item"
+    tags: list[Tag] = []
+    for code in f.tags:
+        tag = (known or {}).get(code.strip())
+        if tag is not None and tag not in tags:
+            tags.append(tag)
+    return Item(
+        name=name,
+        description=sizes.strip_sizes(text["description"], size, fastener),
+        manufacturer=text["manufacturer"],
+        model_number=text["model_number"],
+        serial_number=text["serial_number"],
+        size=size,
+        quantity=min(max(f.quantity, 1), MAX_QUANTITY),
+        tags=tags,
+        notes=sizes.strip_sizes(text["notes"], size, fastener),
+        photo_id=None,
+        box=None,
+        checks=checks,
+    )
+
+
+def too_many(count: int) -> None:
+    if count > MAX_ITEMS:
+        raise AiError("truncated")
