@@ -29,7 +29,7 @@ jobs:
       - name: Version script tests
         run: .github/scripts/test-version.sh
       - name: actionlint
-        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color -ignore 'unexpected key "queue" for "concurrency" section'
 
   backend-lint:
     name: Backend lint
@@ -110,6 +110,10 @@ jobs:
           outputs: type=docker,dest=${{ runner.temp }}/image.tar
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Load the image and wait for its health check
+        run: |
+          docker load --input "$RUNNER_TEMP/image.tar"
+          .github/scripts/check-image.sh whatsit:e2e dev
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.IMAGE_ARTIFACT }}
@@ -138,6 +142,7 @@ jobs:
           path: ${{ runner.temp }}
       - run: docker load --input "$RUNNER_TEMP/image.tar"
       - run: npm ci
+      - run: npm run typecheck
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test
         env:

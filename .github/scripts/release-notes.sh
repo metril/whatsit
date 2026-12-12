@@ -12,11 +12,13 @@ if [ -n "$prev" ]; then range="${prev}..${ref}"; else range="$ref"; fi
 
 features=() fixes=() perf=() other=() breaking=()
 conv='^([a-z]+)(\(([^)]*)\))?(!)?: (.*)$'
-while IFS= read -r line; do
-  [ -n "$line" ] || continue
+footer='^BREAKING[ -]CHANGE(\([^)]*\))?: (.*)$'
+
+add() {
+  local line=$1
   if [[ $line =~ $conv ]]; then
-    type=${BASH_REMATCH[1]} sc=${BASH_REMATCH[3]} bang=${BASH_REMATCH[4]} text=${BASH_REMATCH[5]}
-    entry="- ${sc:+**${sc}:** }${text}"
+    local type=${BASH_REMATCH[1]} sc=${BASH_REMATCH[3]} bang=${BASH_REMATCH[4]} text=${BASH_REMATCH[5]}
+    local entry="- ${sc:+**${sc}:** }${text}"
     [ -z "$bang" ] || breaking+=("$entry")
     case $type in
       feat) features+=("$entry") ;;
@@ -27,7 +29,27 @@ while IFS= read -r line; do
   else
     case $line in Merge\ *) ;; *) other+=("- $line") ;; esac
   fi
-done < <(git log --no-merges --format=%s "$range")
+}
+
+# The same lines next-version.sh counts: subject, squash bullets, a merge's PR title, and
+# BREAKING CHANGE footers.
+while read -r c; do
+  [ -n "$c" ] || continue
+  subject=$(git log -1 --format=%s "$c")
+  body=$(git log -1 --format=%b "$c")
+  parents=$(git log -1 --format=%p "$c" | wc -w)
+  add "$subject"
+  while IFS= read -r bullet; do
+    [ -z "$bullet" ] || add "$bullet"
+  done < <(grep -E '^\* ' <<<"$body" | sed 's/^\* //' || true)
+  if [ "$parents" -gt 1 ]; then
+    title=$(grep -m1 -v '^[[:space:]]*$' <<<"$body" || true)
+    [ -z "$title" ] || add "$title"
+  fi
+  while IFS= read -r line; do
+    if [[ $line =~ $footer ]]; then breaking+=("- ${BASH_REMATCH[2]}"); fi
+  done <<<"$body"
+done < <(git rev-list "$range")
 
 section() {
   local title=$1

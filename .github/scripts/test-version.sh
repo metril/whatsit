@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2015 # "A && pass || fail" is used on purpose: pass cannot fail
 # Tests for next-version.sh and release-notes.sh. Run: .github/scripts/test-version.sh
 set -euo pipefail
 
@@ -176,6 +177,78 @@ check_notes "notes: other changes" "### Other changes"
 check_notes "notes: performance" "faster \$(touch pwned4)"
 check_notes "notes: digest" "ghcr.io/example/app@sha256:abc"
 if [ -e pwned4 ]; then FAIL=$((FAIL + 1)); echo "FAIL - notes executed text"; else PASS=$((PASS + 1)); echo "ok   - notes executed nothing"; fi
+
+# --- equality with an existing tag, move_minor ---
+new_repo; commit "feat: a"; git tag v0.1.0; git checkout -q -b other; commit "fix: other"; git tag v0.1.1
+git checkout -q main; commit "fix: b"
+expect "a version equal to a tag on another commit is superseded" "release=false reason=superseded" HEAD
+
+new_repo; commit "feat: a"; git tag v0.1.0; commit "fix: b"; git tag v0.1.1
+expect "old patch tag does not move X.Y" "version=0.1.0 tagged=true move_minor=false move_latest=false" v0.1.0
+
+new_repo; commit "feat: a"; git tag v0.1.0; commit "fix: b"; git tag v0.1.1; commit "feat: c"; git tag v0.2.0
+expect "highest patch of an older minor moves X.Y but not latest" "version=0.1.1 move_minor=true move_latest=false" v0.1.1
+
+new_repo; commit "feat: a"; git tag v0.1.0; commit "feat: b"
+expect "a new minor moves X.Y" "version=0.2.0 move_minor=true move_latest=true" HEAD
+
+new_repo; commit "feat: a"; git tag v0.1.0; commit "fix: b"
+expect "a new patch moves X.Y" "version=0.1.1 move_minor=true" HEAD
+
+# --- verify-release.sh: the recheck right before named tags are pushed ---
+verify() { "$HERE/verify-release.sh" "$@" 2>/dev/null; }
+check() { # check <name> <want-exit 0|1> <args...>
+  local name=$1 want=$2 rc=0
+  shift 2
+  verify "$@" >/dev/null || rc=$?
+  if [ "$rc" = "$want" ] || { [ "$want" = 1 ] && [ "$rc" != 0 ]; }; then
+    PASS=$((PASS + 1)); echo "ok   - $name"
+  else
+    FAIL=$((FAIL + 1)); echo "FAIL - $name (exit $rc)"
+  fi
+}
+
+new_repo; commit "feat: a"; git tag v0.1.0; commit "fix: b"; a=$(git rev-parse HEAD)
+check "verify: unchanged plan passes" 0 "$a" v0.1.1 0.1.1 HEAD
+out=$(verify "$a" v0.1.1 0.1.1 HEAD); grep -qx "move_latest=true" <<<"$out" && grep -qx "move_minor=true" <<<"$out" \
+  && { PASS=$((PASS + 1)); echo "ok   - verify: prints fresh move flags"; } || { FAIL=$((FAIL + 1)); echo "FAIL - verify: fresh flags"; }
+commit "feat: c"
+check "verify: main moved on, untagged commit fails" 1 "$a" v0.1.1 0.1.1 HEAD
+check "verify: a different planned version fails" 1 HEAD v0.2.0 0.3.0 HEAD
+git tag v0.1.1 HEAD
+check "verify: tag on another commit fails" 1 "$a" v0.1.1 0.1.1 HEAD
+git tag -d v0.1.1 >/dev/null; git tag v0.1.1 "$a"; git tag v0.2.0 HEAD
+check "verify: republish of a tagged old release passes (dispatch, no tip)" 0 "$a" v0.1.1 0.1.1
+check "verify: republish of a tagged old release passes with a tip" 0 "$a" v0.1.1 0.1.1 HEAD
+out=$(verify "$a" v0.1.1 0.1.1 HEAD); grep -qx "move_latest=false" <<<"$out" \
+  && { PASS=$((PASS + 1)); echo "ok   - verify: republishing an old release does not take latest"; } || { FAIL=$((FAIL + 1)); echo "FAIL - verify: old release took latest"; }
+
+# --- image-tags.sh ---
+tags() { "$HERE/image-tags.sh" "$@"; }
+[ "$(tags ex/app 0.1.1 true true | tr '\n' ' ')" = "ex/app:0.1.1 ex/app:0.1 ex/app:latest " ] \
+  && { PASS=$((PASS + 1)); echo "ok   - tags: all three"; } || { FAIL=$((FAIL + 1)); echo "FAIL - tags: all three"; }
+[ "$(tags ex/app 0.1.0 false false | tr '\n' ' ')" = "ex/app:0.1.0 " ] \
+  && { PASS=$((PASS + 1)); echo "ok   - tags: only the version"; } || { FAIL=$((FAIL + 1)); echo "FAIL - tags: only the version"; }
+[ "$(tags ex/app 0.1.1 true false | tr '\n' ' ')" = "ex/app:0.1.1 ex/app:0.1 " ] \
+  && { PASS=$((PASS + 1)); echo "ok   - tags: minor without latest"; } || { FAIL=$((FAIL + 1)); echo "FAIL - tags: minor without latest"; }
+
+# --- release notes: squash bullets, footers, digest update ---
+new_repo; commit "feat: a"; git tag v0.1.0
+commit "Add things (#4)" "* feat(ui): shelf grid
+* fix: crash on empty shelf"
+commit "chore: tidy" "BREAKING CHANGE: the config file moved"
+notes=$("$HERE/release-notes.sh" v0.1.0 HEAD "sha256:abc" "ghcr.io/example/app")
+check_notes "notes: squash bullet feature" "**ui:** shelf grid"
+check_notes "notes: squash bullet fix" "crash on empty shelf"
+check_notes "notes: footer-only breaking change" "the config file moved"
+check_notes "notes: breaking heading from a footer" "### Breaking changes"
+new_notes=$(printf '%s\n' "$notes" | "$HERE/update-notes-digest.sh" ghcr.io/example/app sha256:def)
+if grep -qF 'ghcr.io/example/app@sha256:def' <<<"$new_notes" && ! grep -qF 'sha256:abc' <<<"$new_notes" \
+  && [ "$(grep -c '' <<<"$new_notes")" = "$(grep -c '' <<<"$notes")" ]; then
+  PASS=$((PASS + 1)); echo "ok   - notes: digest updated in place"
+else
+  FAIL=$((FAIL + 1)); echo "FAIL - notes: digest updated in place"
+fi
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

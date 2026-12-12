@@ -41,14 +41,17 @@ docker compose restart whatsit
 original host through; set the public address in Settings to the HTTPS address people use.
 
 **Data.** Everything is in `/data`: the database and `secret.key`. `secret.key` decrypts
-the saved keys and tokens. Back up the whole folder together. Without the key, the saved
+the saved keys and tokens. Stop the app (`docker compose stop whatsit`) before copying
+the folder, so the database is consistent, and back up the whole folder together. If you
+bind-mount a host folder instead of a volume, it must be writable by user 1000. Without the key, the saved
 secrets cannot be read, and whatsit refuses to start rather than make a new one.
 `/data` must be on a local filesystem that supports hard links (a Docker volume or a
 local disk). Network shares such as NFS or SMB are not supported.
 
 **Image tags.** `ghcr.io/metril/whatsit` is published for amd64 and arm64 as `X.Y.Z`
-(one release, never changes), `X.Y` (latest patch of a minor), `latest` (newest
-release) and `sha-<commit>`. Use `X.Y.Z` in production. The version shows at the
+(one release; if a failed publish is re-run, the image is rebuilt from the same
+commit), `X.Y` (the latest patch of a minor), `latest` (the newest release) and
+`sha-<commit>`. Use `X.Y.Z` in production. The version shows at the
 bottom of Settings.
 
 The container runs as user 1000 and works with a read-only root filesystem

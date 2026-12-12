@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: next-version.sh <ref> [<tip-ref>]
 # Decides the release for <ref> from conventional commits and prints key=value lines
-# (release, version, tag, bump, tagged, move_latest, reason). Commit text is only ever
+# (release, version, tag, bump, tagged, move_latest, move_minor, reason). Commit text is only ever
 # read as data. Run it in a clone that has all tags and full history.
 #
 # - Base: the highest stable vX.Y.Z tag reachable from <ref>.
@@ -11,7 +11,10 @@
 # - With <tip-ref> (the current tip of main): if <ref> is not the tip, a newer commit
 #   will release everything, so this one steps aside ("superseded"). It also steps
 #   aside when a higher stable tag already exists, so an old commit never takes a
-#   version or `latest` from a newer one.
+#   version or `latest` from a newer one. A version equal to a tag on another commit
+#   counts as already taken.
+# - move_latest: this is the highest stable version. move_minor: this is the highest
+#   stable version of its X.Y, so the X.Y image tag may move to it.
 set -euo pipefail
 
 REF=${1:?usage: next-version.sh <ref> [<tip-ref>]}
@@ -25,10 +28,19 @@ top_stable() { git tag "$@" -l 'v[0-9]*' --sort=-v:refname | { grep -E "$STABLE"
 
 emit() { printf '%s\n' "$@"; }
 
+# Is $1 (a version without "v") the highest stable version among those sharing $2 (a prefix)?
+is_highest() {
+  local top
+  top=$(git tag -l "v${2}*" --sort=-v:refname | { grep -E "$STABLE" || true; } | head -1)
+  [ "v$1" = "$top" ]
+}
+
 tagged=$(top_stable --points-at "$sha")
 if [ -n "$tagged" ]; then
   if [ "$tagged" = "$(top_stable)" ]; then latest=true; else latest=false; fi
-  emit release=true "version=${tagged#v}" "tag=$tagged" bump=none tagged=true "move_latest=$latest"
+  v=${tagged#v}
+  if is_highest "$v" "${v%.*}."; then minor=true; else minor=false; fi
+  emit release=true "version=$v" "tag=$tagged" bump=none tagged=true "move_latest=$latest" "move_minor=$minor"
   exit 0
 fi
 
@@ -89,10 +101,12 @@ else
 fi
 
 highest=$(top_stable)
-if [ -n "$highest" ] && [ "$(printf '%s\n%s\n' "${highest#v}" "$next" | sort -V | tail -1)" != "$next" ]; then
+if [ -n "$highest" ] && {
+  [ "${highest#v}" = "$next" ] || [ "$(printf '%s\n%s\n' "${highest#v}" "$next" | sort -V | tail -1)" != "$next" ]
+}; then
   emit release=false reason=superseded
-  echo "tag $highest already exists above $next." >&2
+  echo "tag $highest already exists at or above $next." >&2
   exit 0
 fi
 
-emit release=true "version=$next" "tag=v$next" "bump=$bump" tagged=false move_latest=true
+emit release=true "version=$next" "tag=v$next" "bump=$bump" tagged=false move_latest=true move_minor=true
