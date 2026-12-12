@@ -148,8 +148,6 @@ class Saver:
         self._running: dict[str, asyncio.Task[None]] = {}
         self._later: dict[str, float] = {}  # draft -> not before
         self._blocked: set[str] = set()  # drafts waiting for a key or an address
-        self._trouble: dict[str, tuple[float, int]] = {}  # draft -> first failure, count
-        self._bugs: dict[str, int] = {}
 
     # -- lifecycle ----------------------------------------------------------------------------
 
@@ -219,6 +217,10 @@ class Saver:
         rows = await self._db.fetchall(
             "SELECT id FROM drafts WHERE state = 'saving' ORDER BY approved_at, id"
         )
+        saving = {r["id"] for r in rows}
+        for did in set(self._later) | self._blocked:  # left `saving` some other way
+            if did not in saving and did not in self._running:
+                self._forget(did)
         for row in rows:
             did = row["id"]
             if len(self._running) >= AT_ONCE:
@@ -254,10 +256,10 @@ class Saver:
         except HomeboxUnauthorized:
             self._blocked.add(did)
             await self._say(did, RECONNECT.format(name=await self._approver(did)))
-        except HomeboxForbidden:
-            await self._fail(did, NO_ACCESS.format(name=await self._approver(did)))
+        except HomeboxForbidden:  # whoever approved must approve again
+            await self._fail(did, NO_ACCESS.format(name=await self._approver(did)), unapprove=True)
         except HomeboxNotFound:
-            await self._fail(did, ITEM_GONE, forget=True)
+            await self._not_found(did)
         except HomeboxRejected:
             await self._fail(did, REFUSED)
         except HomeboxUnavailable:
@@ -266,28 +268,55 @@ class Saver:
             log.exception("Saving a draft failed")
             await self._bug(did)
 
+    async def _not_found(self, did: str) -> None:
+        """A 404 after the item was made is also what a deleted place answers. Steps are thrown
+        away only when the item itself is confirmed gone; else a retry would make a second one."""
+        row = await self._db.fetchone(
+            "SELECT homebox_id FROM save_steps WHERE draft_id = ? AND step = 'create' "
+            "AND outcome = 'done'",
+            (did,),
+        )
+        if row is None:
+            await self._fail(did, ITEM_GONE)
+            return
+        job = await self._load(did)
+        try:
+            await (await self._client(job)).item(row["homebox_id"])
+        except HomeboxNotFound:
+            await self._fail(did, ITEM_GONE, forget=True)
+        else:
+            await self._fail(did, PLACE_GONE.format(path=" / ".join(job.place_path)))
+
     def _forget(self, did: str) -> None:
-        for table in (self._later, self._trouble, self._bugs):
-            table.pop(did, None)
+        self._later.pop(did, None)
         self._blocked.discard(did)
 
-    async def _unavailable(self, did: str) -> None:
+    async def _count(self, did: str, step: str) -> tuple[float, int]:
+        """(first time, tries so far) of a run of trouble, kept in `save_steps` so a restart
+        does not start it over; this try is counted."""
         now = self._clock()
-        since, count = self._trouble.get(did, (now, 0))
+        row = await self._db.fetchone(
+            "INSERT INTO save_steps (draft_id, step, outcome, started_at, attempts) "
+            "VALUES (?, ?, 'started', ?, 1) ON CONFLICT (draft_id, step) DO UPDATE SET "
+            "attempts = attempts + 1 RETURNING started_at, attempts",
+            (did, step, _stamp(now)),
+        )
+        return _moment(row["started_at"]), row["attempts"] - 1
+
+    async def _unavailable(self, did: str) -> None:
+        since, count = await self._count(did, "trouble")
+        now = self._clock()
         if now - since >= GIVE_UP_S:
             await self._fail(did, GAVE_UP)
             return
-        delay = RETRY_S[count] if count < len(RETRY_S) else LATER_S
-        self._trouble[did] = (since, count + 1)
-        self._later[did] = now + delay
+        self._later[did] = now + (RETRY_S[count] if count < len(RETRY_S) else LATER_S)
         await self._say(did, TROUBLE)
 
     async def _bug(self, did: str) -> None:
-        count = self._bugs.get(did, 0)
+        _, count = await self._count(did, "bug")
         if count >= len(BUG_RETRY_S):
             await self._fail(did, BUG)
             return
-        self._bugs[did] = count + 1
         self._later[did] = self._clock() + BUG_RETRY_S[count]
 
     async def _say(self, did: str, message: str) -> None:
@@ -295,13 +324,17 @@ class Saver:
             "UPDATE drafts SET problem = ? WHERE id = ? AND state = 'saving'", (message, did)
         )
 
-    async def _fail(self, did: str, message: str, *, forget: bool = False) -> None:
+    async def _fail(
+        self, did: str, message: str, *, forget: bool = False, unapprove: bool = False
+    ) -> None:
+        gone = ", approved_by = NULL, approved_at = NULL" if unapprove else ""
         statements: list[tuple[str, tuple[Any, ...]]] = [
             (
                 "UPDATE drafts SET state = 'save_failed', problem = ?, revision = revision + 1, "
-                "touched_at = ? WHERE id = ? AND state = 'saving'",
+                f"touched_at = ?{gone} WHERE id = ? AND state = 'saving'",
                 (message, utcnow(), did),
-            )
+            ),
+            ("DELETE FROM save_steps WHERE draft_id = ? AND step IN ('trouble', 'bug')", (did,)),
         ]
         if forget:  # only for a draft this just failed
             statements.append(
@@ -374,8 +407,9 @@ class Saver:
         await self._progress(did)
 
     async def _progress(self, did: str) -> None:
-        self._trouble.pop(did, None)
-        self._bugs.pop(did, None)
+        await self._db.execute(
+            "DELETE FROM save_steps WHERE draft_id = ? AND step IN ('trouble', 'bug')", (did,)
+        )
         await self._db.execute(
             "UPDATE drafts SET problem = NULL WHERE id = ? AND state = 'saving' "
             "AND problem IS NOT NULL",
@@ -390,16 +424,29 @@ class Saver:
             await self._progress(did)
         else:
             item_id = made["homebox_id"]
-        if "update" not in steps:
-            await self._update(did, item_id)
-            await self._done(did, "update")
+        await self._placed(did, item_id)
         job = await self._load(did)
         plan = await self._photo_steps(job)
         for step, photo_id, kind in plan:
             if step not in (await self._steps(did)):
                 await self._photo(did, item_id, photo_id, kind, step == plan[0][0])
                 await self._done(did, step)
+        await self._placed(did, item_id)  # the group may have moved meanwhile
         await self._finish(did, item_id)
+
+    async def _placed(self, did: str, item_id: str) -> None:
+        """The update step, again whenever the place it sent is not the group's place now."""
+        job = await self._load(did)
+        row = (await self._steps(did)).get("update")
+        if row is None or row["outcome"] != "done" or row["marker"] != job.place_id:
+            await self._update(job, item_id)
+            await self._db.execute(
+                "INSERT INTO save_steps (draft_id, step, marker, outcome, finished_at) "
+                "VALUES (?, 'update', ?, 'done', ?) ON CONFLICT (draft_id, step) DO UPDATE SET "
+                "marker = excluded.marker, outcome = 'done', finished_at = excluded.finished_at",
+                (did, job.place_id, utcnow()),
+            )
+            await self._progress(did)
 
     async def _create(self, did: str, row: Any) -> str:
         job = await self._load(did)
@@ -412,6 +459,14 @@ class Saver:
             if found is not None:
                 await self._made(did, found)
                 return found
+            # Not there: one saver takes the second try (the row must still be as it was read).
+            took = await self._db.fetchone(
+                "UPDATE save_steps SET started_at = ? WHERE draft_id = ? AND step = 'create' "
+                "AND outcome = 'started' AND started_at = ? RETURNING marker",
+                (_stamp(self._clock()), did, row["started_at"]),
+            )
+            if took is None:
+                raise _Later(self._clock() + ADOPT_AFTER_S)
         if job.place_id is None:
             raise _Failed(NO_PLACE)
         await self._place_exists(client, job)
@@ -478,13 +533,18 @@ class Saver:
             (item_id, utcnow(), did),
         )
 
-    async def _update(self, did: str, item_id: str) -> None:
-        """Fill in what a create does not take, drop the marker, and put the item at the draft's
-        place as it is now. Everything else the item has is sent back as it was read."""
-        job = await self._load(did)
+    async def _update(self, job: Job, item_id: str) -> None:
+        """Send what the draft says now (an adopted item may be from an older try), drop the
+        marker, and put the item at the draft's place. The rest is sent back as it was read."""
         client = await self._client(job)
         current = await client.item(item_id)
+        known = {t.id for t in await client.tags()}
         changes: dict[str, Any] = {
+            "name": item_name(str(job.value.get("name", "")), str(job.value.get("size", ""))),
+            "quantity": int(job.value.get("quantity", 1)),
+            "manufacturer": str(job.value.get("manufacturer", "")),
+            "modelNumber": str(job.value.get("model_number", "")),
+            "tagIds": [t["id"] for t in job.value.get("tags", []) if t["id"] in known],
             "description": self._description(job, None),
             "serialNumber": str(job.value.get("serial_number", "")),
             "notes": str(job.value.get("notes", "")),
@@ -553,21 +613,21 @@ class Saver:
                     raise _Failed(TOO_BIG) from None
 
     async def _finish(self, did: str, item_id: str) -> None:
-        await self._load(did)
+        job = await self._load(did)
         now = utcnow()
-        await self._db.execute_atomic(
-            [
-                (
-                    "UPDATE drafts SET state = 'saved', saved_at = ?, homebox_id = ?, "
-                    "problem = NULL, revision = revision + 1, touched_at = ? "
-                    "WHERE id = ? AND state = 'saving'",
-                    (now, item_id, now, did),
-                ),
-                (
-                    "INSERT INTO save_steps (draft_id, step, outcome, finished_at) "
-                    "VALUES (?, 'done', 'done', ?) ON CONFLICT (draft_id, step) DO NOTHING",
-                    (did, now),
-                ),
-            ]
+        # Only while the group is still where the item was put: one statement decides.
+        done = await self._db.fetchone(
+            "UPDATE drafts SET state = 'saved', saved_at = ?, homebox_id = ?, problem = NULL, "
+            "revision = revision + 1, touched_at = ? WHERE id = ? AND state = 'saving' "
+            "AND (SELECT place_id FROM photo_groups g WHERE g.id = drafts.group_id) = ? "
+            "RETURNING id",
+            (now, item_id, now, did, job.place_id),
+        )
+        if done is None:
+            raise _Later(self._clock())  # moved just now: put it there too
+        await self._db.execute(
+            "INSERT INTO save_steps (draft_id, step, outcome, finished_at) "
+            "VALUES (?, 'done', 'done', ?) ON CONFLICT (draft_id, step) DO NOTHING",
+            (did, now),
         )
         self._forget(did)

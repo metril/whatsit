@@ -165,6 +165,9 @@ class FakeHomebox:
             if len(rest) == 1 and request.method == "PUT":
                 sent = json.loads(request.content)
                 self.puts.append(sent)
+                parent = sent.get("parentId")
+                if parent and not self.find(tenant, parent) and parent not in self.items[tenant]:
+                    return httpx.Response(404, json={"error": "nope"})  # like assertEntityInGroup
                 skip = {"id", "attachments", "createdAt", "locationId", "parentId", "tagIds"}
                 item.update({k: v for k, v in sent.items() if k not in skip})
                 if sent.get("parentId"):
@@ -194,7 +197,6 @@ class FakeHomebox:
                     "manufacturer": body.get("manufacturer", ""),
                     "modelNumber": body.get("modelNumber", ""),
                     "tags": [{"id": t, "name": t} for t in body.get("tagIds", [])],
-                    "locationId": body.get("parentId"),
                     "parent": {"id": body.get("parentId")},
                     "attachments": [],
                     "archived": False,

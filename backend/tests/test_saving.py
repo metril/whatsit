@@ -235,6 +235,7 @@ async def test_put_keeps_location_and_sends_everything(world, monkeypatch):
     kill_at(monkeypatch, w, "update_item", "before")
     await dies(w)
     (item,) = w.items()
+    item["locationId"] = w.place["id"]  # an item inside an item has its own location
     item.update({"assetId": "000-007", "soldDate": "2026-02-03", "fields": [{"name": "k"}],
                  "archived": False, "syncChildEntityLocations": True})  # fmt: skip
     monkeypatch.undo()
@@ -324,7 +325,7 @@ async def test_place_is_read_at_each_step(world, monkeypatch):
     w.clock.advance(31)
     await w.saver().drain()
     (item,) = w.items()
-    assert item["parent"]["id"] == other["id"] and item["locationId"] == other["id"]
+    assert item["parent"]["id"] == other["id"] and "locationId" not in item
     assert len(w.fake.posts) == 1 and (await w.draft(did))["state"] == "saved"
 
 
@@ -770,3 +771,168 @@ async def test_changing_settings_wakes_the_saver(hb, monkeypatch):
     r = await admin.put("/api/v1/settings", json={"homebox_url": "https://homebox.example.com/"})
     assert r.status_code == 200 and woken == [1]
     await admin.aclose()
+
+
+# -- fix round 1 ---------------------------------------------------------------------------------
+
+
+async def test_put_404_for_a_deleted_place_keeps_the_steps_and_the_item(world):
+    w = world
+    (did,) = await w.seed()
+    other = w.fake.place("Cellar")
+    w.fake.trees[w.cid].append(other)
+    gone = []
+
+    async def delete_place():
+        if not gone:
+            gone.append(1)
+            w.fake.trees[w.cid][0]["children"].clear()
+
+    w.fake.after_write = delete_place  # right after the item is made
+    await save(w)
+    row = await w.draft(did)
+    assert row["state"] == "save_failed" and "isn't in Homebox any more" in row["problem"]
+    assert "Shed / Top" in row["problem"]
+    assert (await w.steps(did))["create"] == "done"
+    (made,) = w.items()
+    w.fake.after_write = None
+    await w.db.execute("UPDATE photo_groups SET place_id = ?", (other["id"],))
+    await w.db.execute("UPDATE drafts SET state = 'approved' WHERE id = ?", (did,))
+    await save(w)
+    assert (await w.draft(did))["state"] == "saved"
+    assert [i["id"] for i in w.items()] == [made["id"]] and len(w.fake.posts) == 1
+    assert made["parent"]["id"] == other["id"]
+
+
+async def test_move_after_update_reaches_homebox(world, monkeypatch):
+    w = world
+    (did,) = await w.seed()
+    other = w.fake.place("Cellar")
+    w.fake.trees[w.cid].append(other)
+    real = HomeboxClient.attach_photo
+
+    async def moved(self, *a, **kw):
+        await w.db.execute("UPDATE photo_groups SET place_id = ?", (other["id"],))
+        monkeypatch.setattr(HomeboxClient, "attach_photo", real)
+        return await real(self, *a, **kw)
+
+    monkeypatch.setattr(HomeboxClient, "attach_photo", moved)
+    await save(w)
+    (item,) = w.items()
+    assert (await w.draft(did))["state"] == "saved"
+    assert item["parent"]["id"] == other["id"] and len(w.fake.posts) == 1
+
+
+async def test_move_of_a_partly_saved_draft_reaches_homebox_when_approved_again(world, monkeypatch):
+    w = world
+    (did,) = await w.seed()
+    other = w.fake.place("Cellar")
+    w.fake.trees[w.cid].append(other)
+
+    async def broken(self, *a, **kw):
+        raise HomeboxUnavailable("x")
+
+    monkeypatch.setattr(HomeboxClient, "attach_photo", broken)
+    saver = w.saver()
+    await save(w, saver)
+    monkeypatch.undo()
+    await w.db.execute("UPDATE photo_groups SET place_id = ?", (other["id"],))
+    await w.db.execute("UPDATE drafts SET state = 'approved' WHERE id = ?", (did,))
+    await save(w)
+    (item,) = w.items()
+    assert item["parent"]["id"] == other["id"] and (await w.draft(did))["state"] == "saved"
+
+
+async def test_left_over_timers_do_not_spin_the_loop(world):
+    w = world
+    (did,) = await w.seed()
+    w.fake.down = True
+    saver = w.saver()
+    await save(w, saver)
+    assert did in saver._later
+    await w.db.execute("UPDATE drafts SET state = 'ready' WHERE id = ?", (did,))
+    await saver.drain()
+    assert did not in saver._later
+
+
+async def test_second_saver_does_not_post_after_losing_the_claim(world, monkeypatch):
+    w = world
+    (did,) = await w.seed()
+    w.fake.drop_create = True
+    saver = w.saver()
+    await save(w, saver)
+    w.fake.drop_create = False
+    posts = len(w.fake.posts)
+    w.clock.advance(40)
+    real = Saver._find
+
+    async def rival(client, marker):
+        found = await real(client, marker)
+        await w.db.execute(  # another process takes the second try
+            "UPDATE save_steps SET started_at = '2999-01-01T00:00:00.000000Z' WHERE step = 'create'"
+        )
+        return found
+
+    monkeypatch.setattr(Saver, "_find", staticmethod(rival))
+    await saver.drain()
+    assert len(w.fake.posts) == posts and (await w.draft(did))["state"] == "saving"
+
+
+async def test_trouble_clock_survives_a_restart(world):
+    w = world
+    (did,) = await w.seed()
+    w.fake.down = True
+    await save(w)
+    w.clock.advance(3601)
+    again = w.saver()  # a new process: nothing in memory
+    await again.drain()
+    row = await w.draft(did)
+    assert row["state"] == "save_failed" and row["problem"] == GAVE_UP
+
+
+async def test_bug_count_survives_a_restart(world, monkeypatch):
+    w = world
+    (did,) = await w.seed()
+
+    async def broken(self, *a, **kw):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(HomeboxClient, "tags", broken)
+    await save(w)
+    for gap in (11, 61):
+        w.clock.advance(gap)
+        await w.saver().drain()
+    row = await w.draft(did)
+    assert row["state"] == "save_failed" and row["problem"] == BUG
+    assert await w.steps(did) == {}
+
+
+async def test_adopted_item_gets_the_edited_values(world):
+    w = world
+    (did,) = await w.seed(name="Old name", quantity=1)
+    w.fake.drop_create = False
+    w.fake.lose_answer = True
+    saver = w.saver()
+    await save(w, saver)
+    w.fake.lose_answer = False
+    await w.db.execute(  # edited after the failed first try
+        "UPDATE drafts SET value = json_set(value, '$.name', 'New name', '$.quantity', 5)"
+    )
+    w.clock.advance(40)
+    await saver.drain()
+    (item,) = w.items()
+    assert item["name"] == "New name" and item["quantity"] == 5 and len(w.fake.posts) == 1
+
+
+async def test_lost_access_needs_a_new_approval(world):
+    w = world
+    (did,) = await w.seed()
+
+    async def lose_access():
+        w.fake.keys[KEYS["Alex"]] = []
+
+    w.fake.after_write = lose_access
+    await save(w)
+    row = await w.draft(did)
+    assert row["state"] == "save_failed" and row["approved_by"] is None
+    assert await w.saver().save_session(SESSION) == 0

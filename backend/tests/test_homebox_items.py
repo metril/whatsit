@@ -107,6 +107,7 @@ async def test_lost_create_is_maybe_done(fake):
 async def test_update_puts_the_whole_item(fake):
     cid, client, parent = setup(fake)
     item_id = await client.create_item(new(parent))
+    fake.items[cid][item_id]["locationId"] = parent  # an own location, as an item in an item has
     current = await client.item(item_id)
     await client.update_item(item_id, current, {"name": "Renamed"})
     assert fake.puts[0]["name"] == "Renamed" and fake.puts[0]["locationId"] == parent
