@@ -5,17 +5,34 @@ import json
 from typing import Any
 from uuid import uuid4
 
+from whatsit.crops import crop_of
 from whatsit.db import Database, utcnow
+from whatsit.errors import ApiError
 from whatsit.jobs import YOUNG, in_order, version_of
-from whatsit.schemas import Draft, DraftsOut, GroupAi, Tag
-from whatsit.sessions import GroupRow, SessionRow
+from whatsit.recognise.sizes import is_fastener
+from whatsit.schemas import Draft, DraftEdit, DraftsOut, GroupAi, Tag, User
+from whatsit.sessions import NOT_FOUND, DraftRow, GroupRow, SessionRow
 from whatsit.spending import stamp
 
 FIELDS = ("name", "description", "manufacturer", "model_number", "serial_number", "size", "notes")
+OPEN = ("ready", "approved", "save_failed")  # states a person may still change
+
+WITH_APPROVER = (
+    "SELECT d.*, u.name AS approver FROM drafts d LEFT JOIN users u ON u.id = d.approved_by"
+)
+PARTLY = (
+    "NOT EXISTS (SELECT 1 FROM save_steps s WHERE s.draft_id = drafts.id "
+    "AND s.step = 'create' AND s.outcome = 'done')"
+)
 
 
-def draft_of(row: Any) -> Draft:
+def draft_of(row: Any, homebox_url: str | None = None) -> Draft:
     value = json.loads(row["value"])
+    box = None if row["box"] is None else tuple(json.loads(row["box"]))
+    crop = None if row["crop"] is None else tuple(json.loads(row["crop"]))
+    link = None
+    if homebox_url and row["homebox_id"]:
+        link = f"{homebox_url.rstrip('/')}/item/{row['homebox_id']}"
     return Draft(
         id=row["id"],
         group_id=row["group_id"],
@@ -24,8 +41,14 @@ def draft_of(row: Any) -> Draft:
         quantity=int(value.get("quantity", 1)),
         tags=[Tag(**t) for t in value.get("tags", [])],
         photo_id=row["photo_id"],
-        box=None if row["box"] is None else tuple(json.loads(row["box"])),
+        box=box,
         checks=json.loads(row["checks"]),
+        state=row["state"],
+        revision=row["revision"],
+        approved_by=row["approver"],
+        problem=row["problem"],
+        crop=crop_of(box, crop),
+        homebox_url=link,
     )
 
 
@@ -43,13 +66,15 @@ async def add_by_hand(db: Database, group: GroupRow, name: str, quantity: int) -
         "VALUES (?, ?, ?, NULL, ?, NULL, ?, NULL, NULL, '[]', ?, ?)",
         (made, group.session_id, group.id, row["next"], value, now, now),
     )
-    saved = await db.fetchone("SELECT * FROM drafts WHERE id = ?", (made,))
+    saved = await db.fetchone(f"{WITH_APPROVER} WHERE d.id = ?", (made,))
     return draft_of(saved)
 
 
-async def drafts_view(db: Database, jobs, session: SessionRow) -> DraftsOut:
+async def drafts_view(
+    db: Database, jobs, session: SessionRow, *, homebox_url: str | None = None
+) -> DraftsOut:
     photos = await db.fetchall(
-        "SELECT id, group_id, sha256, state, uploaded_by, seq, taken_at, deleted_at "
+        "SELECT id, group_id, sha256, state, uploaded_by, seq, taken_at, deleted_at, purged_at "
         "FROM photos WHERE session_id = ?",
         (session.id,),
     )
@@ -77,8 +102,9 @@ async def drafts_view(db: Database, jobs, session: SessionRow) -> DraftsOut:
     ):
         job_rows.setdefault(j["group_id"], []).append(j)
     draft_rows = await db.fetchall(
-        "SELECT d.* FROM drafts d JOIN photo_groups g ON g.id = d.group_id "
-        "WHERE d.session_id = ? ORDER BY g.created_at, d.group_id, d.position, d.created_at, d.id",
+        "SELECT d.*, u.name AS approver FROM drafts d JOIN photo_groups g ON g.id = d.group_id "
+        "LEFT JOIN users u ON u.id = d.approved_by WHERE d.session_id = ? "
+        "ORDER BY g.created_at, d.group_id, d.position, d.created_at, d.id",
         (session.id,),
     )
     paused = jobs.gate()
@@ -87,7 +113,10 @@ async def drafts_view(db: Database, jobs, session: SessionRow) -> DraftsOut:
     shown: dict[str, str | None] = {}
     for gid in sorted(set(ready) | unready):
         mine = job_rows.get(gid, [])
-        version = version_of(in_order(ready[gid])) if gid in ready else None
+        # Removed photos are not read again; if every photo is removed, the read that was made
+        # while they existed still stands.
+        shots = [p for p in ready.get(gid, []) if p["purged_at"] is None] or ready.get(gid, [])
+        version = version_of(in_order(shots)) if gid in ready else None
         done = [j for j in mine if j["state"] == "done"]
         pick = done[-1] if done else None  # an older read's drafts were replaced by a later one
         current = pick if pick is not None and pick["version"] == version else None
@@ -123,7 +152,7 @@ async def drafts_view(db: Database, jobs, session: SessionRow) -> DraftsOut:
             photos_read=len(json.loads(pick["photo_ids"])) if pick else 0,
         )
     drafts = [
-        draft_of(d)
+        draft_of(d, homebox_url)
         for d in draft_rows
         if d["group_id"] in groups
         and d["photo_id"] not in gone
@@ -134,3 +163,204 @@ async def drafts_view(db: Database, jobs, session: SessionRow) -> DraftsOut:
         )
     ]
     return DraftsOut(groups=groups, drafts=drafts)
+
+
+# -- what people do to a draft -------------------------------------------------------------------
+
+CHANGED = ApiError(409, "draft_changed", "Someone changed this item. Look at it again.")
+
+
+async def _fresh(db: Database, draft_id: str, homebox_url: str | None) -> Draft:
+    row = await db.fetchone(f"{WITH_APPROVER} WHERE d.id = ?", (draft_id,))
+    if row is None:
+        raise NOT_FOUND
+    return draft_of(row, homebox_url)
+
+
+NEEDS_PLACE = ApiError(422, "needs_place", "Choose a place for this item first.")
+
+
+async def _refusal(db: Database, draft_id: str, revision: int) -> ApiError:
+    """Why a change did not happen: it is gone, someone got there first, or it may not change."""
+    row = await db.fetchone(
+        "SELECT d.state, d.revision, g.place_id, "
+        "EXISTS (SELECT 1 FROM photos p WHERE p.id = d.photo_id AND p.deleted_at IS NOT NULL) "
+        "AS photo_gone FROM drafts d JOIN photo_groups g ON g.id = d.group_id WHERE d.id = ?",
+        (draft_id,),
+    )
+    if row is None or row["photo_gone"]:
+        return NOT_FOUND
+    if row["revision"] != revision:
+        return CHANGED
+    if row["state"] in ("saving", "saved"):
+        return ApiError(409, "draft_locked", "This item is being saved or is in Homebox already.")
+    if row["state"] == "skipped":
+        return ApiError(409, "draft_locked", "This item was skipped. Bring it back first.")
+    partly = await db.fetchone(
+        "SELECT 1 FROM save_steps WHERE draft_id = ? AND step = 'create' AND outcome = 'done'",
+        (draft_id,),
+    )
+    if partly is not None:
+        return ApiError(
+            409,
+            "draft_locked",
+            "This item is partly in Homebox. Finish saving, then change it there.",
+        )
+    if row["place_id"] is None:
+        return NEEDS_PLACE
+    if row["state"] == "ready":
+        return CHANGED  # open and unchanged, so what moved is its place
+    return ApiError(409, "draft_locked", "That cannot be done to this item now.")
+
+
+async def _change(
+    db: Database,
+    draft: DraftRow,
+    revision: int,
+    sets: dict[str, Any],
+    states: tuple[str, ...],
+    *,
+    also: str = "",
+    also_params: tuple[Any, ...] = (),
+    homebox_url: str | None = None,
+) -> Draft:
+    """One statement: only if nobody changed the draft since `revision` and it is in a state this
+    may happen in. It adds one to the revision and marks the draft as a person's, so a later read
+    of the photos never replaces it."""
+    columns = ", ".join(f"{name} = ?" for name in sets)
+    marks = ", ".join("?" for _ in states)
+    row = await db.fetchone(
+        f"UPDATE drafts SET {columns}, revision = revision + 1, touched_at = ? "
+        f"WHERE id = ? AND revision = ? AND state IN ({marks}) {also} RETURNING id",
+        (*sets.values(), utcnow(), draft.id, revision, *states, *also_params),
+    )
+    if row is None:
+        raise await _refusal(db, draft.id, revision)
+    return await _fresh(db, draft.id, homebox_url)
+
+
+async def edit(
+    db: Database,
+    draft: DraftRow,
+    change: DraftEdit,
+    user: User,
+    *,
+    tags: list[Tag] | None = None,
+    homebox_url: str | None = None,
+) -> Draft:
+    """`tags` are already checked against the collection. `ai_value` is never touched."""
+    given = change.model_fields_set
+    value = json.loads(draft.value)
+    for name in FIELDS:
+        if name in given:
+            value[name] = getattr(change, name)
+    if "quantity" in given:
+        value["quantity"] = change.quantity
+    if tags is not None:
+        value["tags"] = [{"id": t.id, "name": t.name} for t in tags]
+    checks = list(draft.checks)
+    if "size" in given:
+        checks = [c for c in checks if c != "size_unconfirmed"]
+        if value["size"]:
+            checks = [c for c in checks if c != "size_needed"]
+    if ("size" in given or "name" in given) and not value["size"]:
+        if is_fastener(str(value.get("name", ""))) and "assortment" not in checks:
+            checks += [] if "size_needed" in checks else ["size_needed"]
+    if change.size_action == "no_size":
+        value["size"] = ""
+        checks = [c for c in checks if c not in ("size_needed", "size_unconfirmed")]
+    elif change.size_action == "confirm":
+        checks = [c for c in checks if c != "size_unconfirmed"]
+    sets: dict[str, Any] = {
+        "value": json.dumps(value),
+        "checks": json.dumps(checks),
+        "state": "ready",  # an approval was for the old values
+        "problem": None,
+        "approved_by": None,
+        "approved_at": None,
+    }
+    if "photo_id" in given and change.photo_id != draft.photo_id:
+        mine = await db.fetchone(
+            "SELECT 1 FROM photos WHERE id = ? AND group_id = ? AND state = 'ready' "
+            "AND deleted_at IS NULL",
+            (change.photo_id, draft.group_id),
+        )
+        if mine is None:
+            raise ApiError(422, "bad_photo", "Pick one of this group's photos.")
+        sets |= {"photo_id": change.photo_id, "box": None, "crop": None}
+    if "crop" in given:
+        sets["crop"] = None if change.crop is None else json.dumps(change.crop)
+    return await _change(
+        db, draft, change.revision, sets, OPEN, also=f"AND {PARTLY}", homebox_url=homebox_url
+    )
+
+
+async def approve(
+    db: Database,
+    memberships,
+    draft: DraftRow,
+    revision: int,
+    user: User,
+    *,
+    homebox_url: str | None = None,
+) -> Draft:
+    """One person says this one draft may go to Homebox. Nothing is sent to Homebox here."""
+    if draft.revision != revision or draft.state != "ready":
+        raise await _refusal(db, draft.id, revision)
+    if "size_needed" in draft.checks:
+        raise ApiError(422, "needs_size", 'Choose a size, or tap "It has no size".')
+    if "size_unconfirmed" in draft.checks:
+        raise ApiError(422, "check_size", "Confirm the size first.")
+    if draft.place_id is None:
+        raise NEEDS_PLACE
+    await memberships.client(user, draft.collection_id)  # refuses a key Homebox turned down
+    sets = {"state": "approved", "approved_by": user.id, "approved_at": utcnow(), "problem": None}
+    # Still the place and the photo the person saw: either may have changed during the await.
+    still = (
+        "AND (SELECT place_id FROM photo_groups g WHERE g.id = drafts.group_id) = ? "
+        "AND NOT EXISTS (SELECT 1 FROM photos p WHERE p.id = drafts.photo_id "
+        "AND p.deleted_at IS NOT NULL)"
+    )
+    return await _change(
+        db,
+        draft,
+        revision,
+        sets,
+        ("ready",),
+        also=still,
+        also_params=(draft.place_id,),
+        homebox_url=homebox_url,
+    )
+
+
+NO_APPROVAL: dict[str, Any] = {"approved_by": None, "approved_at": None, "problem": None}
+
+
+async def skip(
+    db: Database, draft: DraftRow, revision: int, *, homebox_url: str | None = None
+) -> Draft:
+    sets = {"state": "skipped", **NO_APPROVAL}
+    return await _change(
+        db, draft, revision, sets, OPEN, also=f"AND {PARTLY}", homebox_url=homebox_url
+    )
+
+
+async def reopen(
+    db: Database, draft: DraftRow, revision: int, *, homebox_url: str | None = None
+) -> Draft:
+    """Back to `ready`; the steps already done are kept. A draft still `saving` may come back only
+    while its approver's key cannot be used, because then nothing is going to save it."""
+    waiting = (
+        "AND (state != 'saving' OR EXISTS (SELECT 1 FROM users u WHERE u.id = drafts.approved_by "
+        "AND (u.homebox_token IS NULL OR u.homebox_rejected_at IS NOT NULL)))"
+    )
+    sets = {"state": "ready", **NO_APPROVAL}
+    return await _change(
+        db,
+        draft,
+        revision,
+        sets,
+        ("approved", "skipped", "save_failed", "saving"),
+        also=waiting,
+        homebox_url=homebox_url,
+    )

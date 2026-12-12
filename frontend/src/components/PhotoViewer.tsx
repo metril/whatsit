@@ -29,6 +29,7 @@ export function PhotoViewer({
   polled,
   drafts,
   aside,
+  small,
 }: {
   shown: Shown[];
   index: number;
@@ -41,6 +42,8 @@ export function PhotoViewer({
   drafts?: (s: Shown) => Draft[];
   /** What the AI says about the item, shown under the photo. */
   aside?: (s: Shown) => ReactNode;
+  /** The photo is shown smaller, to leave room for an editor under it. */
+  small?: (s: Shown) => boolean;
 }) {
   const here = shown[index];
   const start = useRef<{ x: number; y: number } | null>(null);
@@ -50,6 +53,8 @@ export function PhotoViewer({
     if (next >= 0 && next < shown.length) onIndex(next);
   };
   const onKey = (e: KeyboardEvent) => {
+    // Arrow keys belong to a field's caret and to the crop box, not to the viewer.
+    if (e.defaultPrevented || (e.target as HTMLElement).closest("input, textarea, select, [role=group]")) return;
     if (e.key === "ArrowLeft") step(-1);
     else if (e.key === "ArrowRight") step(1);
     else return;
@@ -71,7 +76,7 @@ export function PhotoViewer({
   return (
     <Dialog title={label} onClose={onClose} tall>
       <div className="viewer" onKeyDown={onKey}>
-        <div className="viewer-stage" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+        <div className={`viewer-stage${small?.(here) ? " viewer-stage-small" : ""}`} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
           <BoxedPicture key={here.photo.id} polled={polled} photo={here.photo} drafts={drafts?.(here) ?? []} size="view" alt={`${label}${here.place ? `, ${here.place}` : ""}`} />
         </div>
         <p className="viewer-place">{here.place ?? "No place yet"}</p>

@@ -194,3 +194,23 @@ describe("Settings: footer", () => {
     expect(await screen.findByText(/1\.2\.3/)).toBeInTheDocument();
   });
 });
+
+describe("Settings: photos", () => {
+  it("keep days saves and shows its range", async () => {
+    const b = fakeBackend();
+    renderApp("/settings");
+    const user = userEvent.setup();
+    const photos = await section("Photos");
+    const input = photos.getByLabelText(/Keep photos for/);
+    expect(input).toHaveValue("30");
+    expect(photos.getByText(/days after saving \(1 to 365\)\. Homebox keeps its own copies/)).toBeInTheDocument();
+    await user.clear(input);
+    await user.type(input, "400");
+    expect(photos.getByText("Enter a whole number of days from 1 to 365.")).toBeInTheDocument();
+    expect(photos.getByRole("button", { name: "Save" })).toHaveAttribute("aria-disabled", "true");
+    await user.clear(input);
+    await user.type(input, "7");
+    await user.click(photos.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(b.count("PUT", "/settings").map((c) => c.body)).toEqual([{ photo_keep_days: 7 }]));
+  });
+});

@@ -1,0 +1,640 @@
+"""Saving approved drafts to Homebox, one recorded step at a time, so that no retry, outage or
+restart ever makes a second item.
+
+The only place that writes items. A draft is worked on only after `save_session` claimed it from
+`approved` (or `save_failed`, which keeps its approver) to `saving`. Every step is a `save_steps`
+row; a retry starts at the first one that is not `done`. The draft, its place and the approver's
+key are read again before every step and never kept past it.
+
+Imports nothing from `ai`, `jobs`, `spending`, `recognise` or `drafts`: saving never reads AI
+state.
+"""
+
+import asyncio
+import json
+import logging
+import secrets
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, NamedTuple
+
+from whatsit.crops import TooSmall, crop_of, cut, shrink
+from whatsit.db import utcnow
+from whatsit.errors import ApiError
+from whatsit.homebox_client import (
+    HomeboxClient,
+    HomeboxForbidden,
+    HomeboxNotFound,
+    HomeboxRejected,
+    HomeboxUnauthorized,
+    HomeboxUnavailable,
+    NewItem,
+    UploadTooLarge,
+    attachment_names,
+)
+from whatsit.schemas import User
+from whatsit.sessions import order_photos
+
+log = logging.getLogger(__name__)
+
+AT_ONCE = 3
+ADOPT_AFTER_S = 30  # a create with no recorded answer is looked for in Homebox only after this
+NEWEST = 100
+MARKER = "whatsit:{}"  # followed by 16 hex digits when made
+MAX_PHOTOS = 10
+MAX_SHRINKS = 3
+NAME_MAX = 255
+DESCRIPTION_MAX = 1000
+RETRY_S = (5, 10, 20, 40, 60)
+LATER_S = 300
+GIVE_UP_S = 3600
+BUG_RETRY_S = (10, 60)
+IDLE_S = 30.0  # the longest the loop sleeps without being woken
+
+TROUBLE = "Can't reach Homebox. Trying again by itself."
+GAVE_UP = "Homebox didn't answer for an hour. Try again."
+NO_ACCESS = "{name} can no longer reach this collection. Approve it again."
+PLACE_GONE = "The place {path} isn't in Homebox any more. Move the photo to another place."
+NO_PLACE = "Choose a place for this item first."
+REFUSED = "Homebox didn't accept this item."
+PHOTO_GONE = "Its photo was removed."
+ITEM_GONE = "This item isn't in Homebox any more. Try again to save it as new."
+TOO_BIG = "This photo is too big for Homebox's upload limit."
+BUG = "Something went wrong saving this. Try again."
+RECONNECT = "Waiting for {name} to reconnect Homebox."
+NO_SERVER = "Waiting for an administrator to set the Homebox address."
+
+
+class _Gone(Exception):
+    """The draft is not `saving` any more: stop without touching it."""
+
+
+class _Later(Exception):
+    """Not a failure: nothing more can be done before `until` (a clock reading)."""
+
+    def __init__(self, until: float) -> None:
+        super().__init__()
+        self.until = until
+
+
+class _Failed(Exception):
+    def __init__(self, message: str, *, forget: bool = False) -> None:
+        super().__init__(message)
+        self.message = message
+        self.forget = forget  # the item is not where the steps say: start over
+
+
+class _Blocked(Exception):
+    """Waits for `wake`: no key that works."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class Shot(NamedTuple):
+    id: str
+    uploaded_by: int
+    seq: int
+    taken_at: str
+
+
+class Ref(NamedTuple):
+    id: str
+    session_id: str
+
+
+@dataclass(frozen=True)
+class Job:
+    id: str
+    session_id: str
+    group_id: str
+    collection_id: str
+    place_id: str | None
+    place_path: list[str]
+    photo_id: str | None
+    value: dict[str, Any]
+    box: tuple[float, float, float, float] | None
+    crop: tuple[float, float, float, float] | None
+    approved_by: int
+    approver: str
+
+
+def item_name(name: str, size: str) -> str:
+    """ "Name, size", the name cut so the whole fits what Homebox allows."""
+    if not size:
+        return name[:NAME_MAX]
+    tail = f", {size}"[:NAME_MAX]
+    return name[: NAME_MAX - len(tail)] + tail
+
+
+def _stamp(moment: float) -> str:
+    return datetime.fromtimestamp(moment, UTC).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+
+
+def _moment(text: str) -> float:
+    return datetime.fromisoformat(text).timestamp()
+
+
+class Saver:
+    def __init__(self, state, *, clock: Callable[[], float] = time.time) -> None:
+        self._state = state  # db, memberships, photos
+        self._db = state.db
+        self._clock = clock
+        self._wake = asyncio.Event()
+        self._loop: asyncio.Task[None] | None = None
+        self._running: dict[str, asyncio.Task[None]] = {}
+        self._later: dict[str, float] = {}  # draft -> not before
+        self._blocked: set[str] = set()  # drafts waiting for a key or an address
+
+    # -- lifecycle ----------------------------------------------------------------------------
+
+    async def start(self) -> None:
+        self._loop = asyncio.create_task(self._forever())
+
+    async def stop(self) -> None:
+        """Whatever is in flight is cancelled; every step is safe to run again."""
+        tasks = [t for t in (self._loop, *self._running.values()) if t is not None]
+        self._loop = None
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def wake(self) -> None:
+        """A key or the Homebox address changed: whatever waited for one tries again."""
+        self._blocked.clear()
+        self._later.clear()
+        self._wake.set()
+
+    async def save_session(self, session_id: str) -> int:
+        """Claim every approved and every failed draft of the session. A claimed draft is
+        `saving`; its photo must still be there. Returns how many were claimed."""
+        await self._db.execute(  # counts of an earlier run of trouble must not carry over
+            "DELETE FROM save_steps WHERE step IN ('trouble', 'bug') AND draft_id IN "
+            "(SELECT id FROM drafts WHERE session_id = ? AND state IN ('approved', 'save_failed'))",
+            (session_id,),
+        )
+        rows = await self._db.fetchall(
+            "UPDATE drafts SET state = 'saving', problem = NULL, revision = revision + 1, "
+            "touched_at = ? WHERE session_id = ? AND state IN ('approved', 'save_failed') "
+            "AND approved_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM photos p "
+            "WHERE p.id = drafts.photo_id AND p.deleted_at IS NOT NULL) RETURNING id",
+            (utcnow(), session_id),
+        )
+        if rows:
+            self._wake.set()
+        return len(rows)
+
+    async def drain(self) -> None:
+        """For tests: work until nothing can be done before the clock moves."""
+        while True:
+            await self._launch()
+            tasks = list(self._running.values())
+            if not tasks:
+                return
+            for result in await asyncio.gather(*tasks, return_exceptions=True):
+                if isinstance(result, BaseException) and not isinstance(result, Exception):
+                    raise result  # the process was told to die: nothing more is done
+
+    # -- the loop -----------------------------------------------------------------------------
+
+    async def _forever(self) -> None:
+        while True:
+            self._wake.clear()
+            try:
+                await self._launch()
+            except Exception:
+                log.exception("Saving could not look for drafts")
+            wait = IDLE_S
+            if self._later:
+                wait = min(wait, max(0.05, min(self._later.values()) - self._clock()))
+            try:
+                await asyncio.wait_for(self._wake.wait(), wait)
+            except TimeoutError:
+                pass
+
+    async def _launch(self) -> None:
+        if len(self._running) >= AT_ONCE:
+            return
+        now = self._clock()
+        rows = await self._db.fetchall(
+            "SELECT id FROM drafts WHERE state = 'saving' ORDER BY approved_at, id"
+        )
+        saving = {r["id"] for r in rows}
+        for did in set(self._later) | self._blocked:  # left `saving` some other way
+            if did not in saving and did not in self._running:
+                self._forget(did)
+        for row in rows:
+            did = row["id"]
+            if len(self._running) >= AT_ONCE:
+                break
+            if did in self._running or did in self._blocked or self._later.get(did, 0) > now:
+                continue
+            task = asyncio.create_task(self._run(did))
+            self._running[did] = task
+            task.add_done_callback(lambda _, did=did: self._ended(did))
+
+    def _ended(self, did: str) -> None:
+        self._running.pop(did, None)
+        self._wake.set()
+
+    # -- one draft ----------------------------------------------------------------------------
+
+    async def _run(self, did: str) -> None:
+        try:
+            await self._work(did)
+        except _Gone:
+            self._forget(did)
+        except _Later as later:
+            self._later[did] = later.until
+        except _Failed as failed:
+            await self._fail(did, failed.message, forget=failed.forget)
+        except _Blocked as blocked:
+            self._blocked.add(did)
+            await self._say(did, blocked.message)
+        except ApiError as exc:  # Memberships.client turning down a key that is not usable
+            self._blocked.add(did)
+            text = NO_SERVER if exc.code == "server_not_configured" else RECONNECT
+            await self._say(did, text.format(name=await self._approver(did)))
+        except HomeboxUnauthorized:
+            self._blocked.add(did)
+            await self._say(did, RECONNECT.format(name=await self._approver(did)))
+        except HomeboxForbidden:  # whoever approved must approve again
+            await self._fail(did, NO_ACCESS.format(name=await self._approver(did)), unapprove=True)
+        except HomeboxNotFound:
+            await self._not_found(did)
+        except HomeboxRejected:
+            await self._fail(did, REFUSED)
+        except HomeboxUnavailable:
+            await self._unavailable(did)
+        except Exception:
+            log.exception("Saving a draft failed")
+            await self._bug(did)
+
+    async def _not_found(self, did: str) -> None:
+        """A 404 after the item was made is also what a deleted place answers. Steps are thrown
+        away only when the item itself is confirmed gone; else a retry would make a second one."""
+        row = await self._db.fetchone(
+            "SELECT homebox_id FROM save_steps WHERE draft_id = ? AND step = 'create' "
+            "AND outcome = 'done'",
+            (did,),
+        )
+        if row is None:
+            await self._fail(did, ITEM_GONE)
+            return
+        job = await self._load(did)
+        try:
+            await (await self._client(job)).item(row["homebox_id"])
+        except HomeboxNotFound:
+            await self._fail(did, ITEM_GONE, forget=True)
+            return
+        except Exception:  # not confirmed gone: keep the steps, or a retry makes a second item
+            pass
+        await self._fail(did, PLACE_GONE.format(path=" / ".join(job.place_path)))
+
+    def _forget(self, did: str) -> None:
+        self._later.pop(did, None)
+        self._blocked.discard(did)
+
+    async def _count(self, did: str, step: str) -> tuple[float, int]:
+        """(first time, tries so far) of a run of trouble, kept in `save_steps` so a restart
+        does not start it over; this try is counted."""
+        now = self._clock()
+        row = await self._db.fetchone(
+            "INSERT INTO save_steps (draft_id, step, outcome, started_at, attempts) "
+            "VALUES (?, ?, 'started', ?, 1) ON CONFLICT (draft_id, step) DO UPDATE SET "
+            "attempts = attempts + 1 RETURNING started_at, attempts",
+            (did, step, _stamp(now)),
+        )
+        return _moment(row["started_at"]), row["attempts"] - 1
+
+    async def _unavailable(self, did: str) -> None:
+        since, count = await self._count(did, "trouble")
+        now = self._clock()
+        if now - since >= GIVE_UP_S:
+            await self._fail(did, GAVE_UP)
+            return
+        self._later[did] = now + (RETRY_S[count] if count < len(RETRY_S) else LATER_S)
+        await self._say(did, TROUBLE)
+
+    async def _bug(self, did: str) -> None:
+        _, count = await self._count(did, "bug")
+        if count >= len(BUG_RETRY_S):
+            await self._fail(did, BUG)
+            return
+        self._later[did] = self._clock() + BUG_RETRY_S[count]
+
+    async def _say(self, did: str, message: str) -> None:
+        await self._db.execute(
+            "UPDATE drafts SET problem = ? WHERE id = ? AND state = 'saving'", (message, did)
+        )
+
+    async def _fail(
+        self, did: str, message: str, *, forget: bool = False, unapprove: bool = False
+    ) -> None:
+        gone = ", approved_by = NULL, approved_at = NULL" if unapprove else ""
+        statements: list[tuple[str, tuple[Any, ...]]] = [
+            (
+                "UPDATE drafts SET state = 'save_failed', problem = ?, revision = revision + 1, "
+                f"touched_at = ?{gone} WHERE id = ? AND state = 'saving'",
+                (message, utcnow(), did),
+            ),
+            ("DELETE FROM save_steps WHERE draft_id = ? AND step IN ('trouble', 'bug')", (did,)),
+        ]
+        if forget:  # only for a draft this just failed
+            statements.append(
+                (
+                    "DELETE FROM save_steps WHERE draft_id = ? "
+                    "AND (SELECT state FROM drafts WHERE id = ?) = 'save_failed'",
+                    (did, did),
+                )
+            )
+        await self._db.execute_atomic(statements)
+        self._forget(did)
+
+    async def _approver(self, did: str) -> str:
+        row = await self._db.fetchone(
+            "SELECT u.name FROM drafts d JOIN users u ON u.id = d.approved_by WHERE d.id = ?",
+            (did,),
+        )
+        return row["name"] if row else ""
+
+    # -- the steps ----------------------------------------------------------------------------
+
+    async def _load(self, did: str) -> Job:
+        """The draft as it is now. Anything but `saving`, or no approver, ends the work."""
+        row = await self._db.fetchone(
+            "SELECT d.*, g.place_id, g.place_path, s.collection_id, u.name AS approver "
+            "FROM drafts d JOIN photo_groups g ON g.id = d.group_id "
+            "JOIN sessions s ON s.id = d.session_id LEFT JOIN users u ON u.id = d.approved_by "
+            "WHERE d.id = ? AND d.state = 'saving' AND d.approved_by IS NOT NULL",
+            (did,),
+        )
+        if row is None:
+            raise _Gone
+        if row["photo_id"] is not None:
+            photo = await self._db.fetchone(
+                "SELECT deleted_at, purged_at FROM photos WHERE id = ?", (row["photo_id"],)
+            )
+            if photo is None or photo["deleted_at"] is not None:
+                raise _Failed(PHOTO_GONE)
+        return Job(
+            id=row["id"],
+            session_id=row["session_id"],
+            group_id=row["group_id"],
+            collection_id=row["collection_id"],
+            place_id=row["place_id"],
+            place_path=json.loads(row["place_path"]),
+            photo_id=row["photo_id"],
+            value=json.loads(row["value"]),
+            box=None if row["box"] is None else tuple(json.loads(row["box"])),
+            crop=None if row["crop"] is None else tuple(json.loads(row["crop"])),
+            approved_by=row["approved_by"],
+            approver=row["approver"] or "",
+        )
+
+    async def _client(self, job: Job) -> HomeboxClient:
+        user = User(id=job.approved_by, name=job.approver, email=None, is_admin=False)
+        return await self._state.memberships.client(user, job.collection_id)
+
+    async def _steps(self, did: str) -> dict[str, Any]:
+        rows = await self._db.fetchall("SELECT * FROM save_steps WHERE draft_id = ?", (did,))
+        return {r["step"]: r for r in rows}
+
+    async def _done(self, did: str, step: str) -> None:
+        """The step is finished: recorded, and any trouble before it is behind us."""
+        await self._db.execute(
+            "INSERT INTO save_steps (draft_id, step, outcome, finished_at) "
+            "VALUES (?, ?, 'done', ?) ON CONFLICT (draft_id, step) DO UPDATE SET "
+            "outcome = 'done', finished_at = excluded.finished_at",
+            (did, step, utcnow()),
+        )
+        await self._progress(did)
+
+    async def _progress(self, did: str) -> None:
+        await self._db.execute(
+            "DELETE FROM save_steps WHERE draft_id = ? AND step IN ('trouble', 'bug')", (did,)
+        )
+        await self._db.execute(
+            "UPDATE drafts SET problem = NULL WHERE id = ? AND state = 'saving' "
+            "AND problem IS NOT NULL",
+            (did,),
+        )
+
+    async def _work(self, did: str) -> None:
+        steps = await self._steps(did)
+        made = steps.get("create")
+        if made is None or made["outcome"] != "done":
+            item_id = await self._create(did, made)
+            await self._progress(did)
+        else:
+            item_id = made["homebox_id"]
+        await self._placed(did, item_id)
+        job = await self._load(did)
+        plan = await self._photo_steps(job)
+        for step, photo_id, kind in plan:
+            if step not in (await self._steps(did)):
+                await self._photo(did, item_id, photo_id, kind, step == plan[0][0])
+                await self._done(did, step)
+        await self._placed(did, item_id)  # the group may have moved meanwhile
+        await self._finish(did, item_id)
+
+    async def _placed(self, did: str, item_id: str) -> None:
+        """The update step, again whenever the place it sent is not the group's place now."""
+        job = await self._load(did)
+        row = (await self._steps(did)).get("update")
+        if row is None or row["outcome"] != "done" or row["marker"] != job.place_id:
+            await self._update(job, item_id)
+            await self._db.execute(
+                "INSERT INTO save_steps (draft_id, step, marker, outcome, finished_at) "
+                "VALUES (?, 'update', ?, 'done', ?) ON CONFLICT (draft_id, step) DO UPDATE SET "
+                "marker = excluded.marker, outcome = 'done', finished_at = excluded.finished_at",
+                (did, job.place_id, utcnow()),
+            )
+            await self._progress(did)
+
+    async def _create(self, did: str, row: Any) -> str:
+        job = await self._load(did)
+        client = await self._client(job)
+        if row is not None and row["outcome"] == "started":
+            ready = _moment(row["started_at"]) + ADOPT_AFTER_S
+            if self._clock() < ready:
+                raise _Later(ready)  # the first try may still be on its way
+            found = await self._find(client, row["marker"])
+            if found is not None:
+                await self._made(did, found)
+                return found
+            # Not there: one saver takes the second try (the row must still be as it was read).
+            took = await self._db.fetchone(
+                "UPDATE save_steps SET started_at = ? WHERE draft_id = ? AND step = 'create' "
+                "AND outcome = 'started' AND started_at = ? RETURNING marker",
+                (_stamp(self._clock()), did, row["started_at"]),
+            )
+            if took is None:
+                raise _Later(self._clock() + ADOPT_AFTER_S)
+        if job.place_id is None:
+            raise _Failed(NO_PLACE)
+        await self._place_exists(client, job)
+        known = {t.id for t in await client.tags()}  # all that can fail comes before the record
+        marker = row["marker"] if row is not None else MARKER.format(secrets.token_hex(8))
+        if row is None:
+            fresh = await self._db.fetchone(
+                "INSERT INTO save_steps (draft_id, step, marker, outcome, started_at) "
+                "VALUES (?, 'create', ?, 'started', ?) ON CONFLICT DO NOTHING RETURNING marker",
+                (did, marker, _stamp(self._clock())),
+            )
+            if fresh is None:  # someone else got there first: they are making it
+                raise _Later(self._clock() + ADOPT_AFTER_S)
+        item = NewItem(
+            name=item_name(str(job.value.get("name", "")), str(job.value.get("size", ""))),
+            description=self._description(job, marker),
+            quantity=int(job.value.get("quantity", 1)),
+            parent_id=job.place_id,
+            manufacturer=str(job.value.get("manufacturer", "")),
+            model_number=str(job.value.get("model_number", "")),
+            tag_ids=[t["id"] for t in job.value.get("tags", []) if t["id"] in known],
+        )
+        try:
+            item_id = await client.create_item(item)
+        except HomeboxNotFound:
+            raise _Failed(PLACE_GONE.format(path=" / ".join(job.place_path))) from None
+        except HomeboxUnavailable as exc:
+            if not exc.maybe_done:  # it never left: nothing to look for
+                await self._db.execute(
+                    "DELETE FROM save_steps WHERE draft_id = ? AND step = 'create' "
+                    "AND outcome = 'started' AND marker = ? AND homebox_id IS NULL",
+                    (did, marker),
+                )
+            raise
+        await self._made(did, item_id)
+        return item_id
+
+    async def _place_exists(self, client: HomeboxClient, job: Job) -> None:
+        try:
+            await client.item(job.place_id or "")
+        except HomeboxNotFound:
+            raise _Failed(PLACE_GONE.format(path=" / ".join(job.place_path))) from None
+
+    @staticmethod
+    def _description(job: Job, marker: str | None) -> str:
+        text = str(job.value.get("description", ""))
+        if marker is None:
+            return text[:DESCRIPTION_MAX]
+        tail = f"\n\n{marker}"
+        return text[: DESCRIPTION_MAX - len(tail)] + tail
+
+    @staticmethod
+    async def _find(client: HomeboxClient, marker: str) -> str | None:
+        for row in await client.newest_items(NEWEST):
+            if marker in str(row.get("description") or "") and isinstance(row.get("id"), str):
+                return row["id"]
+        return None
+
+    async def _made(self, did: str, item_id: str) -> None:
+        """The answer and the step's end in one statement."""
+        await self._db.execute(
+            "UPDATE save_steps SET homebox_id = ?, outcome = 'done', finished_at = ?, "
+            "attempts = attempts + 1 WHERE draft_id = ? AND step = 'create'",
+            (item_id, utcnow(), did),
+        )
+
+    async def _update(self, job: Job, item_id: str) -> None:
+        """Send what the draft says now (an adopted item may be from an older try), drop the
+        marker, and put the item at the draft's place. The rest is sent back as it was read."""
+        client = await self._client(job)
+        current = await client.item(item_id)
+        known = {t.id for t in await client.tags()}
+        changes: dict[str, Any] = {
+            "name": item_name(str(job.value.get("name", "")), str(job.value.get("size", ""))),
+            "quantity": int(job.value.get("quantity", 1)),
+            "manufacturer": str(job.value.get("manufacturer", "")),
+            "modelNumber": str(job.value.get("model_number", "")),
+            "tagIds": [t["id"] for t in job.value.get("tags", []) if t["id"] in known],
+            "description": self._description(job, None),
+            "serialNumber": str(job.value.get("serial_number", "")),
+            "notes": str(job.value.get("notes", "")),
+        }
+        if job.place_id is None:
+            raise _Failed(NO_PLACE)
+        parent = current.get("parent")
+        if not isinstance(parent, dict) or parent.get("id") != job.place_id:
+            changes["parentId"] = job.place_id
+            if current.get("locationId") is not None:
+                changes["locationId"] = job.place_id
+        await client.update_item(item_id, current, changes)
+
+    async def _photo_steps(self, job: Job) -> list[tuple[str, str, str]]:
+        """(step, photo id, "crop" or "full") in the order they are sent."""
+        rows = await self._db.fetchall(
+            "SELECT id, uploaded_by, seq, taken_at FROM photos WHERE group_id = ? "
+            "AND state = 'ready' AND deleted_at IS NULL AND purged_at IS NULL",
+            (job.group_id,),
+        )
+        shots = [Shot(r["id"], r["uploaded_by"], r["seq"], r["taken_at"]) for r in rows]
+        ordered = [s.id for s, _ in order_photos(shots)]
+        keep = ordered[:MAX_PHOTOS]
+        if job.photo_id is not None and job.photo_id in ordered and job.photo_id not in keep:
+            keep = [*keep[: MAX_PHOTOS - 1], job.photo_id]
+            keep = [p for p in ordered if p in keep]
+        plan: list[tuple[str, str, str]] = []
+        if job.photo_id is not None and crop_of(job.box, job.crop) is not None:
+            plan.append((f"photo:{job.photo_id}:crop", job.photo_id, "crop"))
+        plan += [(f"photo:{p}", p, "full") for p in keep]
+        return plan
+
+    async def _photo(self, did: str, item_id: str, photo_id: str, kind: str, first: bool) -> None:
+        job = await self._load(did)
+        client = await self._client(job)
+        name = f"{photo_id}-crop.jpg" if kind == "crop" else f"{photo_id}.jpg"
+        current = await client.item(item_id)
+        names = attachment_names(current)
+        if name in names:
+            return
+        data = await self._state.photos.read_picture(Ref(photo_id, job.session_id), "view")
+        if data is None:
+            if photo_id == job.photo_id:
+                raise _Failed(PHOTO_GONE)
+            return  # another photo of the group, purged or still being made: skip it
+        if kind == "crop":
+            box = crop_of(job.box, job.crop)
+            data = await asyncio.to_thread(cut, data, box) if box else None
+            if data is None:
+                return  # too small to be worth sending: the whole photo is the main picture
+            primary = True
+        elif job.photo_id is None:  # made by hand: the first photo is the main one
+            primary = first
+        else:
+            primary = photo_id == job.photo_id and f"{photo_id}-crop.jpg" not in names
+        for shrinks in range(MAX_SHRINKS + 1):
+            try:
+                await client.attach_photo(item_id, name, data, primary=primary)
+                return
+            except UploadTooLarge:
+                if shrinks == MAX_SHRINKS:
+                    raise _Failed(TOO_BIG) from None
+                try:
+                    data = await asyncio.to_thread(shrink, data, len(data) // 2)
+                except TooSmall:
+                    raise _Failed(TOO_BIG) from None
+
+    async def _finish(self, did: str, item_id: str) -> None:
+        job = await self._load(did)
+        now = utcnow()
+        # Only while the group is still where the item was put: one statement decides.
+        done = await self._db.fetchone(
+            "UPDATE drafts SET state = 'saved', saved_at = ?, homebox_id = ?, problem = NULL, "
+            "revision = revision + 1, touched_at = ? WHERE id = ? AND state = 'saving' "
+            "AND (SELECT place_id FROM photo_groups g WHERE g.id = drafts.group_id) = ? "
+            "RETURNING id",
+            (now, item_id, now, did, job.place_id),
+        )
+        if done is None:
+            raise _Later(self._clock())  # moved just now: put it there too
+        await self._db.execute(
+            "INSERT INTO save_steps (draft_id, step, outcome, finished_at) "
+            "VALUES (?, 'done', 'done', ?) ON CONFLICT (draft_id, step) DO NOTHING",
+            (did, now),
+        )
+        self._forget(did)

@@ -80,12 +80,26 @@ server. Plan for about 5 MB for each photo, so 1,000 photos need about 5 GB. Bac
 whole `/data` folder: the database says which photos belong to which shoot, and
 `/data/photos` holds the photos themselves. Making the smaller pictures needs about 0.5 GB
 of memory per worker in the worst case (a very large photo); ordinary photos need far less.
+Photos are deleted from the server some days after all their items are saved (30 by default;
+change it under Photos in Settings). Photos of items that were never saved are never deleted,
+and Homebox keeps its own copies of what it was sent.
 
 **AI.** Pick a service in Settings (Anthropic, OpenAI, Gemini, Ollama, or any OpenAI-compatible
 server) and whatsit reads each item's photos by itself while you keep shooting. Shooting never
 waits for it. What it finds shows under each frame of the contact sheet: names, how many, and red
 marks where a person must look (**Size needed**, **Check size**, **Mixed box**, **Not sure**).
-Nothing is saved to Homebox from these results yet.
+
+**Review and save.** Open an item on the contact sheet to check its name, how many, size,
+maker, model, serial number, notes and tags, and to move the crop that becomes its picture.
+Every size is shown beside the photo, and an item that still needs a size cannot be approved.
+Approving does not save: nothing reaches Homebox until you press **Save N to Homebox**, and
+then only for the items you approved. Each saved item is made in the place you chose, with its
+size at the end of its name (Homebox has no size field), its crop as the main picture and its
+photos (up to 10). While an item is being made its description ends with a marker
+(`whatsit:` and 16 letters and digits); whatsit uses it to find an item whose answer was lost
+instead of making a second one, and removes it once the item is complete. If Homebox is
+unreachable, saving tries again by itself, and an item that can't be saved says why and can be
+tried again.
 
 - **What is sent.** Only the photos, made smaller and with no camera or place details, the names
   of your Homebox tags (if you leave that on in Settings) and the instructions for reading them.
@@ -135,9 +149,9 @@ The container runs as user 1000 and works with a read-only root filesystem
 - Frontend (`frontend/`): `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`
 - End to end (`e2e/`): build the image with `docker build -f docker/Dockerfile -t whatsit:e2e .`,
   then `npm ci && npx playwright install chromium webkit && npx playwright test`. The tests
-  start the image and stub Homebox, Paperless and OIDC servers on free local ports. One
-  test also starts a real Homebox (pinned in `e2e/stubs/realHomebox.ts`) and needs Docker;
-  without Docker it is skipped on your machine and fails in CI.
+  start the image and stub Homebox, Paperless and OIDC servers on free local ports. Some
+  tests also start a real Homebox (pinned in `e2e/stubs/realHomebox.ts`; they are tagged
+  `@contract`) and need Docker; without Docker they are skipped on your machine and fail in CI.
 - Release scripts: `.github/scripts/test-version.sh`
 
 Releases are automatic: a conventional commit message (`feat:`, `fix:`, `feat!:`) on

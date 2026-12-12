@@ -1,0 +1,116 @@
+{
+  "parent": {
+    "id": "7f40fa6c-1fe0-45ac-9fa8-991cd5bd85aa",
+    "assetId": "000-001",
+    "name": "Garage",
+    "description": "",
+    "quantity": 0,
+    "insured": false,
+    "archived": false,
+    "createdAt": "2026-12-12T18:15:33.123001103Z",
+    "updatedAt": "2026-12-12T18:15:33.123001226Z",
+    "purchasePrice": 0,
+    "entityType": {
+      "id": "b45086e4-9e53-4b48-819e-677dfe783255",
+      "name": "Location",
+      "description": "",
+      "isLocation": true,
+      "icon": "",
+      "createdAt": "2026-12-12T18:15:32.954659725Z",
+      "updatedAt": "2026-12-12T18:15:32.954659865Z"
+    },
+    "tags": [],
+    "soldDate": ""
+  },
+  "location": {
+    "id": "7f40fa6c-1fe0-45ac-9fa8-991cd5bd85aa",
+    "assetId": "000-001",
+    "name": "Garage",
+    "description": "",
+    "quantity": 0,
+    "insured": false,
+    "archived": false,
+    "createdAt": "2026-12-12T18:15:33.123001103Z",
+    "updatedAt": "2026-12-12T18:15:33.123001226Z",
+    "purchasePrice": 0,
+    "entityType": {
+      "id": "b45086e4-9e53-4b48-819e-677dfe783255",
+      "name": "Location",
+      "description": "",
+      "isLocation": true,
+      "icon": "",
+      "createdAt": "2026-12-12T18:15:32.954659725Z",
+      "updatedAt": "2026-12-12T18:15:32.954659865Z"
+    },
+    "tags": [],
+    "soldDate": ""
+  },
+  "id": "b6cb2ba0-9e47-4bfb-973f-7117e17e7b33",
+  "name": "Cordless drill",
+  "description": "18 V, two batteries",
+  "quantity": 2,
+  "insured": true,
+  "archived": true,
+  "createdAt": "2026-12-12T18:15:33.137659539Z",
+  "updatedAt": "2026-12-12T18:15:33.146399444Z",
+  "purchasePrice": 129.5,
+  "entityType": {
+    "id": "48388b96-9e81-496b-a587-91d4682d89b9",
+    "name": "Item",
+    "description": "",
+    "isLocation": false,
+    "icon": "",
+    "createdAt": "2026-12-12T18:15:32.957177448Z",
+    "updatedAt": "2026-12-12T18:15:32.957177558Z"
+  },
+  "tags": [
+    {
+      "id": "d21bbd97-295d-40dc-ac9a-3699c6bdf186",
+      "parentId": "00000000-0000-0000-0000-000000000000",
+      "name": "tools",
+      "description": "",
+      "color": "",
+      "icon": "",
+      "createdAt": "2026-12-12T18:15:33.119360031Z",
+      "updatedAt": "2026-12-12T18:15:33.119360212Z"
+    }
+  ],
+  "imageId": "a948b6ed-90f6-4d10-87fe-b16314752872",
+  "assetId": "000-002",
+  "syncChildEntityLocations": false,
+  "serialNumber": "SN-1234",
+  "modelNumber": "DX-18",
+  "manufacturer": "Example Tools",
+  "lifetimeWarranty": false,
+  "warrantyExpires": "2030-05-01",
+  "warrantyDetails": "Two years",
+  "purchaseDate": "2024-05-01",
+  "purchaseFrom": "Example Shop",
+  "soldDate": "2026-02-03",
+  "soldTo": "A neighbour",
+  "soldPrice": 60,
+  "soldNotes": "Cash",
+  "notes": "Keep dry",
+  "attachments": [
+    {
+      "id": "a948b6ed-90f6-4d10-87fe-b16314752872",
+      "createdAt": "2026-12-12T18:15:33.152631229Z",
+      "updatedAt": "2026-12-12T18:15:33.152631516Z",
+      "type": "photo",
+      "primary": true,
+      "path": "f6db0eaf-4d97-449f-a362-ff632b4c53a7/documents/774107c729fd8972584dd51cb213a5f6ddc9152a3784e37231b1efa04fc8b0fe",
+      "title": "front.jpg",
+      "mimeType": "image/png"
+    }
+  ],
+  "fields": [
+    {
+      "id": "384c3f75-68f0-4b00-8a3f-9963e436a350",
+      "type": "text",
+      "name": "Voltage",
+      "textValue": "18 V",
+      "numberValue": 0,
+      "booleanValue": false
+    }
+  ]
+}

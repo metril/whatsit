@@ -17,16 +17,19 @@ from whatsit import (
     routes_ai,
     routes_collections,
     routes_connections,
+    routes_drafts,
     routes_sessions,
     routes_settings,
 )
 from whatsit.ai.client import Ai
+from whatsit.cleanup import Cleaner
 from whatsit.db import Database
 from whatsit.errors import ApiError, install_error_handlers
 from whatsit.jobs import Jobs
 from whatsit.memberships import Memberships
 from whatsit.photos import PhotoStore
 from whatsit.pictures import PictureWorker
+from whatsit.saving import Saver
 from whatsit.secretbox import SecretBox
 from whatsit.session import SessionMiddleware
 from whatsit.settings import SettingsStore
@@ -134,6 +137,7 @@ def _include_routers(app: FastAPI, extra: Sequence[APIRouter]) -> None:
     app.include_router(routes_collections.router)
     app.include_router(routes_sessions.router)
     app.include_router(routes_ai.router)
+    app.include_router(routes_drafts.router)
     for router in extra:
         app.include_router(router)
 
@@ -161,6 +165,8 @@ def create_app(
             app.state.spending = Spending(db, app.state.settings)
             app.state.ai = Ai(app.state.spending, app.state.settings)
             app.state.jobs = Jobs(app.state)
+            app.state.saver = Saver(app.state)
+            app.state.cleaner = Cleaner(app.state)
             app.state.pictures.on_ready.append(app.state.jobs.on_photo_ready)
             await app.state.photos.recover()
             await app.state.spending.recover()
@@ -173,9 +179,13 @@ def create_app(
                 log.info("Setup code: %s", app.state.setup.code)
             await app.state.pictures.start()
             await app.state.jobs.start()
+            await app.state.saver.start()
+            await app.state.cleaner.start()
             try:
                 yield
             finally:
+                await app.state.cleaner.stop()
+                await app.state.saver.stop()
                 await app.state.jobs.stop()
                 await app.state.pictures.stop()
                 await app.state.photos.close()

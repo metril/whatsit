@@ -1,5 +1,5 @@
 import { http, HttpResponse } from "msw";
-import type { Check, Draft, GroupAi, GroupState } from "../api/types.ts";
+import type { Check, Draft, DraftEdit, GroupAi, GroupState, Tag } from "../api/types.ts";
 import { server } from "./server.ts";
 
 export function draft(group: string, name: string, over: Partial<Draft> = {}): Draft {
@@ -19,6 +19,12 @@ export function draft(group: string, name: string, over: Partial<Draft> = {}): D
     photo_id: null,
     box: null,
     checks: [] as Check[],
+    state: "ready",
+    revision: 1,
+    approved_by: null,
+    problem: null,
+    crop: null,
+    homebox_url: null,
     ...over,
   };
 }
@@ -38,6 +44,12 @@ export function fakeDrafts() {
     calls: [] as { method: string; path: string; body?: unknown }[],
     /** The recognise routes answer with this status. */
     recogniseStatus: 202,
+    /** The collection's tags, for the picker. */
+    tags: [] as Tag[],
+    /** The next approve, skip or reopen answers with this instead. */
+    refuse: null as null | { status: number; code: string; message: string },
+    /** The next edit answers 409 draft_changed. */
+    conflict: false,
   };
   const note = async (request: Request, path: string) => {
     const text = await request.clone().text();
@@ -67,6 +79,61 @@ export function fakeDrafts() {
       s.drafts.push(made);
       s.groups[String(params.gid)] = groupAi("done");
       return HttpResponse.json(made, { status: 201 });
+    }),
+  );
+  const find = (id: unknown) => s.drafts.find((d) => d.id === id)!;
+  const err = (f: { status: number; code: string; message: string }) => HttpResponse.json({ error: { code: f.code, message: f.message } }, { status: f.status });
+  const change = async (request: Request, id: unknown, what: string, apply: (d: Draft, body: Record<string, unknown>) => void) => {
+    await note(request, `${what} ${String(id)}`);
+    const body = (await request.clone().json()) as { revision: number } & Record<string, unknown>;
+    if (s.refuse && what !== "patch") {
+      const f = s.refuse;
+      s.refuse = null;
+      return err(f);
+    }
+    const d = find(id);
+    if (s.conflict || d.revision !== body.revision) {
+      s.conflict = false;
+      return err({ status: 409, code: "draft_changed", message: "Someone changed this item. Look at it again." });
+    }
+    apply(d, body);
+    d.revision++;
+    return HttpResponse.json(structuredClone(d));
+  };
+  server.use(
+    http.get(`${base}/sessions/:sid/tags`, () => HttpResponse.json(s.tags)),
+    http.patch(`${base}/drafts/:did`, ({ request, params }) =>
+      change(request, params.did, "patch", (d, body) => {
+        const b = body as Partial<DraftEdit>;
+        for (const k of ["name", "description", "manufacturer", "model_number", "serial_number", "size", "notes", "quantity"] as const) if (k in b) (d as unknown as Record<string, unknown>)[k] = b[k];
+        if (b.tags) d.tags = b.tags.map((t) => s.tags.find((x) => x.id === t) ?? { id: t, name: t });
+        if ("crop" in b) d.crop = b.crop ?? null;
+        if (b.photo_id) {
+          d.photo_id = b.photo_id;
+          d.box = null;
+          if (!("crop" in b)) d.crop = null;
+        }
+        if (b.size_action === "no_size") {
+          d.size = "";
+          d.checks = d.checks.filter((c) => c !== "size_needed" && c !== "size_unconfirmed");
+        } else if (b.size_action === "confirm") d.checks = d.checks.filter((c) => c !== "size_unconfirmed");
+        if (b.size) d.checks = d.checks.filter((c) => c !== "size_needed");
+        d.state = "ready";
+      }),
+    ),
+    http.post(`${base}/drafts/:did/approve`, ({ request, params }) => change(request, params.did, "approve", (d) => void (d.state = "approved"))),
+    http.post(`${base}/drafts/:did/skip`, ({ request, params }) => change(request, params.did, "skip", (d) => void (d.state = "skipped"))),
+    http.post(`${base}/drafts/:did/reopen`, ({ request, params }) => change(request, params.did, "reopen", (d) => void (d.state = "ready"))),
+    http.post(`${base}/sessions/:sid/save`, async ({ request }) => {
+      await note(request, "save");
+      let queued = 0;
+      for (const d of s.drafts) {
+        if (d.state === "approved" || d.state === "save_failed") {
+          d.state = "saving";
+          queued++;
+        }
+      }
+      return HttpResponse.json({ queued }, { status: 202 });
     }),
   );
   return s;

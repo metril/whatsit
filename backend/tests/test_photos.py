@@ -597,6 +597,22 @@ async def test_mending_puts_an_unreadable_photo_back_in_the_queue(hb):
     assert await pictures_done(hb.app, pid) == "ready"
 
 
+async def test_mending_leaves_a_purged_photo_purged(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    await pictures_done(hb.app, pid)
+    store = hb.app.state.photos
+    row = await _row(hb.app, pid)
+    await hb.app.state.db.execute(
+        "UPDATE photos SET purged_at = '2026-12-12T10:00:00Z' WHERE id = ?", (pid,)
+    )
+    orig = store.path(row, "orig")
+    part = orig.with_suffix(".part")
+    part.write_bytes(b"x")
+    new = photos_module.NewPhoto(pid, sid, gid, row.seq, row.taken_at, row.uploaded_by)
+    await store._mend(new, part, orig)
+    assert (await _row(hb.app, pid)).state == "ready"
+
+
 async def test_a_photo_mended_while_its_job_runs_is_made_again(hb, monkeypatch):
     import threading
 

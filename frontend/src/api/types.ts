@@ -36,6 +36,8 @@ export interface Settings {
   paperless_url: string | null;
   labelmaker_url: string | null;
   labelmaker_key: Secret;
+  /** Days after saving that a session's photo files are deleted. */
+  photo_keep_days: number;
   ai: {
     provider: Provider | null;
     model: string | null;
@@ -56,6 +58,7 @@ export type SettingsIn = Partial<{
   paperless_url: string | null;
   labelmaker_url: string | null;
   labelmaker_key: string | null;
+  photo_keep_days: number | null;
   ai_provider: Provider | null;
   ai_model: string | null;
   monthly_limit_usd: number | null;
@@ -116,6 +119,8 @@ export interface Photo {
   height: number | null;
   taken_at: string;
   taken_by: string;
+  /** The files were deleted some days after saving; Homebox has its own copy. */
+  purged?: boolean;
 }
 export interface Group {
   id: string;
@@ -188,6 +193,12 @@ export interface GroupAi {
   photos_read: number;
 }
 export type Check = "size_needed" | "size_unconfirmed" | "assortment" | "ai_unsure";
+export type DraftState = "ready" | "approved" | "saving" | "saved" | "skipped" | "save_failed";
+export type Box = [number, number, number, number];
+export interface Tag {
+  id: string;
+  name: string;
+}
 export interface Draft {
   id: string;
   group_id: string;
@@ -199,12 +210,38 @@ export interface Draft {
   serial_number: string;
   size: string;
   quantity: number;
-  tags: { id: string; name: string }[];
+  tags: Tag[];
   notes: string;
   photo_id: string | null;
   /** left, top, width, height, each 0 to 1 of the whole photo */
   box: [number, number, number, number] | null;
   checks: Check[];
+  state: DraftState;
+  /** Sent back with every change, so two people can't overwrite each other. */
+  revision: number;
+  approved_by: string | null;
+  /** Why it didn't save, in words. */
+  problem: string | null;
+  /** What will be cut out of the photo; null is the whole photo. */
+  crop: Box | null;
+  /** Where the saved item is in Homebox. */
+  homebox_url: string | null;
+}
+/** Only what is sent changes. `crop: null` goes back to the automatic crop. */
+export interface DraftEdit {
+  revision: number;
+  name?: string;
+  description?: string;
+  manufacturer?: string;
+  model_number?: string;
+  serial_number?: string;
+  size?: string;
+  notes?: string;
+  quantity?: number;
+  tags?: string[];
+  photo_id?: string;
+  crop?: Box | null;
+  size_action?: "confirm" | "no_size";
 }
 export interface DraftsOut {
   groups: Record<string, GroupAi>;

@@ -7,6 +7,7 @@ lives in services.send; this adds Homebox's rules: bearer key, `X-Tenant`, and e
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
@@ -51,6 +52,10 @@ class HomeboxUnavailable(HomeboxError):  # 5xx, timeout, not JSON
         self.maybe_done = maybe_done
 
 
+class UploadTooLarge(HomeboxError):  # 413
+    pass
+
+
 class PlaceExists(HomeboxError):
     def __init__(self, name: str) -> None:
         super().__init__(f"You already have a place called {name} there.")
@@ -67,6 +72,61 @@ class ParentNotFound(HomeboxError):
 
 class TooDeep(HomeboxError):
     pass
+
+
+_DROPPED = frozenset(
+    {
+        "createdAt",
+        "updatedAt",
+        "attachments",
+        "children",
+        "imageId",
+        "thumbnailId",
+        "location",
+        "parent",
+        "entityType",
+        "tags",
+    }
+)
+
+
+@dataclass(frozen=True)
+class NewItem:
+    name: str
+    description: str
+    quantity: int
+    parent_id: str
+    manufacturer: str
+    model_number: str
+    tag_ids: list[str]
+
+
+def _id_of(value: Any) -> Any:
+    return value.get("id") if isinstance(value, dict) else None
+
+
+def put_body(current: dict, changes: dict) -> dict:
+    """What PUT must carry: everything the item has, in the shape PUT reads, then the changes."""
+    body = {k: v for k, v in current.items() if k not in _DROPPED}
+    if isinstance(current.get("parent"), dict):
+        body["parentId"] = _id_of(current["parent"])
+    if isinstance(current.get("entityType"), dict):
+        body["entityTypeId"] = _id_of(current["entityType"])
+    if isinstance(current.get("tags"), list):
+        body["tagIds"] = [_id_of(t) for t in current["tags"] if _id_of(t)]
+    if current.get("locationId") is None:
+        body.pop("locationId", None)
+    body.update(changes)
+    return body
+
+
+def attachment_names(item: dict) -> set[str]:
+    """Titles on the item. Homebox keeps the name after cleaning it (no `/`, `\\` or `..`), so
+    compare only names that cleaning leaves alone."""
+    rows = item.get("attachments")
+    if not isinstance(rows, list):
+        return set()
+    return {r["title"] for r in rows if isinstance(r, dict) and isinstance(r.get("title"), str)}
 
 
 def _fields(body: Any) -> dict[str, str]:
@@ -160,6 +220,8 @@ class HomeboxClient:
         *,
         params: dict[str, str] | None = None,
         json: Any = None,
+        files: dict[str, tuple[str, bytes, str]] | None = None,
+        data: dict[str, str] | None = None,
         timeout: float = 10.0,
         tenant: str | None = None,
     ) -> Any:
@@ -183,6 +245,8 @@ class HomeboxClient:
                     headers=headers,
                     params=params,
                     json=json,
+                    files=files,
+                    data=data,
                     timeout=timeout,
                     max_bytes=MAX_LIST_BYTES,
                 )
@@ -198,24 +262,26 @@ class HomeboxClient:
             raise HomeboxForbidden("Homebox says you have no access to this collection.")
         if status == 404:
             raise HomeboxNotFound("Homebox could not find that.")
+        if status == 413:
+            raise UploadTooLarge("Homebox says that upload is too large.")
         if status >= 500 or 300 <= status < 400:
             raise HomeboxUnavailable(
                 f"Homebox answered HTTP {status}.", maybe_done=write and status >= 500
             )
-        data = None
+        reply = None
         if body and status != 204:
             try:
-                data = await asyncio.to_thread(parse_json, body)
+                reply = await asyncio.to_thread(parse_json, body)
             except ValueError:
                 if status >= 400:
-                    data = None
+                    reply = None
                 else:
                     raise HomeboxUnavailable(
                         "The response did not look like it came from Homebox.", maybe_done=write
                     ) from None
         if status >= 400:
-            raise HomeboxRejected(f"Homebox refused the request (HTTP {status}).", _fields(data))
-        return data
+            raise HomeboxRejected(f"Homebox refused the request (HTTP {status}).", _fields(reply))
+        return reply
 
     async def collections(self, via: str | None = None) -> list[Collection]:
         """What the key can reach. `via` asks from inside one collection (see Memberships)."""
@@ -314,3 +380,60 @@ class HomeboxClient:
             if normal_name(place.name) == wanted:
                 return place
         return None
+
+    async def create_item(self, item: NewItem) -> str:
+        """Create an item. A lost answer is maybe_done: the caller looks before trying again."""
+        # No entityTypeId: Homebox then uses its own default item type.
+        payload: dict[str, Any] = {
+            "name": item.name,
+            "description": item.description,
+            "quantity": item.quantity,
+            "parentId": item.parent_id,
+            "manufacturer": item.manufacturer,
+            "modelNumber": item.model_number,
+            "tagIds": item.tag_ids,
+        }
+        made = await self.request("POST", "/v1/entities", json=payload)
+        try:
+            return uuid_text(str(_id_of(made)))
+        except ValueError:
+            raise HomeboxUnavailable(
+                "The response did not look like it came from Homebox.", maybe_done=True
+            ) from None
+
+    async def item(self, item_id: str) -> dict:
+        data = await self.request("GET", f"/v1/entities/{uuid_text(item_id)}")
+        if not isinstance(data, dict):
+            raise _odd()
+        return data
+
+    async def update_item(self, item_id: str, current: dict, changes: dict) -> None:
+        await self.request(
+            "PUT", f"/v1/entities/{uuid_text(item_id)}", json=put_body(current, changes)
+        )
+
+    async def newest_items(self, limit: int = 100) -> list[dict]:
+        data = await self.request(
+            "GET",
+            "/v1/entities",
+            params={
+                "page": "1",
+                "pageSize": str(limit),
+                "orderBy": "createdAt",
+                "orderDirection": "desc",
+                "includeArchived": "true",
+            },
+        )
+        rows = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            raise _odd()
+        return rows
+
+    async def attach_photo(self, item_id: str, name: str, jpeg: bytes, *, primary: bool) -> None:
+        await self.request(
+            "POST",
+            f"/v1/entities/{uuid_text(item_id)}/attachments",
+            files={"file": (name, jpeg, "image/jpeg")},
+            data={"name": name, "type": "photo", "primary": "true" if primary else "false"},
+            timeout=60.0,
+        )

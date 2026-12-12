@@ -1,6 +1,6 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { api, ApiError, hooks } from "./client.ts";
-import type { DraftsOut } from "./types.ts";
+import type { Draft, DraftsOut } from "./types.ts";
 
 export function createQueryClient(): QueryClient {
   const client = new QueryClient({
@@ -46,7 +46,17 @@ export const useSession = (sessionId: string) =>
   });
 
 /** Results are still on their way: a group is waiting, reading or held. */
-export const resultsPending = (d: DraftsOut | undefined) => Object.values(d?.groups ?? {}).some((g) => g.state === "waiting" || g.state === "reading" || g.state === "paused");
+export const resultsPending = (d: DraftsOut | undefined) =>
+  Object.values(d?.groups ?? {}).some((g) => g.state === "waiting" || g.state === "reading" || g.state === "paused") ||
+  (d?.drafts ?? []).some((x) => x.state === "saving"); // saving goes on after the person leaves it alone
+
+/** Puts an answer from the server into the list at once, so nothing waits for the next poll. */
+export function putDraft(client: QueryClient, sessionId: string, made: Draft) {
+  client.setQueryData<DraftsOut>(["drafts", sessionId], (old) => (old ? { ...old, drafts: old.drafts.map((d) => (d.id === made.id ? made : d)) } : old));
+}
+/** The collection's tags, for the tag picker. */
+export const useSessionTags = (sessionId: string, enabled: boolean) =>
+  useQuery({ queryKey: ["session-tags", sessionId], queryFn: () => api.sessionTags(sessionId), enabled, staleTime: 60_000 });
 /**
  * What the AI found, a request of its own: photos never wait for it and it never waits for photos.
  * It goes on while the session is open or a group is still being read, even after the session is finished.

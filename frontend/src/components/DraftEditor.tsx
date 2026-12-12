@@ -1,0 +1,291 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useId, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { api, ApiError } from "../api/client.ts";
+import { putDraft, useSessionTags } from "../api/query.ts";
+import type { Box, Draft, DraftEdit, Photo } from "../api/types.ts";
+import { useDrafts as useTouched } from "../lib/drafts.ts";
+import { Button } from "./Button.tsx";
+import { CropBox } from "./CropBox.tsx";
+import { Field } from "./Field.tsx";
+import { Marks } from "./FrameResult.tsx";
+import { Notice } from "./Notice.tsx";
+import { SizeButtons } from "./SizeButtons.tsx";
+import { TagPicker } from "./TagPicker.tsx";
+
+type Text = "name" | "description" | "manufacturer" | "model_number" | "serial_number" | "size" | "notes";
+/** Only what the person touched: `quantity` stays text until it is checked. */
+interface Touched extends Partial<Record<Text, string>> {
+  quantity?: string;
+  tags?: string[];
+  crop?: Box | null;
+  photo_id?: string;
+}
+const TEXT: Text[] = ["name", "description", "manufacturer", "model_number", "serial_number", "size", "notes"];
+const CROP_WAIT_MS = 350; // arrow keys come quickly: one change is sent when they stop
+const QTY_MAX = 100_000;
+const badQuantity = (text: string) => !/^\d+$/.test(text.trim()) || Number(text) < 1 || Number(text) > QTY_MAX;
+const QTY_TEXT = `Enter a whole number from 1 to ${QTY_MAX}.`;
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+function Area({ label, ...p }: { label: string } & React.ComponentProps<"textarea">) {
+  const id = useId();
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <textarea id={id} rows={3} {...p} />
+    </div>
+  );
+}
+
+/** Which refusals belong beside the size and which beside the buttons. */
+const SIZE_CODES = new Set(["needs_size", "check_size"]);
+
+/**
+ * One item found in a photo, to check and change. The crop and the size are side by side, before
+ * Approve. Fields save when they lose focus; only what was touched is sent, with the revision seen.
+ */
+export function DraftEditor({
+  draft,
+  photos,
+  sessionId,
+  recent,
+  stale,
+  followId,
+  onLost,
+  guard,
+}: {
+  draft: Draft;
+  photos: Photo[];
+  sessionId: string;
+  recent: string[];
+  stale?: boolean;
+  followId?: string;
+  /** Called when what was waiting could not be sent as the editor closed: the editor is gone, so the page says it. */
+  onLost?: (message: string) => void;
+  /** Lets the page ask, before it closes, whether a quantity still needs fixing (and shows it); null takes the check away. */
+  guard?: (id: string, check: (() => boolean) | null) => void;
+}) {
+  const client = useQueryClient();
+  const tags = useSessionTags(sessionId, true);
+  const { draft: touched, set, settle } = useTouched<Touched>();
+  const latest = useRef({ touched, draft });
+  const revision = useRef(draft.revision);
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const [note, setNote] = useState<string | null>(null);
+  const [problem, setProblem] = useState<{ size: boolean; text: string } | null>(null);
+  const [qtyError, setQtyError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const sizeInput = useRef<HTMLInputElement>(null);
+  const sendRef = useRef<() => Promise<boolean>>(async () => true);
+  const lostRef = useRef(onLost);
+  lostRef.current = onLost;
+  useEffect(() => {
+    latest.current = { touched, draft };
+    revision.current = Math.max(revision.current, draft.revision);
+  });
+  // Leaving (Close, Escape, another item) sends what is still waiting: nothing typed or cropped is lost.
+  useEffect(
+    () => () => {
+      clearTimeout(timer.current);
+      const mine = latest.current.touched;
+      if (Object.keys(mine).length === 0) return;
+      const name = latest.current.draft.name || "this item";
+      void sendRef.current().then((ok) => {
+        if (!ok) lostRef.current?.(`Your change to ${name} wasn't saved.`);
+      });
+    },
+    [],
+  );
+  useEffect(() => {
+    if (!guard) return;
+    const id = draft.id;
+    guard(id, () => {
+      const q = latest.current.touched.quantity;
+      if (q === undefined || q === String(latest.current.draft.quantity) || !badQuantity(q)) return false;
+      setQtyError(QTY_TEXT);
+      return true;
+    });
+    return () => guard(id, null);
+  }, [guard, draft.id]);
+
+  const locked = draft.state === "saving" || draft.state === "saved" || draft.state === "skipped";
+  const value = (k: Text) => touched[k] ?? draft[k];
+  const crop = "crop" in touched ? (touched.crop ?? null) : draft.crop;
+
+  const refresh = () => void client.invalidateQueries({ queryKey: ["drafts", sessionId] });
+  /** One call at a time, each with the newest revision known when it starts. */
+  const run = <T,>(job: () => Promise<T>) => {
+    const next = queue.current.then(job, job);
+    queue.current = next.catch(() => {});
+    return next;
+  };
+  const took = (made: Draft) => {
+    revision.current = Math.max(revision.current, made.revision);
+    latest.current = { ...latest.current, draft: made }; // the next call in the queue starts from this
+    putDraft(client, sessionId, made);
+  };
+
+  /** Sends what was touched (and `extra`), if it differs from what is saved. Returns whether the editor may go on. */
+  function send(extra: Touched = {}): Promise<boolean> {
+    clearTimeout(timer.current);
+    return run(async () => {
+      const { touched: mine, draft: now } = latest.current;
+      const all: Touched = { ...mine, ...extra };
+      const body: Omit<DraftEdit, "revision"> = {};
+      for (const k of TEXT) if (all[k] !== undefined && all[k] !== now[k]) body[k] = all[k];
+      if (all.quantity !== undefined && all.quantity !== String(now.quantity)) {
+        if (badQuantity(all.quantity)) {
+          setQtyError(QTY_TEXT);
+          return false;
+        }
+        body.quantity = Number(all.quantity);
+      }
+      setQtyError(null);
+      if (all.tags && !same(all.tags, now.tags.map((t) => t.id))) body.tags = all.tags;
+      if ("crop" in all && !same(all.crop, now.crop)) body.crop = all.crop ?? null;
+      if (all.photo_id && all.photo_id !== now.photo_id) body.photo_id = all.photo_id;
+      if (Object.keys(body).length === 0) {
+        settle(all);
+        return true;
+      }
+      try {
+        took(await api.editDraft(now.id, { revision: revision.current, ...body }));
+        settle(all);
+        setNote(null);
+        setProblem(null);
+        return true;
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "draft_changed") {
+          setNote("Someone else changed this. Showing their version.");
+          settle(all); // what was typed is dropped: theirs is shown
+          setQtyError(null);
+          refresh();
+        } else setProblem({ size: false, text: e instanceof Error ? e.message : "That didn't work. Try again." });
+        return false;
+      }
+    });
+  }
+  useEffect(() => {
+    sendRef.current = send;
+  });
+  const after = () => void send();
+
+  async function act(kind: "approve" | "skip" | "reopen") {
+    setBusy(true);
+    setProblem(null);
+    const ok = kind === "reopen" || (await send());
+    if (ok) {
+      await run(async () => {
+        try {
+          took(await api[kind](latest.current.draft.id, revision.current));
+          setNote(null);
+        } catch (e) {
+          if (e instanceof ApiError && e.code === "draft_changed") {
+            setNote("Someone else changed this. Showing their version.");
+            refresh();
+          } else if (e instanceof ApiError) {
+            const size = SIZE_CODES.has(e.code);
+            setProblem({ size, text: e.message });
+            if (size) {
+              sizeInput.current?.focus(); // on a phone the size is far above Approve
+              sizeInput.current?.scrollIntoView?.({ block: "center" });
+            }
+          }
+          else setProblem({ size: false, text: "That didn't work. Try again." });
+        }
+      });
+    }
+    setBusy(false);
+  }
+  /** "It has no size" and "Confirm": typed text goes first, then the server settles the check. */
+  async function sizeAction(size_action: "confirm" | "no_size") {
+    if (!(await send())) return;
+    await run(async () => {
+      try {
+        took(await api.editDraft(latest.current.draft.id, { revision: revision.current, size_action }));
+        setProblem(null);
+      } catch (e) {
+        setProblem({ size: false, text: e instanceof Error ? e.message : "That didn't work. Try again." });
+      }
+    });
+  }
+  const cropChanged = (c: Box | null) => {
+    set("crop", c);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(after, CROP_WAIT_MS);
+  };
+
+  const sizeError = problem?.size ? problem.text : null;
+  const otherProblem = problem && !problem.size ? problem.text : null;
+  const text = (k: Text, label: string, extra: Partial<React.ComponentProps<typeof Field>> = {}) => (
+    <Field label={label} value={value(k)} readOnly={locked} autoComplete="off" onChange={(e) => set(k, e.target.value)} onBlur={after} {...extra} />
+  );
+  const area = (k: Text, label: string, max: number): ReactNode => (
+    <Area label={label} value={value(k)} readOnly={locked} maxLength={max} onChange={(e) => set(k, e.target.value)} onBlur={after} />
+  );
+  const state = draft.state;
+  return (
+    <article className="draft-editor" data-state={state} data-stale={stale || undefined} aria-label={`Details: ${draft.name || "unnamed item"}`}>
+      <div className="de-photo" role="group" aria-label="Photo and size">
+        <CropBox photos={photos} photoId={draft.photo_id} crop={crop} readOnly={locked} onChange={cropChanged} followId={followId} onUsePhoto={(id) => void send({ photo_id: id })} />
+        <div className="de-size">
+          <Marks drafts={[draft]} />
+          {text("size", "Size", { ref: sizeInput, error: sizeError, onChange: (e) => set("size", e.target.value) })}
+          {!locked && (
+            <SizeButtons
+              checks={draft.checks}
+              size={draft.size}
+              recent={recent}
+              onNoSize={() => void sizeAction("no_size")}
+              onConfirm={() => void sizeAction("confirm")}
+              onPick={(s) => void send({ size: s })}
+            />
+          )}
+        </div>
+      </div>
+
+      <div className="de-fields">
+        {text("name", "Name", { maxLength: 255 })}
+        <Field
+          label="How many"
+          inputMode="numeric"
+          autoComplete="off"
+          value={touched.quantity ?? String(draft.quantity)}
+          readOnly={locked}
+          error={qtyError}
+          onChange={(e) => set("quantity", e.target.value)}
+          onBlur={after}
+        />
+        {text("manufacturer", "Maker", { maxLength: 255 })}
+        {text("model_number", "Model", { maxLength: 255 })}
+        {text("serial_number", "Serial number", { maxLength: 255 })}
+        {area("description", "Description", 1000)}
+        {area("notes", "Notes", 1000)}
+        <TagPicker chosen={draft.tags} all={tags.data} readOnly={locked} onChange={(ids) => void send({ tags: ids })} />
+      </div>
+
+      <div className="de-actions">
+        {stale && <Notice tone="info">Being read again. This may change.</Notice>}
+        {note && <Notice tone="info">{note}</Notice>}
+        {problem?.size && <p className="field-error">Needs a size. See Size above.</p>}
+        {state === "save_failed" && draft.problem && <Notice tone="error">{draft.problem}</Notice>}
+        {state === "saving" && draft.problem && <Notice tone="info">{draft.problem}</Notice>}
+        {state === "saved" && draft.homebox_url && (
+          <a className="btn" href={draft.homebox_url} target="_blank" rel="noopener noreferrer">Open in Homebox</a>
+        )}
+        <div className="row">
+          {state === "ready" && (
+            <>
+              <Button variant="primary" busy={busy} onClick={() => void act("approve")}>Approve</Button>
+              <Button busy={busy} onClick={() => void act("skip")}>Skip</Button>
+            </>
+          )}
+          {(state === "approved" || state === "skipped" || state === "save_failed" || state === "saving") && <Button busy={busy} onClick={() => void act("reopen")}>Reopen</Button>}
+        </div>
+        {otherProblem && <p className="field-error" role="alert">{otherProblem}</p>}
+      </div>
+    </article>
+  );
+}

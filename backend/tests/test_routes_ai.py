@@ -87,6 +87,8 @@ async def test_limit_pauses_jobs_not_uploads_or_saves(hb):
     assert status["paused"]["reason"] == "limit" and "1 January" in status["paused"]["message"]
     r = await put_photo(hb.client, sid, gid, jpeg(), seq=2)
     assert r.status_code == 201
+    assert await pictures_done(hb.app, r.pid) == "ready"  # else the group is still "waiting"
+    await jobs.drain()
     r = await hb.client.post(f"/api/v1/groups/{gid}/drafts", json={"name": "Box", "quantity": 3})
     assert r.status_code == 201 and r.json()["by"] == "person" and r.json()["quantity"] == 3
     got = (await hb.client.get(f"/api/v1/sessions/{sid}/drafts")).json()

@@ -1,4 +1,4 @@
-import type { Check, Draft, DraftsOut } from "../api/types.ts";
+import type { Check, Draft, DraftsOut, DraftState } from "../api/types.ts";
 
 /** The words on the red marks. The server sends codes; these are the only words a person sees for them. */
 export const CHECK_TEXT: Record<Check, string> = {
@@ -28,3 +28,24 @@ export function readCount(results: DraftsOut | undefined, groupIds: string[]): {
 
 /** Reasons that wait for a person, so the banner says who can fix them. */
 export const NEEDS_A_PERSON = new Set(["ai_off", "limit", "no_price", "bad_key", "no_credit", "unsupported"]);
+
+/** The grease-pencil word for a draft that has moved on from "ready". */
+export const STATE_TEXT: Partial<Record<DraftState, string>> = {
+  approved: "Approved",
+  saving: "Saving…",
+  saved: "Saved",
+  skipped: "Skipped",
+  save_failed: "Didn't save",
+};
+export const STATE_ORDER: DraftState[] = ["save_failed", "saving", "approved", "saved", "skipped"];
+
+/** The sizes already used in a session, most recent first, at most eight. Later items count as more recent. */
+export function recentSizes(drafts: Draft[], not?: string): string[] {
+  const out: string[] = [];
+  for (const d of [...drafts].reverse()) {
+    const size = d.size.trim();
+    if (d.id !== not && size && !out.includes(size)) out.push(size);
+    if (out.length === 8) break;
+  }
+  return out;
+}

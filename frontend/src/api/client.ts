@@ -4,6 +4,7 @@ import type {
   Connections,
   ConnService,
   Draft,
+  DraftEdit,
   DraftsOut,
   Group,
   GroupIn,
@@ -19,6 +20,7 @@ import type {
   SessionSummary,
   Settings,
   SettingsIn,
+  Tag,
   TestResult,
   TestService,
   Usage,
@@ -164,6 +166,12 @@ export const api = {
   drafts: (sid: string, quiet = false) => request<DraftsOut>("GET", `/sessions/${enc(sid)}/drafts`, undefined, { quiet }),
   recogniseGroup: (gid: string) => request<void>("POST", `/groups/${enc(gid)}/recognise`),
   recogniseSession: (sid: string) => request<void>("POST", `/sessions/${enc(sid)}/recognise`),
+  editDraft: (id: string, body: DraftEdit) => request<Draft>("PATCH", `/drafts/${enc(id)}`, body),
+  approve: (id: string, revision: number) => request<Draft>("POST", `/drafts/${enc(id)}/approve`, { revision }),
+  skip: (id: string, revision: number) => request<Draft>("POST", `/drafts/${enc(id)}/skip`, { revision }),
+  reopen: (id: string, revision: number) => request<Draft>("POST", `/drafts/${enc(id)}/reopen`, { revision }),
+  saveSession: (sid: string) => request<{ queued: number }>("POST", `/sessions/${enc(sid)}/save`),
+  sessionTags: (sid: string) => request<Tag[]>("GET", `/sessions/${enc(sid)}/tags`),
   handDraft: (gid: string, body: { name: string; quantity: number }) => request<Draft>("POST", `/groups/${enc(gid)}/drafts`, body),
 };
 

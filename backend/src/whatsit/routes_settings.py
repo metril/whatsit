@@ -44,6 +44,7 @@ def present(v: SettingsValues) -> Settings:
         paperless_url=v.paperless_url,
         labelmaker_url=v.labelmaker_url,
         labelmaker_key=_secret(v.labelmaker_key),
+        photo_keep_days=v.photo_keep_days,
         ai=AiOut(
             provider=v.ai_provider,
             model=v.ai_model,
@@ -73,6 +74,7 @@ async def put_settings(
     store = request.app.state.settings
     await store.update(changes)
     request.app.state.jobs.wake()
+    request.app.state.saver.wake()  # a new Homebox address may let a waiting save go on
     return present(store.get())
 
 

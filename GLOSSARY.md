@@ -8,5 +8,7 @@
 - **Draft**: an item the AI found, not yet in Homebox.
 - **Reading**: the AI looking at one photo group.
 - **Check**: a reason a person should look at a draft.
+- **Approve**: one person says one draft may go to Homebox.
+- **Crop**: the part of a photo that becomes the item's main picture.
 
 Avoid: "group" alone, "location", "queue".

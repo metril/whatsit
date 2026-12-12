@@ -33,7 +33,12 @@ async def ai_status(request: Request, _: CurrentUser) -> AiStatus:
 @router.get("/sessions/{sid}/drafts")
 async def get_drafts(sid: UUID, request: Request, user: CurrentUser) -> DraftsOut:
     row = await require_session(request, sid, user)
-    return await drafts_view(request.app.state.db, request.app.state.jobs, row)
+    return await drafts_view(
+        request.app.state.db,
+        request.app.state.jobs,
+        row,
+        homebox_url=request.app.state.settings.get().homebox_url,
+    )
 
 
 def _needs_ai(request: Request) -> None:

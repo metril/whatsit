@@ -41,10 +41,12 @@ async def tags_for(
     *,
     clock: Callable[[], datetime] = _now,
     timeout: float = GIVE_UP_S,
+    for_ai: bool = True,
 ) -> list[Tag]:
-    """Never raises. Switched off, or left the collection: none. Homebox trouble: the saved list."""
+    """Never raises. `for_ai=False` is for people picking tags: the AI's tag setting does not apply.
+    Switched off, or left the collection: none. Homebox trouble: the saved list."""
     try:
-        if not app_state.settings.get().ai_send_tags:
+        if for_ai and not app_state.settings.get().ai_send_tags:
             return []
         try:
             async with asyncio.timeout(timeout):

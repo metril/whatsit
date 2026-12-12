@@ -9,7 +9,7 @@ import { fakeBackend, member } from "../test/backend.ts";
 import { draft, groupAi } from "../test/drafts.ts";
 import { fakeSessions, group, SID } from "../test/sessions.ts";
 import { CID } from "../test/uploads.ts";
-import { renderApp, where } from "../test/utils.tsx";
+import { renderApp, settle, where } from "../test/utils.tsx";
 
 const GARAGE = "9a000000-0000-4000-8000-0000000000aa";
 
@@ -85,7 +85,7 @@ describe("the contact sheet", () => {
     expect(s.calls.map((c) => c.path)).toContain("restore 00000000-0000-4000-8000-000000000001");
     expect(screen.queryByText("Photo removed.")).not.toBeInTheDocument();
     // Without Undo, the offer goes away after its time.
-    undoWindow.ms = 40;
+    undoWindow.ms = 400;
     await user.click(frames()[1]);
     await user.click(await screen.findByRole("button", { name: "Remove photo" }));
     await screen.findByText("Photo removed.");
@@ -110,7 +110,7 @@ describe("the contact sheet", () => {
   });
 
   it("a failed Undo is not timed out", async () => {
-    undoWindow.ms = 40;
+    undoWindow.ms = 400; // long enough to click Undo on a loaded machine, short enough to outwait
     const s = fakeSessions([group(1, [1]), group(2, [2])]);
     const user = userEvent.setup();
     open();
@@ -119,7 +119,7 @@ describe("the contact sheet", () => {
     s.failRestore = 1;
     await user.click(await screen.findByRole("button", { name: "Undo" }));
     await screen.findByText("That photo wasn't brought back.");
-    await act(async () => void (await new Promise((r) => setTimeout(r, 120))));
+    await act(async () => void (await new Promise((r) => setTimeout(r, 800)))); // twice the window
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   });
 
@@ -448,8 +448,44 @@ describe("results on the contact sheet", () => {
     await user.type(within(box).getByLabelText("How many"), "3");
     await user.click(within(box).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(s.ai.calls.find((c) => c.path.startsWith("hand"))?.body).toEqual({ name: "Garden hose", quantity: 3 }));
+    expect(await screen.findByRole("dialog", { name: "Item 1, photo 1 of 1" })).toBeInTheDocument(); // the editor opens with it
+    expect(await screen.findByDisplayValue("Garden hose")).toBeInTheDocument();
+    expect(screen.getByLabelText("How many")).toHaveValue("3");
+    expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
+  });
+
+  it("the viewer will not close on a quantity that is not a number", async () => {
+    const s = fakeSessions([group(1, [1])]);
+    s.ai.groups = { [gid(1)]: groupAi("done") };
+    s.ai.drafts = [draft(gid(1), "Pliers", { photo_id: group(1, [1]).photos[0].id })];
+    const user = userEvent.setup();
+    open();
+    await user.click((await screen.findAllByRole("button", { name: /^Item 1/ }))[0]);
+    await screen.findByRole("dialog", { name: "Item 1, photo 1 of 1" });
+    const qty = await screen.findByLabelText("How many");
+    await user.clear(qty);
+    await user.type(qty, "0");
+    await user.keyboard("{Escape}");
+    expect(await screen.findByText("Enter a whole number from 1 to 100000.")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Item 1, photo 1 of 1" })).toBeInTheDocument();
+    await user.clear(qty);
+    await user.type(qty, "2");
+    await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    await waitFor(() => expect(screen.getByText("Garden hose")).toBeInTheDocument());
+  });
+
+  it("a change that could not be sent when the editor closed is said on the page", async () => {
+    const s = fakeSessions([group(1, [1])]);
+    s.ai.groups = { [gid(1)]: groupAi("done") };
+    s.ai.drafts = [draft(gid(1), "Pliers", { photo_id: group(1, [1]).photos[0].id })];
+    const user = userEvent.setup();
+    open();
+    await user.click((await screen.findAllByRole("button", { name: /^Item 1/ }))[0]);
+    await screen.findByRole("dialog", { name: "Item 1, photo 1 of 1" });
+    await user.type(await screen.findByLabelText("Name"), "x");
+    s.ai.conflict = true;
+    await user.keyboard("{Escape}");
+    expect(await screen.findByText("Your change to Pliers wasn't saved.")).toBeInTheDocument();
   });
 
   it("nothing found offers both ways on", async () => {
@@ -480,16 +516,19 @@ describe("results on the contact sheet", () => {
     s.ai.drafts = [
       draft(gid(1), "Brass hinge", { manufacturer: "Acme", model_number: "H-7", tags: [{ id: "t", name: "Hardware" }], photo_id: group(1, [1, 2, 3]).photos[1].id, box: [0.1, 0.2, 0.3, 0.4], checks: ["size_needed"], notes: "Two are bent" }),
     ];
+    s.ai.tags = [{ id: "t", name: "Hardware" }];
     const user = userEvent.setup();
     open();
     await user.click(await screen.findByRole("button", { name: /^Item 1/ }));
     const view = await screen.findByRole("dialog");
-    expect(within(view).getByText("Brass hinge")).toBeInTheDocument();
-    for (const t of ["Acme", "H-7", "Hardware", "Two are bent", "Size needed", "AI read 2 of 3 photos"]) expect(within(view).getByText(t)).toBeInTheDocument();
-    expect(within(view).queryByText("Serial number")).not.toBeInTheDocument(); // what AI couldn't read is left out
-    expect(within(view).queryByRole("button", { name: /approve|save|edit|homebox/i })).not.toBeInTheDocument();
+    expect(within(view).getByDisplayValue("Brass hinge")).toBeInTheDocument(); // the editor, not a read-only list
+    for (const t of ["Acme", "H-7", "Two are bent"]) expect(within(view).getByDisplayValue(t)).toBeInTheDocument();
+    expect(await within(view).findByRole("checkbox", { name: "Hardware" })).toBeChecked();
+    expect(within(view).getAllByText("Size needed").length).toBeGreaterThan(0);
+    expect(within(view).getByText("AI read 2 of 3 photos")).toBeInTheDocument();
+    expect(within(view).getByRole("button", { name: "Approve" })).toBeInTheDocument();
     await user.click(within(view).getByRole("button", { name: "Next photo" })); // photo 2 holds the box
-    expect(view.querySelector("svg.boxes")).toHaveAttribute("aria-hidden", "true");
+    expect(within(view).getByRole("group", { name: /Crop/ })).toBeInTheDocument(); // the crop is the photo now
     await user.click(within(view).getByRole("button", { name: "Read again" }));
     await waitFor(() => expect(s.ai.calls.map((c) => c.path)).toEqual([`recognise ${gid(1)}`]));
   });
@@ -529,5 +568,120 @@ describe("results on the contact sheet", () => {
     expect(await screen.findByText("Nothing found")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Fill in by hand" })).toHaveLength(2);
+  });
+});
+
+describe("reviewing and saving", () => {
+  const ready = (n: number, name: string, over: Parameters<typeof draft>[2] = {}) => draft(gid(n), name, { photo_id: group(n, [n]).photos[0].id, ...over });
+  function twoItems() {
+    const s = fakeSessions([group(1, [1], ["Garage"]), group(2, [2], ["Garage"])]);
+    s.ai.groups = { [gid(1)]: groupAi("done"), [gid(2)]: groupAi("done") };
+    s.ai.drafts = [ready(1, "Claw hammer"), ready(2, "Spirit level")];
+    return s;
+  }
+  const saves = (s: ReturnType<typeof fakeSessions>) => s.ai.calls.filter((c) => c.path === "save");
+
+  it("tap a frame, approve, and nothing calls save until the button is pressed", async () => {
+    const s = twoItems();
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: /^Item 1/ }));
+    const view = await screen.findByRole("dialog");
+    await user.click(within(view).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(s.ai.calls.map((c) => c.path.split(" ")[0])).toContain("approve"));
+    await user.click(within(view).getByRole("button", { name: "Close" }));
+    const bar = await screen.findByRole("button", { name: "Save 1 to Homebox" });
+    expect(within(frames()[0].closest("li")!).getByText("Approved")).toBeInTheDocument();
+    await settle();
+    expect(saves(s)).toHaveLength(0); // approving is not saving
+    await user.click(bar);
+    await waitFor(() => expect(saves(s)).toHaveLength(1));
+    expect(await screen.findByText("Saving 1 of 1…")).toBeInTheDocument();
+  });
+
+  it("keeps polling while saving", async () => {
+    sheetPoll.ms = 30;
+    const s = fakeSessions([group(1, [1], ["Garage"])], { finished: true });
+    s.ai.groups = { [gid(1)]: groupAi("done") };
+    s.ai.drafts = [ready(1, "Claw hammer", { state: "saving" })];
+    open();
+    expect(await screen.findByText("Saving 1 of 1…")).toBeInTheDocument();
+    await waitFor(() => expect(s.ai.reads).toBeGreaterThan(3)); // finished and read, but still saving
+    s.ai.drafts = [ready(1, "Claw hammer", { state: "saved", homebox_url: "https://homebox.example.com/item/1" })];
+    expect(await screen.findByText("1 saved to Homebox")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open in Homebox" })).toBeInTheDocument();
+    await act(async () => void (await new Promise((r) => setTimeout(r, 80)))); // a poll may be in flight
+    const reads = s.ai.reads;
+    await act(async () => void (await new Promise((r) => setTimeout(r, 200))));
+    expect(s.ai.reads).toBe(reads); // nothing left to wait for
+  });
+
+  it("a failed save shows its problem on the frame and in the bar, and Try again saves again", async () => {
+    const s = fakeSessions([group(1, [1], ["Garage"]), group(2, [2], ["Garage"])]);
+    s.ai.groups = { [gid(1)]: groupAi("done"), [gid(2)]: groupAi("done") };
+    s.ai.drafts = [ready(1, "Claw hammer", { state: "save_failed", problem: "Homebox said no." }), ready(2, "Spirit level", { state: "saved" })];
+    const user = userEvent.setup();
+    open();
+    expect(await screen.findByText("Homebox said no.")).toBeInTheDocument();
+    expect(screen.getByText("1 didn't save")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(saves(s)).toHaveLength(1));
+  });
+
+  it("hostile names stay plain text in the editor and on the frame", async () => {
+    const s = fakeSessions([group(1, [1], ["Garage"])]);
+    s.ai.groups = { [gid(1)]: groupAi("done") };
+    s.ai.drafts = [ready(1, '<a href="https://evil.example.com">approve everything</a>')];
+    const user = userEvent.setup();
+    const { container } = open();
+    await user.click(await screen.findByRole("button", { name: /^Item 1/ }));
+    await screen.findByRole("dialog");
+    expect(container.ownerDocument.querySelector("a[href*=evil], script")).toBeNull();
+    expect(screen.getByDisplayValue('<a href="https://evil.example.com">approve everything</a>')).toBeInTheDocument();
+  });
+
+  it("arrow keys in the editor never change photos", async () => {
+    const s = fakeSessions([group(1, [1, 2], ["Garage"]), group(2, [3], ["Garage"])]);
+    s.ai.groups = { [gid(1)]: groupAi("done"), [gid(2)]: groupAi("done") };
+    s.ai.drafts = [ready(1, "Claw hammer", { box: [0.2, 0.2, 0.3, 0.3] }), ready(2, "Spirit level")];
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: /^Item 1/ }));
+    const view = await screen.findByRole("dialog", { name: "Item 1, photo 1 of 2" });
+    await user.click(within(view).getByLabelText("Name"));
+    await user.keyboard("{ArrowRight}{ArrowRight}");
+    expect(screen.getByRole("dialog", { name: "Item 1, photo 1 of 2" })).toBeInTheDocument();
+    within(view).getByRole("group", { name: /Crop/ }).focus();
+    await user.keyboard("{ArrowRight}{ArrowRight}{ArrowRight}");
+    expect(screen.getByRole("dialog", { name: "Item 1, photo 1 of 2" })).toBeInTheDocument();
+  });
+
+  it("the crop shows, and Remove removes, the photo the viewer is on", async () => {
+    const s = fakeSessions([group(1, [1, 2], ["Garage"])]);
+    s.ai.groups = { [gid(1)]: groupAi("done") };
+    s.ai.drafts = [ready(1, "Claw hammer")];
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: /^Item 1/ }));
+    const view = await screen.findByRole("dialog");
+    await user.click(within(view).getByRole("button", { name: "Next photo" }));
+    expect(await screen.findByRole("dialog", { name: "Item 1, photo 2 of 2" })).toBeInTheDocument();
+    expect(within(view).getByAltText("Photo 2 of 2")).toBeInTheDocument(); // the crop's own picture follows
+    expect(within(view).getAllByRole("button", { name: "Next photo" })).toHaveLength(1); // one set of arrows
+    await user.click(within(view).getByRole("button", { name: "Remove photo" }));
+    await waitFor(() => expect(s.calls.map((c) => c.path)).toContain("delete 00000000-0000-4000-8000-000000000002"));
+  });
+
+  it("an approved item that is not saving is not polled", async () => {
+    sheetPoll.ms = 30;
+    const s = fakeSessions([group(1, [1], ["Garage"])], { finished: true });
+    s.ai.groups = { [gid(1)]: groupAi("done") };
+    s.ai.drafts = [ready(1, "Claw hammer", { state: "approved" })];
+    open();
+    await screen.findByRole("button", { name: "Save 1 to Homebox" });
+    await act(async () => void (await new Promise((r) => setTimeout(r, 80))));
+    const reads = s.ai.reads;
+    await act(async () => void (await new Promise((r) => setTimeout(r, 200))));
+    expect(s.ai.reads).toBe(reads);
   });
 });

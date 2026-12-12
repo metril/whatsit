@@ -1,5 +1,6 @@
+import type { ReactNode } from "react";
 import type { Draft, GroupAi, Photo } from "../api/types.ts";
-import { CHECK_TEXT, marksOf } from "../lib/aiText.ts";
+import { CHECK_TEXT, marksOf, STATE_ORDER, STATE_TEXT } from "../lib/aiText.ts";
 import { Button } from "./Button.tsx";
 import { Grease } from "./Film.tsx";
 import { Picture } from "./Frame.tsx";
@@ -14,7 +15,7 @@ export interface ResultProps {
   onHand: () => void;
 }
 
-function Marks({ drafts }: { drafts: Draft[] }) {
+export function Marks({ drafts }: { drafts: Draft[] }) {
   const marks = marksOf(drafts);
   if (marks.length === 0) return null;
   return (
@@ -25,6 +26,35 @@ function Marks({ drafts }: { drafts: Draft[] }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+/** Where each item stands once a person has dealt with it: approved, saving, saved (with the way to Homebox), skipped, or what went wrong. */
+export function StateMarks({ drafts }: { drafts: Draft[] }) {
+  const states = STATE_ORDER.filter((st) => drafts.some((d) => d.state === st));
+  if (states.length === 0) return null;
+  const saved = drafts.find((d) => d.state === "saved" && d.homebox_url);
+  const failed = drafts.find((d) => (d.state === "save_failed" || d.state === "saving") && d.problem);
+  return (
+    <div className="state-marks">
+      <ul className="marks" aria-label="Where it stands">
+        {states.map((st) => (
+          <li key={st} data-state={st}>
+            <Grease>{STATE_TEXT[st]}</Grease>
+          </li>
+        ))}
+      </ul>
+      {failed && (
+        <p className="state-problem" role={failed.state === "saving" ? "status" : undefined}>
+          {failed.problem}
+        </p>
+      )}
+      {saved && (
+        <a href={saved.homebox_url!} target="_blank" rel="noopener noreferrer">
+          Open in Homebox
+        </a>
+      )}
+    </div>
   );
 }
 
@@ -40,6 +70,7 @@ function Summary({ drafts }: { drafts: Draft[] }) {
       {first.size && <p className="fr-size">{first.size}</p>}
       {rest.length > 0 && <p className="fr-more">+{rest.length} more</p>}
       <Marks drafts={drafts} />
+      <StateMarks drafts={drafts} />
     </>
   );
 }
@@ -85,10 +116,11 @@ export function FrameResult({ id, ...p }: ResultProps & { id?: string }) {
   const { ai, drafts } = p;
   if (!ai) return null;
   const old = ai.stale && drafts.length > 0;
+  const skipped = drafts.length > 0 && drafts.every((d) => d.state === "skipped"); // put aside: dimmed, not hidden
   return (
     <div className="frame-result" id={id} data-state={ai.state}>
       {drafts.length > 0 && (
-        <div data-stale={old || undefined} className={old ? "dim" : "fade-in"}>
+        <div data-stale={old || undefined} data-skipped={skipped || undefined} className={old || skipped ? "dim" : "fade-in"}>
           <Summary drafts={drafts} />
         </div>
       )}
@@ -97,54 +129,14 @@ export function FrameResult({ id, ...p }: ResultProps & { id?: string }) {
   );
 }
 
-const FIELDS: [keyof Draft, string][] = [
-  ["description", "Description"],
-  ["manufacturer", "Maker"],
-  ["model_number", "Model number"],
-  ["serial_number", "Serial number"],
-  ["size", "Size"],
-  ["notes", "Notes"],
-];
-
-/** Every item found, with the details that could be read. What could not be read is left out. */
-function Items({ drafts, dim }: { drafts: Draft[]; dim: boolean }) {
-  return (
-    <ol className={`items${dim ? " dim" : ""}`} data-stale={dim || undefined} aria-label="Items found">
-      {drafts.map((d) => {
-        const rows = FIELDS.filter(([k]) => d[k] !== "").map(([k, label]) => [label, String(d[k])] as const);
-        if (d.tags.length > 0) rows.push(["Tags", d.tags.map((t) => t.name).join(", ")]);
-        return (
-          <li key={d.id}>
-            <h3 className="fr-name">
-              <span>{d.name}</span>
-              {d.quantity > 1 && <span className="fr-qty"> × {d.quantity}</span>}
-            </h3>
-            <Marks drafts={[d]} />
-            {rows.length > 0 && (
-              <dl>
-                {rows.map(([label, value]) => (
-                  <div key={label}>
-                    <dt>{label}</dt>
-                    <dd>{value}</dd>
-                  </div>
-                ))}
-              </dl>
-            )}
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
-
 /** The selected item: all that was found, how many photos were read, and Read again. */
-export function Details({ photos, ...p }: ResultProps & { photos: number }) {
+export function Details({ photos, editors, ...p }: ResultProps & { photos: number; editors?: ReactNode }) {
   const { ai, drafts, canRead, onRead } = p;
   if (!ai) return null;
   const status = drafts.length === 0 || ai.state !== "done";
   return (
     <div className="detail" data-state={ai.state}>
-      {drafts.length > 0 && <Items drafts={drafts} dim={ai.stale} />}
+      {drafts.length > 0 && editors}
       {status && <Status {...p} ai={ai} />}
       {ai.photos_read > 0 && ai.photos_read < photos && <p className="muted">AI read {ai.photos_read} of {photos} photos</p>}
       {canRead && ai.state === "done" && drafts.some((d) => d.by === "ai") && (

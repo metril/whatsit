@@ -458,3 +458,76 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .viewer-aside { max-height: 34dvh; overflow: auto; }
 .frame-name { font-size: .75rem; font-weight: 700; line-height: 1.2; max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (prefers-reduced-motion: no-preference) { .frame-name { animation: fade .5s ease-out; } }
+
+/* Review: what was found, to check beside its photo. The size is next to the crop, before Approve. */
+.sheet-page { padding-bottom: 7rem; }
+.editors { display: grid; gap: 26px; }
+.draft-editor { container-type: inline-size; display: grid; gap: 18px; padding-top: 18px; border-top: 3px solid var(--ink); }
+.editors > .draft-editor:first-child { border-top: 0; padding-top: 0; }
+.de-photo { display: grid; gap: 14px; align-content: start; }
+.de-size { display: grid; gap: 10px; align-content: start; }
+.de-size .marks { padding: 4px 4px 0; }
+.size-buttons { display: grid; gap: 8px; justify-items: start; }
+.size-recent { display: flex; flex-wrap: wrap; gap: 8px; }
+.size-buttons .btn { min-height: 48px; padding: 8px 14px; }
+.de-fields { display: grid; gap: 14px; align-content: start; }
+.de-actions { display: grid; gap: 10px; align-content: start; }
+.de-actions .btn { min-width: 8rem; }
+.draft-editor[data-state="skipped"] .de-fields, .draft-editor[data-state="skipped"] .de-photo { color: var(--muted); }
+@container (min-width: 30rem) { .de-photo { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); align-items: start; } }
+@container (min-width: 54rem) {
+  .draft-editor { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); grid-template-areas: "photo fields" "actions fields"; column-gap: 28px; align-items: start; }
+  .de-photo { grid-area: photo; }
+  .de-fields { grid-area: fields; }
+  .de-actions { grid-area: actions; }
+}
+.sheet-remove { padding-top: 4px; }
+.state-marks { display: grid; gap: 4px; padding: 0 4px; font-size: .9375rem; }
+.state-marks .marks { padding-inline: 0; }
+.state-problem { font-weight: 600; }
+.state-marks a { font-weight: 650; text-underline-offset: 3px; }
+
+.tag-picker { border: 0; padding: 0; margin: 0; display: grid; gap: 6px; }
+.tag-picker legend { font-weight: 600; font-size: .9375rem; padding: 0; margin-bottom: 6px; }
+.tag-list { display: flex; flex-wrap: wrap; gap: 8px; max-height: 14rem; overflow: auto; padding: 3px; }
+.tag-choice { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 4px 12px; border: 2px solid var(--line); border-radius: var(--radius); font-weight: 600; cursor: pointer; overflow-wrap: anywhere; }
+.tag-choice:has(input:checked) { border-color: var(--accent); }
+.tag-choice:has(input:focus-visible) { outline: 3px solid var(--ink); outline-offset: 2px; }
+.tag-choice input { width: 22px; height: 22px; margin: 0; flex: none; accent-color: var(--accent); }
+
+/* The crop: a red pencil box on the photo, drawn in SVG; the buttons and the focus ring carry the words */
+.crop { display: grid; gap: 10px; }
+.crop-picture { margin: 0 8px; padding: 0; background: var(--film); }
+.crop .film { padding-bottom: 8px; }
+.crop-stage { position: relative; width: 100%; aspect-ratio: var(--ratio); overflow: hidden; background: var(--film); display: grid; place-items: center; }
+.crop-frame { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.crop-dim { fill: rgb(0 0 0 / .5); }
+.crop-line { fill: none; stroke: var(--accent); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.crop-area { position: absolute; inset: 0; }
+.crop-area:focus-visible { outline: 3px solid var(--ink); outline-offset: -3px; box-shadow: inset 0 0 0 6px var(--on-film); }
+.crop-box { position: absolute; cursor: move; touch-action: none; }
+.crop-handle { position: absolute; width: 44px; height: 44px; touch-action: none; }
+.crop-handle::before { content: ""; position: absolute; inset: 15px; background: var(--accent); border: 2px solid #fff; border-radius: 2px; }
+.crop-handle[data-grab="nw"] { left: -22px; top: -22px; cursor: nwse-resize; }
+.crop-handle[data-grab="ne"] { right: -22px; top: -22px; cursor: nesw-resize; }
+.crop-handle[data-grab="sw"] { left: -22px; bottom: -22px; cursor: nesw-resize; }
+.crop-handle[data-grab="se"] { right: -22px; bottom: -22px; cursor: nwse-resize; }
+.crop-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.crop-buttons .btn { min-height: 44px; padding: 6px 12px; font-size: .9375rem; }
+
+/* The viewer holds an editor: it scrolls, and the photo is smaller */
+.viewer:has(.draft-editor) { overflow-y: auto; height: auto; max-height: 100%; display: block; }
+.viewer:has(.draft-editor) > * + * { margin-top: 10px; }
+.viewer-stage-small { display: none; } /* the crop below is the photo */
+.viewer-aside:has(.draft-editor) { max-height: none; overflow: visible; }
+@media (min-width: 900px) { .sheet-layout[data-editing] { grid-template-columns: minmax(0, 1fr) clamp(26rem, 46vw, 56rem); } }
+
+/* Save bar: held at the bottom while anything is approved, saving or didn't save */
+.save-bar { position: fixed; z-index: 25; left: 0; right: 0; bottom: 0; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); background: var(--film); color: var(--on-film); display: grid; justify-items: center; gap: 6px; }
+.save-bar :focus-visible { outline-color: var(--on-film); }
+.save-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 14px; font-weight: 650; }
+.save-line p { margin: 0; }
+.save-done:empty { display: none; }
+.save-bar .field-error { color: #ffb4ad; }
+@media (min-width: 900px) { .save-bar { left: var(--rail); } }
+.draft-editor[data-stale] .de-fields, .draft-editor[data-stale] .de-photo { color: var(--muted); }

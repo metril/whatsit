@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { KeyboardEvent } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -8,6 +8,8 @@ import { resultsPending, undoWindow, useAiStatus, useDrafts, useSession } from "
 import type { Draft, Group, Photo, User } from "../api/types.ts";
 import { loadPrefs, savePrefs } from "../capture/shoot.ts";
 import { AiBanner } from "../components/AiBanner.tsx";
+import { DraftEditor } from "../components/DraftEditor.tsx";
+import { SaveBar } from "../components/SaveBar.tsx";
 import { Button } from "../components/Button.tsx";
 import { Frame } from "../components/Frame.tsx";
 import { BoxedPicture, Details, FrameResult } from "../components/FrameResult.tsx";
@@ -17,7 +19,7 @@ import type { Shown } from "../components/PhotoViewer.tsx";
 import { Notice } from "../components/Notice.tsx";
 import { PlacePicker } from "../components/PlacePicker.tsx";
 import type { PickedPlace } from "../components/PlacePicker.tsx";
-import { readCount } from "../lib/aiText.ts";
+import { readCount, recentSizes } from "../lib/aiText.ts";
 import { showPath } from "../lib/places.ts";
 
 const WIDE = "(min-width: 900px)";
@@ -76,8 +78,16 @@ export function Sheet({ user }: { user: User }) {
   const [undoFailed, setUndoFailed] = useState<Set<string>>(new Set());
   const [moving, setMoving] = useState<{ group: Group } | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [lost, setLost] = useState<string[]>([]); // changes an editor could not send as it closed: said here, where they outlive it
+  const guards = useRef(new Map<string, () => boolean>());
+  const guard = useCallback((id: string, check: (() => boolean) | null) => {
+    if (check) guards.current.set(id, check);
+    else guards.current.delete(id);
+  }, []);
+  const onLost = useCallback((m: string) => setLost((l) => (l.includes(m) ? l : [...l, m])), []);
   const [busy, setBusy] = useState(false);
   const [hand, setHand] = useState<{ group: Group; n: number } | null>(null);
+  const openAfterHand = useRef<{ groupId: string; photoId: string } | null>(null); // "Fill in by hand" ends in the editor
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const list = useRef<HTMLOListElement>(null);
   useEffect(() => {
@@ -199,6 +209,19 @@ export function Sheet({ user }: { user: User }) {
   }
   async function saveByHand(group: Group, name: string, quantity: number) {
     await api.handDraft(group.id, { name, quantity });
+    await client.invalidateQueries({ queryKey: ["drafts", sessionId] });
+    openAfterHand.current = { groupId: group.id, photoId: group.photos[0].id };
+  }
+  function closeHand() {
+    setHand(null);
+    const next = openAfterHand.current;
+    openAfterHand.current = null;
+    if (!next) return;
+    setPicked(next.groupId); // wide: the editor is beside the sheet already; phone: it opens
+    if (!wide) setViewingId(next.photoId);
+  }
+  async function saveAll() {
+    await api.saveSession(sessionId);
     refreshResults();
   }
   async function finish(finished: boolean) {
@@ -235,6 +258,19 @@ export function Sheet({ user }: { user: User }) {
     onRead: () => void ask(() => api.recogniseGroup(g.id)),
     onHand: () => setHand({ group: g, n }),
   });
+  const all = results.data?.drafts ?? [];
+  const editorsOf = (g: Group, followId?: string) => {
+    const stale = results.data?.groups[g.id]?.stale === true;
+    const mine = byGroup.get(g.id) ?? [];
+    if (mine.length === 0) return undefined;
+    return (
+      <div className="editors">
+        {mine.map((d) => (
+          <DraftEditor key={d.id} draft={d} photos={g.photos.filter((p) => p.state === "ready" || p.id === d.photo_id)} sessionId={sessionId} recent={recentSizes(all, d.id)} stale={stale} followId={followId} onLost={onLost} guard={guard} />
+        ))}
+      </div>
+    );
+  };
   const movingFor = (s: Shown) => groups.find((g) => g.photos.some((p) => p.id === s.photo.id));
   return (
     <div className="page sheet-page">
@@ -265,6 +301,11 @@ export function Sheet({ user }: { user: User }) {
       />
       {q.isError && <Trouble error={q.error} hasData onRetry={() => void q.refetch()} />}
       {note && <Notice tone="error">{note}</Notice>}
+      {lost.length > 0 && (
+        <Notice tone="error">
+          {lost.join(" ")} <Button variant="quiet" onClick={() => setLost([])}>Dismiss</Button>
+        </Notice>
+      )}
 
       {groups.length === 0 ? (
         <div className="stack-s sheet-empty">
@@ -272,7 +313,7 @@ export function Sheet({ user }: { user: User }) {
           <p className="lede">Photos appear here as they are shot, on this page or on a phone.</p>
         </div>
       ) : (
-        <div className="sheet-layout">
+        <div className="sheet-layout" data-editing={(wide && selected && editorsOf(selected) !== undefined) || undefined}>
           <ol className="sheet" aria-label="Items, in the order they were shot" ref={list} onKeyDown={onGridKey}>
             {groups.map((g, i) => (
               <Frame
@@ -297,8 +338,14 @@ export function Sheet({ user }: { user: User }) {
               <h2>Item {current + 1}</h2>
               <p className={placeOf(selected) ? "" : "muted"}>{placeOf(selected) ?? "No place yet"}</p>
               <Button onClick={() => setMoving({ group: selected })}>Move to another place</Button>
-              <Details photos={selected.photos.length} {...resultOf(selected, current + 1)} />
-              {selected.photos.map((p, k) => (
+              <Details photos={selected.photos.length} editors={editorsOf(selected)} {...resultOf(selected, current + 1)} />
+              {editorsOf(selected) !== undefined ? (
+                <div className="row sheet-remove">
+                  {selected.photos.map((p, k) => (
+                    <Button key={p.id} variant="danger" onClick={() => void remove(p)} aria-label={`Remove photo ${k + 1} of item ${current + 1}`}>Remove photo {selected.photos.length > 1 ? k + 1 : ""}</Button>
+                  ))}
+                </div>
+              ) : selected.photos.map((p, k) => (
                 <figure key={p.id} className="sheet-big">
                   <div className="film"><div className="film-body sheet-picture"><BoxedPicture photo={p} drafts={byGroup.get(selected.id) ?? []} polled={q.dataUpdatedAt} size="view" alt={`Item ${current + 1}, photo ${k + 1} of ${selected.photos.length}`} /></div></div>
                   <Button variant="danger" onClick={() => void remove(p)} aria-label={`Remove photo ${k + 1} of item ${current + 1}`}>Remove photo</Button>
@@ -326,16 +373,23 @@ export function Sheet({ user }: { user: User }) {
           polled={q.dataUpdatedAt}
           index={viewing}
           drafts={(s) => byGroup.get(movingFor(s)?.id ?? "") ?? []}
+          small={(s) => {
+            const g = movingFor(s);
+            return g !== undefined && editorsOf(g) !== undefined;
+          }}
           aside={(s) => {
             const g = movingFor(s);
-            return g ? <Details photos={g.photos.length} {...resultOf(g, s.item)} /> : null;
+            return g ? <Details photos={g.photos.length} editors={editorsOf(g, s.photo.id)} {...resultOf(g, s.item)} /> : null;
           }}
           onIndex={(i) => {
             setViewing(i);
             const g = groups[shown[i].item - 1];
             if (g) setPicked(g.id);
           }}
-          onClose={() => setViewing(null)}
+          onClose={() => {
+            if ([...guards.current.values()].map((check) => check()).some(Boolean)) return; // a quantity still needs fixing
+            setViewing(null);
+          }}
           onRemove={(s) => void remove(s.photo)}
           onMove={(s) => {
             const group = movingFor(s);
@@ -344,7 +398,8 @@ export function Sheet({ user }: { user: User }) {
           }}
         />
       )}
-      {hand && <HandFill n={hand.n} onSave={(name, quantity) => saveByHand(hand.group, name, quantity)} onClose={() => setHand(null)} />}
+      <SaveBar drafts={all} onSave={saveAll} />
+      {hand && <HandFill n={hand.n} onSave={(name, quantity) => saveByHand(hand.group, name, quantity)} onClose={closeHand} />}
       {moving && <PlacePicker collectionId={session.collection.id} value={moving.group.place_id} onPick={(p) => void move(p)} onClose={() => setMoving(null)} />}
     </div>
   );

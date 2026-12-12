@@ -29,6 +29,8 @@ export interface Env {
   logs: () => Promise<string>;
   setupCode: () => Promise<string>;
   restart: (afterStop?: () => void) => Promise<void>;
+  /** The test saves items to the stub Homebox, so its writes are expected; every other test fails on one. */
+  allowSaves: () => void;
 }
 
 async function freePort(): Promise<number> {
@@ -114,7 +116,11 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox }>({
         const out = await docker("logs", name);
         return out.stdout + out.stderr;
       };
+      let saves = false;
       const env: Env = {
+        allowSaves: () => {
+          saves = true;
+        },
         url,
         homebox,
         paperless,
@@ -134,7 +140,7 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox }>({
         },
       };
       await use(env);
-      expect(homebox.unapproved(), "whatsit wrote to Homebox without being asked to make a place").toEqual([]);
+      if (!saves) expect(homebox.unapproved(), "whatsit wrote to Homebox without being asked to make a place").toEqual([]);
     } finally {
       await docker("rm", "-f", name).catch(() => {});
       await docker("volume", "rm", "-f", volume).catch(() => {});

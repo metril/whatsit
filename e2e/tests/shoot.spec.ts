@@ -132,9 +132,17 @@ test("Back and Done leave the shoot screen and keep every photo @both", async ({
   await done(page).click();
   await expect(page).toHaveURL(`${env.url}/`);
   await page.goBack();
-  await expect.poll(() => new URL(page.url()).pathname, { timeout: 3000 }).not.toMatch(/^\/shoot/);
-  await page.waitForTimeout(500); // a late redirect back would show now
-  expect(new URL(page.url()).pathname).not.toMatch(/^\/shoot/);
+  // The address leaves the shoot screen and stays off it for five looks in a row: a late redirect back would reset the count.
+  let steady = 0;
+  await expect
+    .poll(
+      () => {
+        steady = new URL(page.url()).pathname.startsWith("/shoot") ? 0 : steady + 1;
+        return steady >= 5;
+      },
+      { timeout: 15_000, intervals: [100] },
+    )
+    .toBe(true);
   await expect.poll(() => countOnServer(page, env, second), { timeout: 60_000 }).toBe(2);
 });
 

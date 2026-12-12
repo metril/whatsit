@@ -4,7 +4,7 @@ import type { Page } from "@playwright/test";
 import { COLLECTION_HOME, HOMEBOX_ACCOUNT, HOMEBOX_TOKEN } from "../stubs/homebox.ts";
 import { OIDC_ADMIN_GROUP, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, OIDC_USER } from "../stubs/oidc.ts";
 import { PAPERLESS_ACCOUNT, PAPERLESS_TOKEN } from "../stubs/paperless.ts";
-import { picture, pictureWithExif } from "../stubs/pictures.ts";
+import { largePicture, picture, pictureWithExif } from "../stubs/pictures.ts";
 import type { Env } from "./fixtures.ts";
 
 /** Called on every distinct screen the journey reaches, once its content has settled. */
@@ -157,7 +157,7 @@ export interface Seeded {
  * A session made through the same calls the phone makes: `shape` is the number of photos in each item.
  * Item numbers listed in `broken` get bytes that are not a picture, which whatsit keeps but cannot show.
  */
-export async function seedSession(page: Page, env: Env, shape: number[], opts: { collection?: string; broken?: number[]; place?: string[]; exif?: boolean } = {}): Promise<Seeded> {
+export async function seedSession(page: Page, env: Env, shape: number[], opts: { collection?: string; broken?: number[]; place?: string[]; placeId?: string; exif?: boolean; large?: boolean } = {}): Promise<Seeded> {
   const sid = randomUUID();
   const api = `${env.url}/api/v1`;
   const ok = async (r: Awaited<ReturnType<Page["request"]["put"]>>) => expect(r.status(), await r.text()).toBeLessThan(300);
@@ -167,13 +167,13 @@ export async function seedSession(page: Page, env: Env, shape: number[], opts: {
   let seq = 1;
   for (const [i, count] of shape.entries()) {
     const gid = randomUUID();
-    const place = opts.place && i % 2 === 0 ? opts.place : [];
-    await ok(await page.request.put(`${api}/sessions/${sid}/groups/${gid}`, { data: { place_id: place.length ? randomUUID() : null, place_path: place } }));
+    const place = opts.place && (opts.placeId || i % 2 === 0) ? opts.place : []; // a given place id is every item's place
+    await ok(await page.request.put(`${api}/sessions/${sid}/groups/${gid}`, { data: { place_id: place.length ? (opts.placeId ?? randomUUID()) : null, place_path: place } }));
     groups.push([]);
     for (let k = 0; k < count; k++, seq++) {
       const pid = randomUUID();
       const taken = new Date(Date.UTC(2026, 11, 12, 10, 0, seq)).toISOString();
-      const data = opts.broken?.includes(i + 1) ? Buffer.from("this is not a picture") : opts.exif ? pictureWithExif(seq) : picture(seq);
+      const data = opts.broken?.includes(i + 1) ? Buffer.from("this is not a picture") : opts.large ? largePicture() : opts.exif ? pictureWithExif(seq) : picture(seq);
       await ok(await page.request.put(`${api}/sessions/${sid}/photos/${pid}?group=${gid}&taken_at=${encodeURIComponent(taken)}&seq=${seq}`, { data, headers: { "content-type": "image/jpeg" } }));
       groups[i].push(pid);
       photos.push(pid);
@@ -305,10 +305,10 @@ export async function aiScreens(page: Page, env: Env, onScreen: OnScreen): Promi
   env.ai.setMode("answer");
   await expect(sheetOf(page).getByText("Reading the new photo…")).toHaveCount(0, { timeout: 60_000 });
 
-  // The details of one item, with its box on the photo, from the keyboard.
+  // The editor for one item, with its crop on the photo, from the keyboard.
   await frames.nth(1).focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("dialog").getByRole("list", { name: "Items found" })).toBeVisible();
+  await expect(page.getByRole("dialog").getByRole("group", { name: "Photo and size" }).first()).toBeVisible(); // the editor: the items found are fields now
   await expect(page.getByRole("dialog").getByRole("button", { name: "Read again" })).toBeVisible();
   await onScreen("sheet-item-details");
   await page.keyboard.press("Escape");
