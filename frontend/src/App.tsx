@@ -1,16 +1,38 @@
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { ApiError } from "./api/client.ts";
 import { useMe } from "./api/query.ts";
+import { person } from "./capture/person.ts";
 import { Shell } from "./components/Shell.tsx";
 import { Loading, Unreachable } from "./components/Screens.tsx";
 import { Connections } from "./pages/Connections.tsx";
 import { Home } from "./pages/Home.tsx";
 import { Settings } from "./pages/Settings.tsx";
 import { Setup } from "./pages/Setup.tsx";
+import { Shoot } from "./pages/Shoot.tsx";
+import type { ShootWho } from "./pages/Shoot.tsx";
 import { SignIn } from "./pages/SignIn.tsx";
 
 export function App() {
   const me = useMe();
+  const { pathname } = useLocation();
+  // The shoot screen opens for the person last signed in on this phone even when the server can't be asked
+  // or the sign-in has run out: shooting never waits. With nobody remembered it goes the usual way.
+  if (pathname === "/shoot" || pathname.startsWith("/shoot/")) {
+    const known = me.data?.state === "signed_in" ? me.data.user : null;
+    const kept = person.recall();
+    const who: ShootWho | null = known
+      ? { id: known.id, name: known.name, sign: "in" }
+      : me.data?.state === "setup"
+        ? null
+        : kept && { ...kept, sign: me.data ? "out" : "unknown" };
+    if (who) {
+      return (
+        <Routes>
+          <Route path="/shoot/:sessionId?" element={<Shoot who={who} />} />
+        </Routes>
+      );
+    }
+  }
   if (!me.data) {
     if (me.isError) {
       const offline = me.error instanceof ApiError && me.error.status === 0;

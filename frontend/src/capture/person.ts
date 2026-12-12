@@ -7,7 +7,7 @@ export const PERSON_KEY = "whatsit.person";
 export type Person = Pick<User, "id" | "name">;
 
 export const person = {
-  remember(user: User): void {
+  remember(user: Person & Partial<User>): void {
     try {
       localStorage.setItem(PERSON_KEY, JSON.stringify({ id: user.id, name: user.name } satisfies Person));
     } catch {
