@@ -511,6 +511,33 @@ async def test_upload_meant_for_another_sign_in_is_refused(hb, wrong):
     await _untouched(hb)
 
 
+async def test_a_huge_or_oddly_written_claim_is_a_plain_refusal(hb):
+    for wrong in ["9" * 5000, "0" + str(hb.user.id)]:
+        r = await hb.client.put(
+            f"/api/v1/sessions/{new_id()}",
+            json={"collection_id": hb.collection},
+            headers={WHO: wrong},
+        )
+        assert r.status_code == 409 and r.json()["error"]["code"] == "wrong_person"
+
+
+async def test_wrong_person_is_answered_before_the_body_is_read(hb):
+    sid = await start(hb.client, hb.collection)
+    for url in (f"/api/v1/sessions/{new_id()}", f"/api/v1/sessions/{sid}/groups/{new_id()}"):
+        r = await hb.client.put(
+            url,
+            content=b"{not json",
+            headers={WHO: "999999", "content-type": "application/json"},
+        )
+        assert r.status_code == 409 and r.json()["error"]["code"] == "wrong_person"
+        r = await hb.client.put(
+            url,
+            content=b"{not json",
+            headers={WHO: str(hb.user.id), "content-type": "application/json"},
+        )
+        assert r.status_code == 422
+
+
 async def test_upload_for_this_sign_in_or_with_no_claim_works_as_before(hb):
     mine = {WHO: str(hb.user.id)}
     sid = new_id()

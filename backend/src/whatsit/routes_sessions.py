@@ -1,13 +1,14 @@
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
-from pydantic import AfterValidator
+from fastapi.exceptions import RequestValidationError
+from pydantic import AfterValidator, BaseModel, ValidationError
 from starlette.requests import ClientDisconnect
 
 from whatsit.auth import CurrentUser
@@ -46,14 +47,29 @@ async def sign_in_meant(request: Request, user: CurrentUser) -> User:
     """The phone names whose photos it is sending. If the cookie now belongs to someone else
     (another tab signed in), nothing is read or written: the photos stay on the phone."""
     claimed = request.headers.get("x-whatsit-user")
-    if claimed is not None and not (
-        claimed.isascii() and claimed.isdigit() and int(claimed) == user.id
-    ):
+    if claimed is not None and claimed != str(user.id):  # as text: a huge number is no work
         raise ApiError(409, "wrong_person", "Someone else is signed in now. Nothing was sent.")
     return user
 
 
 UploadUser = Annotated[User, Depends(sign_in_meant)]
+
+
+def _after_sign_in[M: BaseModel](model: type[M]) -> Callable[..., Awaitable[M]]:
+    """The JSON body, read only once `sign_in_meant` has passed: FastAPI reads a plain body
+    parameter first, so a wrong person would wait for it (and get 422 for a bad one)."""
+
+    async def read(request: Request, _user: UploadUser) -> M:
+        try:
+            return model.model_validate_json(await request.body())
+        except ValidationError as e:
+            raise RequestValidationError(e.errors()) from None
+
+    return read
+
+
+SessionBody = Annotated[SessionIn, Depends(_after_sign_in(SessionIn))]
+GroupBody = Annotated[GroupIn, Depends(_after_sign_in(GroupIn))]
 
 
 EARLIEST = datetime(1970, 1, 1, tzinfo=UTC)
@@ -99,7 +115,7 @@ async def list_sessions(
 
 
 @router.put("/sessions/{sid}")
-async def put_session(sid: UUID, body: SessionIn, request: Request, user: UploadUser) -> Response:
+async def put_session(sid: UUID, body: SessionBody, request: Request, user: UploadUser) -> Response:
     db = request.app.state.db
     row = await find_session(db, str(sid))
     if row is None:
@@ -148,7 +164,7 @@ async def patch_session(sid: UUID, body: FinishIn, request: Request, user: Curre
 
 @router.put("/sessions/{sid}/groups/{gid}")
 async def put_group(
-    sid: UUID, gid: UUID, body: GroupIn, request: Request, user: UploadUser
+    sid: UUID, gid: UUID, body: GroupBody, request: Request, user: UploadUser
 ) -> Group:
     """Creates the group. One that exists is left as it is, so a late retry from the phone cannot
     undo a move made on the desktop."""
