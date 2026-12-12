@@ -2,6 +2,8 @@
 
 import asyncio
 import itertools
+import json
+import re
 import uuid
 
 import httpx
@@ -30,7 +32,12 @@ class FakeHomebox:
         self.post_gate: asyncio.Event | None = None  # creates wait here before being made
         self.override = None  # a function(request) that replaces the handler
         self.drop_create = False  # time out on a create without making the place
-        self.lose_answer = False  # create the place, then time out
+        self.lose_answer = False  # do any write, then time out
+        self.fail_after_write = False  # do any write, then answer 503
+        self.upload_limit: int | None = None  # attachments bigger than this get 413
+        self.items: dict[str, dict[str, dict]] = {}  # collection id -> id -> item (GET shape)
+        self.puts: list[dict] = []
+        self.uploads: list[dict] = []
         mock.route(host="homebox.example.com").mock(side_effect=self._handle)
 
     def collection(self, key: str, name: str, *, tree=None, types=True) -> str:
@@ -107,9 +114,21 @@ class FakeHomebox:
             return httpx.Response(200, json=self.trees[tenant])
         if path == "/v1/entity-types":
             return httpx.Response(200, json=self.types[tenant])
+        if path == "/v1/entities" and request.method == "GET":
+            return self._list(tenant, request)
+        if path.startswith("/v1/entities/") and path != "/v1/entities/tree":
+            rest = path.removeprefix("/v1/entities/").split("/")
+            item = self.items.get(tenant, {}).get(rest[0])
+            if item is None:
+                return httpx.Response(404, json={"error": "nope"})
+            if len(rest) == 1 and request.method == "GET":
+                return httpx.Response(200, json=item)
+            if len(rest) == 1 and request.method == "PUT":
+                self.puts.append(json.loads(request.content))
+                return self._after_write(httpx.Response(200, json=item))
+            if rest[1:] == ["attachments"] and request.method == "POST":
+                return self._attach(item, request)
         if path == "/v1/entities" and request.method == "POST":
-            import json
-
             body = json.loads(request.content)
             if self.post_gate is not None:
                 self.post_waiting.set()
@@ -117,10 +136,53 @@ class FakeHomebox:
             self.posts.append(body)
             if self.drop_create:
                 raise httpx.ReadTimeout("slow")
+            kinds = {t["id"]: t["isLocation"] for t in self.types[tenant]}
+            if kinds.get(body.get("entityTypeId")) is False:
+                made = {
+                    "id": new_id(),
+                    "name": body["name"],
+                    "locationId": body.get("parentId"),
+                    "parent": {"id": body.get("parentId")},
+                    "attachments": [],
+                    "archived": False,
+                    "createdAt": f"2026-01-01T00:00:{len(self.items.get(tenant, {})):02d}Z",
+                }
+                self.items.setdefault(tenant, {})[made["id"]] = made
+                return self._after_write(httpx.Response(201, json={"id": made["id"]}))
             node = self.place(body["name"])
             parent = self.find(tenant, body["parentId"]) if body.get("parentId") else None
             (parent["children"] if parent else self.trees[tenant]).append(node)
-            if self.lose_answer:
-                raise httpx.ReadTimeout("slow")
-            return httpx.Response(201, json={"id": node["id"], "name": node["name"]})
+            return self._after_write(
+                httpx.Response(201, json={"id": node["id"], "name": node["name"]})
+            )
         return httpx.Response(404, json={"error": "nope"})
+
+    def _after_write(self, ok: httpx.Response) -> httpx.Response:
+        if self.lose_answer:
+            raise httpx.ReadTimeout("slow")
+        if self.fail_after_write:
+            return httpx.Response(503, text="down")
+        return ok
+
+    def _list(self, tenant: str, request: httpx.Request) -> httpx.Response:
+        q = request.url.params
+        rows = list(self.items.get(tenant, {}).values())
+        if q.get("includeArchived") != "true":
+            rows = [r for r in rows if not r.get("archived")]
+        rows.sort(key=lambda r: r["createdAt"], reverse=True)
+        size = int(q.get("pageSize", "100"))
+        return httpx.Response(200, json={"items": rows[:size], "total": len(rows)})
+
+    def _attach(self, item: dict, request: httpx.Request) -> httpx.Response:
+        raw = request.content
+        if self.upload_limit is not None and len(raw) > self.upload_limit:
+            return httpx.Response(413, text="too large")
+        fields = dict(re.findall(rb'name="(\w+)"\r\n\r\n([^\r]*)\r\n', raw))
+        names = {k.decode(): v.decode() for k, v in fields.items()}
+        self.uploads.append(
+            {"content_type": request.headers.get("content-type", ""), "raw": raw, **names}
+        )
+        item["attachments"].append(
+            {"id": new_id(), "title": names.get("name"), "primary": names.get("primary") == "true"}
+        )
+        return self._after_write(httpx.Response(201, json=item))

@@ -121,6 +121,8 @@ async def exchange(
     headers: dict[str, str] | None = None,
     params: dict[str, str] | None = None,
     json: Any = None,
+    files: dict[str, tuple[str, bytes, str]] | None = None,
+    data: dict[str, str] | None = None,
     timeout: float = TIMEOUT_S,
     max_bytes: int = MAX_BYTES,
 ) -> tuple[int, dict[str, str], bytes]:
@@ -135,7 +137,9 @@ async def exchange(
         async with httpx.AsyncClient(
             timeout=timeout, follow_redirects=False, trust_env=False
         ) as client:
-            async with client.stream(method, url, headers=sent, params=params, json=json) as resp:
+            async with client.stream(
+                method, url, headers=sent, params=params, json=json, files=files, data=data
+            ) as resp:
                 status = resp.status_code
                 reply_headers = {k.lower(): v for k, v in resp.headers.items()}
                 encoding = resp.headers.get("content-encoding", "identity").strip().lower()
@@ -181,6 +185,8 @@ async def send(
     headers: dict[str, str] | None = None,
     params: dict[str, str] | None = None,
     json: Any = None,
+    files: dict[str, tuple[str, bytes, str]] | None = None,
+    data: dict[str, str] | None = None,
     timeout: float = TIMEOUT_S,
     max_bytes: int = MAX_BYTES,
 ) -> tuple[int, bytes]:
@@ -193,6 +199,8 @@ async def send(
         headers=headers,
         params=params,
         json=json,
+        files=files,
+        data=data,
         timeout=timeout,
         max_bytes=max_bytes,
     )
