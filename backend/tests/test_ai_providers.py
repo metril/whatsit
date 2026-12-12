@@ -190,6 +190,23 @@ async def test_request_shape(fake, pid):
     assert call.json == body
 
 
+@pytest.mark.parametrize("pid", IDS)
+async def test_two_photos_go_label_image_label_image_then_tags(fake, pid):
+    import base64
+    import json
+
+    spec = SPECS[pid]
+    spec.install(fake)
+    images = [AiImage(b"first", 10, 10, "Photo 1, 10 x 10 pixels:"),
+              AiImage(b"second", 20, 5, "Photo 2, 20 x 5 pixels:")]  # fmt: skip
+    await ask(spec.provider(), images)
+    text = json.dumps(fake.to("POST", spec.url)[0].json)
+    order = ["Photo 1,", base64.b64encode(b"first").decode(), "Photo 2,",
+             base64.b64encode(b"second").decode(), "What is this?"]  # fmt: skip
+    at = [text.index(x) for x in order]
+    assert at == sorted(at) and len(set(at)) == 5
+
+
 def keys(node):
     if isinstance(node, dict):
         for k, v in node.items():

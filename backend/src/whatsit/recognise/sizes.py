@@ -3,7 +3,7 @@
 import re
 
 NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
-GAP = re.compile(r"[\sxX×*/\-–.,:]*")  # what may sit between the numbers of one size
+JOINER = re.compile(r"\s*[xX×*/\-–]\s*")  # what joins the numbers of one size
 # Letters or inch and foot marks right after a number are its unit; "x" before a number is not.
 UNIT = re.compile(r"(?<=\d)\s*(?![xX×]\s*\d)([^\W\d_]+|[\"'″′])")
 _SAME = {"inches": "in", "inch": "in", '"': "in", "″": "in", "feet": "ft", "'": "ft", "′": "ft",
@@ -62,9 +62,16 @@ def _run_found(wanted: list[str], text: str) -> bool:
         run = spans[i : i + len(wanted)]
         if [r[2] for r in run] != wanted:
             continue
-        if all(GAP.fullmatch(text[a[1] : b[0]]) for a, b in zip(run, run[1:], strict=False)):
+        if all(_joined(text, a, b) for a, b in zip(run, run[1:], strict=False)):
             return True
     return False
+
+
+def _joined(text: str, a: tuple, b: tuple) -> bool:
+    gap = text[a[1] : b[0]]
+    if JOINER.fullmatch(gap):
+        return True
+    return gap.isspace() and text[b[1] : b[1] + 1] == "/"  # a mixed fraction: 1 1/4
 
 
 def readable(size: str, size_text: str) -> bool:

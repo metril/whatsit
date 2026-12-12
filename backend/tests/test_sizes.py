@@ -148,3 +148,13 @@ def test_size_forms_are_stripped():
 def test_fastener_words_stay_whole():
     for name in ("Screw-driver set", "Nail polish", "Nail gun", "Bolt cutters"):
         assert "size_needed" not in check(name=name).checks, name
+
+
+def test_numbers_of_a_size_need_a_joiner():
+    for text in ("M3 100 pcs", "M3, 100 pcs", "M3. 100 pcs"):
+        assert check(name="Pin", size="M3x100", size_source="label", size_text=text).size == ""
+    assert check(name="Pin", size="M4x20", size_source="label", size_text="M4 20 St.").size == ""
+    assert check(name="Pin", size="M3x12", size_source="label", size_text="M3, 12 pcs").size == ""
+    for size, text in [("M3x12", "M3 x 12"), ("M3x12", "M3×12"), ("1/4-20", "1/4-20"),
+                       ("3.5 mm", "3,5 mm"), ('1 1/4"', '1 1/4" long')]:  # fmt: skip
+        assert check(name="Pin", size=size, size_source="label", size_text=text).size == size
