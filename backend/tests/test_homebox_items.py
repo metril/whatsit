@@ -66,6 +66,7 @@ def test_put_without_location_sends_none():
     assert "locationId" not in current
     assert "locationId" not in put_body(current, {})
     assert "locationId" not in put_body({**current, "locationId": None}, {})
+    assert put_body(current, {})["parentId"] == current["parent"]["id"]
 
 
 async def test_create_body_shape(fake):
