@@ -12,11 +12,20 @@ from whatsit.jobs import YOUNG, in_order, version_of
 from whatsit.recognise.rules import clean_text
 from whatsit.recognise.sizes import is_fastener
 from whatsit.schemas import Draft, DraftEdit, DraftsOut, Duplicate, GroupAi, Tag, User
-from whatsit.sessions import NOT_FOUND, DraftRow, GroupRow, SessionRow
+from whatsit.sessions import (
+    BLOCKERS,
+    NOT_FOUND,
+    DraftRow,
+    GroupRow,
+    SessionRow,
+    find_draft,
+    is_sure,
+)
 from whatsit.spending import stamp
 
 FIELDS = ("name", "description", "manufacturer", "model_number", "serial_number", "size", "notes")
 IDENTITY = ("name", "manufacturer", "model_number", "serial_number", "size")  # edit: check again
+__all__ = ["BLOCKERS", "is_sure"]  # the rule lives in sessions.py; the saver cannot reach this file
 OPEN = ("ready", "approved", "save_failed")  # states a person may still change
 
 WITH_APPROVER = (
@@ -54,6 +63,12 @@ def draft_of(row: Any, homebox_url: str | None = None) -> Draft:
         crop=crop_of(box, crop),
         homebox_url=link,
         note=row["note"],
+        sure=is_sure(
+            checks=json.loads(row["checks"]),
+            name=str(value.get("name", "")),
+            checked_rev=row["checked_rev"],
+            target_id=row["target_id"],
+        ),
     )
 
 
@@ -325,6 +340,7 @@ async def _edit(
         "problem": None,
         "approved_by": None,
         "approved_at": None,
+        "approved_how": None,
     }
     if any(value.get(f) != before.get(f) for f in IDENTITY):
         if "unchecked" not in checks:
@@ -380,26 +396,89 @@ async def approve(
     if draft.place_id is None:
         raise NEEDS_PLACE
     await memberships.client(user, draft.collection_id)  # refuses a key Homebox turned down
-    sets = {"state": "approved", "approved_by": user.id, "approved_at": utcnow(), "problem": None}
-    # Still the place and the photo the person saw: either may have changed during the await.
-    still = (
-        "AND (SELECT place_id FROM photo_groups g WHERE g.id = drafts.group_id) = ? "
-        "AND NOT EXISTS (SELECT 1 FROM photos p WHERE p.id = drafts.photo_id "
-        "AND p.deleted_at IS NOT NULL)"
-    )
+    return await _approved(db, draft, revision, user, "one", homebox_url)
+
+
+# Still the place and the photo the person saw: either may have changed during an await.
+STILL = (
+    "AND (SELECT place_id FROM photo_groups g WHERE g.id = drafts.group_id) = ? "
+    "AND NOT EXISTS (SELECT 1 FROM photos p WHERE p.id = drafts.photo_id "
+    "AND p.deleted_at IS NOT NULL)"
+)
+
+
+async def _approved(
+    db: Database,
+    draft: DraftRow,
+    revision: int,
+    user: User,
+    how: str,
+    homebox_url: str | None = None,
+) -> Draft:
+    sets = {
+        "state": "approved",
+        "approved_by": user.id,
+        "approved_at": utcnow(),
+        "approved_how": how,
+        "problem": None,
+    }
     return await _change(
         db,
         draft,
         revision,
         sets,
         ("ready",),
-        also=still,
+        also=STILL,
         also_params=(draft.place_id,),
         homebox_url=homebox_url,
     )
 
 
-NO_APPROVAL: dict[str, Any] = {"approved_by": None, "approved_at": None, "problem": None}
+def sure_row(draft: DraftRow) -> bool:
+    return is_sure(
+        checks=draft.checks,
+        name=str(json.loads(draft.value).get("name", "")),
+        checked_rev=draft.checked_rev,
+        target_id=draft.target_id,
+    )
+
+
+async def approve_sure(
+    db: Database, memberships, session: SessionRow, user: User
+) -> tuple[int, int]:
+    """Approve every sure draft on the sheet, each only if still as it was read: (approved, left).
+    Nothing is sent to Homebox here; the key is checked once, first."""
+    await memberships.client(user, session.collection_id)
+    rows = await db.fetchall(
+        "SELECT d.id FROM drafts d JOIN photo_groups g ON g.id = d.group_id "
+        "WHERE d.session_id = ? AND d.state = 'ready' AND (d.job_id IS NULL "
+        "OR d.touched_at IS NOT NULL OR d.job_id = (SELECT j.id FROM jobs j "
+        "WHERE j.group_id = d.group_id AND j.state = 'done' ORDER BY j.created_at DESC, "
+        "j.rowid DESC LIMIT 1)) ORDER BY g.created_at, d.group_id, d.position, d.created_at, d.id",
+        (session.id,),
+    )
+    approved = left = 0
+    for r in rows:
+        draft = await find_draft(db, r["id"])
+        if draft is None or draft.state != "ready":
+            continue
+        if draft.place_id is None or not sure_row(draft):
+            left += 1
+            continue
+        try:
+            await _approved(db, draft, draft.revision, user, "sure")
+            approved += 1
+        except ApiError:
+            left += 1  # changed, taken or approved by someone else since it was read
+    return approved, left
+
+
+NO_APPROVAL: dict[str, Any] = {
+    "approved_by": None,
+    "approved_at": None,
+    "approved_how": None,
+    "problem": None,
+}
 
 
 async def skip(

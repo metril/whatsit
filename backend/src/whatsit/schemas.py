@@ -486,6 +486,12 @@ class Draft(BaseModel):
     crop: tuple[float, float, float, float] | None  # what will be cut; None is the whole photo
     homebox_url: str | None
     note: str | None
+    sure: bool
+
+
+class SureOut(BaseModel):
+    approved: int
+    left: int
 
 
 class DraftsOut(BaseModel):

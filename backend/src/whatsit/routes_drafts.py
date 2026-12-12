@@ -7,7 +7,7 @@ from whatsit import drafts
 from whatsit.auth import CurrentUser
 from whatsit.errors import ApiError
 from whatsit.recognise.tags import tags_for
-from whatsit.schemas import Draft, DraftEdit, RevisionIn, Tag
+from whatsit.schemas import Draft, DraftEdit, RevisionIn, SureOut, Tag
 from whatsit.sessions import DraftRow, require_draft, require_session
 
 router = APIRouter(prefix="/api/v1")
@@ -58,6 +58,15 @@ async def approve_draft(did: UUID, body: RevisionIn, request: Request, user: Cur
         user,
         homebox_url=_link(request),
     )
+
+
+@router.post("/sessions/{sid}/approve-sure")
+async def approve_sure(sid: UUID, request: Request, user: CurrentUser) -> SureOut:
+    row = await require_session(request, sid, user)
+    approved, left = await drafts.approve_sure(
+        request.app.state.db, request.app.state.memberships, row, user
+    )
+    return SureOut(approved=approved, left=left)
 
 
 @router.post("/drafts/{did}/skip")
