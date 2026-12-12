@@ -32,7 +32,7 @@ describe("Settings: secrets", () => {
     expect(await ai.findByText("Saved", { selector: "[role=status]" })).toBeInTheDocument();
     expect(b.count("PUT", "/settings").map((c) => c.body)).toEqual([{ anthropic_key: "sk-new" }]);
     expect(screen.queryByDisplayValue("sk-new")).not.toBeInTheDocument();
-    expect(localStorage.length).toBe(0);
+    expect(JSON.stringify({ ...localStorage })).not.toContain("sk-new"); // only who is signed in is kept
   });
 
   it("remove sends null", async () => {

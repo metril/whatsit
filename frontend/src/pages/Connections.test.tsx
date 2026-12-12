@@ -23,7 +23,7 @@ describe("Connections", () => {
       { method: "PUT", path: "/me/connections/homebox", body: { token: "secret-token" } },
     ]);
     expect(screen.queryByDisplayValue("secret-token")).not.toBeInTheDocument();
-    expect(localStorage.length + sessionStorage.length).toBe(0);
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain("secret-token"); // only who is signed in is kept
   });
 
   it("failed connect shows the message and stays disconnected", async () => {

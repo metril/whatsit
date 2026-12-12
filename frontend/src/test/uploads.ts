@@ -1,0 +1,95 @@
+import { createHash } from "node:crypto";
+import { http, HttpResponse } from "msw";
+import type { Shot } from "../capture/outbox.ts";
+import { server } from "./server.ts";
+
+export const CID = "c0000000-0000-4000-8000-000000000001";
+let n = 0;
+const uuid = () => `00000000-0000-4000-8000-${String(++n).padStart(12, "0")}`;
+
+export function shot(over: Partial<Shot> = {}): Shot {
+  const seq = over.seq ?? ++n;
+  return {
+    id: uuid(),
+    owner: 1,
+    ownerName: "Ada",
+    sessionId: "5e550000-0000-4000-8000-000000000001",
+    collectionId: CID,
+    groupId: "9a000000-0000-4000-8000-000000000001",
+    placeId: null,
+    placePath: [],
+    seq,
+    takenAt: "2026-12-12T10:00:00.000Z",
+    type: "image/jpeg",
+    bytes: new Uint8Array([seq % 256, 1, 2, 3, 4, 5]).buffer,
+    state: "waiting",
+    ...over,
+  };
+}
+
+export const sha = (b: ArrayBuffer) => createHash("sha256").update(Buffer.from(b)).digest("hex");
+const err = (status: number, code: string) => HttpResponse.json({ error: { code, message: code } }, { status });
+
+/** A stand-in for the upload routes. `me` is the cookie: who the server thinks is signed in. */
+export function fakeUploads(me: number | null = 1) {
+  const s = {
+    me,
+    offline: false,
+    /** Answers the next calls with these errors (any route). */
+    fail: [] as { status: number; code: string }[],
+    /** The next photo is stored, then the answer is lost. */
+    dropAnswer: 0,
+    tamper: null as null | "sha" | "bytes",
+    /** Like the server will: refuse a call whose header names someone other than the cookie. */
+    strict: false,
+    gate: null as null | Promise<void>,
+    photos: new Map<string, { sha: string; size: number; session: string; by: number }>(),
+    stored: [] as string[],
+    sessions: new Set<string>(),
+    calls: [] as string[],
+  };
+  const guard = async (request: Request, step: string) => {
+    s.calls.push(step);
+    if (s.offline) return HttpResponse.error();
+    if (s.gate && step === "session") await s.gate;
+    const f = s.fail.shift();
+    if (f) return err(f.status, f.code);
+    if (s.me === null) return err(401, "auth_required");
+    const as = request.headers.get("x-whatsit-user");
+    if (s.strict && as !== null && Number(as) !== s.me) return err(409, "wrong_person");
+    return null;
+  };
+  server.use(
+    http.get("/api/v1/auth/me", () => {
+      return HttpResponse.json(s.me === null ? { state: "signed_out", user: null } : { state: "signed_in", user: { id: s.me, name: "x", email: null, is_admin: false } });
+    }),
+    http.put("/api/v1/sessions/:sid", async ({ request, params }) => {
+      const bad = await guard(request, "session");
+      if (bad) return bad;
+      s.sessions.add(String(params.sid));
+      return HttpResponse.json({ id: params.sid });
+    }),
+    http.put("/api/v1/sessions/:sid/groups/:gid", async ({ request }) => {
+      const bad = await guard(request, "group");
+      return bad ?? HttpResponse.json({});
+    }),
+    http.put("/api/v1/sessions/:sid/photos/:pid", async ({ request, params }) => {
+      const bad = await guard(request, "photo");
+      if (bad) return bad;
+      const bytes = await request.arrayBuffer();
+      const id = String(params.pid);
+      s.photos.set(id, { sha: sha(bytes), size: bytes.byteLength, session: String(params.sid), by: s.me! });
+      s.stored.push(id);
+      if (s.dropAnswer > 0) {
+        s.dropAnswer--;
+        return HttpResponse.error();
+      }
+      const have = s.photos.get(id)!;
+      return HttpResponse.json(
+        { id, sha256: s.tamper === "sha" ? "0".repeat(64) : have.sha, bytes: s.tamper === "bytes" ? have.size - 1 : have.size },
+        { status: 201 },
+      );
+    }),
+  );
+  return s;
+}

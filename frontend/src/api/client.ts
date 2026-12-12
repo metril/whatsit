@@ -7,6 +7,7 @@ import type {
   OidcIn,
   Place,
   PlaceIn,
+  Receipt,
   Settings,
   SettingsIn,
   TestResult,
@@ -24,16 +25,32 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+interface Options {
+  /** A 401 here is the caller's to handle: it does not send the whole app to the sign-in screen. */
+  quiet?: boolean;
+  signal?: AbortSignal;
+  /** Raw bytes instead of JSON. */
+  raw?: { bytes: ArrayBuffer; type: string };
+  /** The person these bytes belong to; the server can refuse the call if someone else is signed in. */
+  as?: number;
+}
+
+async function request<T>(method: string, path: string, body?: unknown, opts: Options = {}): Promise<T> {
   let res: Response;
+  const headers: Record<string, string> = {};
+  if (opts.raw) headers["Content-Type"] = opts.raw.type || "application/octet-stream";
+  else if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (opts.as !== undefined) headers["X-Whatsit-User"] = String(opts.as);
   try {
     res = await fetch(`/api/v1${path}`, {
       method,
       credentials: "same-origin",
-      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: Object.keys(headers).length ? headers : undefined,
+      body: opts.raw ? opts.raw.bytes : body === undefined ? undefined : JSON.stringify(body),
+      signal: opts.signal,
     });
-  } catch {
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") throw new ApiError(0, "aborted", "Stopped.");
     throw new ApiError(0, "offline", "The server can't be reached.");
   }
   if (res.status === 204) return undefined as T;
@@ -47,7 +64,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
   // A wrong setup code is a 401 too, and so is the state read itself: reacting to that one by reading
   // the state again would loop forever (for example behind a proxy whose sign-in has expired).
-  if (res.status === 401 && path !== "/auth/setup" && path !== "/auth/me") hooks.onUnauthorized();
+  if (res.status === 401 && !opts.quiet && path !== "/auth/setup" && path !== "/auth/me") hooks.onUnauthorized();
   if (!res.ok) {
     const err = (data as { error?: { code?: string; message?: string } } | undefined)?.error;
     throw new ApiError(
@@ -80,6 +97,22 @@ export const api = {
   places: (collectionId: string) => request<Place[]>("GET", `/collections/${enc(collectionId)}/places`),
   createPlace: (collectionId: string, body: PlaceIn) =>
     request<Place>("POST", `/collections/${enc(collectionId)}/places`, body),
+};
+
+/** What the phone's uploader sends. A 401 here never closes the camera, and every call says whose photos these are. */
+export const upload = {
+  who: (signal?: AbortSignal) => request<Me>("GET", "/auth/me", undefined, { signal, quiet: true }),
+  session: (as: number, sid: string, collectionId: string, signal?: AbortSignal) =>
+    request<unknown>("PUT", `/sessions/${enc(sid)}`, { collection_id: collectionId }, { as, signal, quiet: true }),
+  group: (as: number, sid: string, gid: string, body: { place_id: string | null; place_path: string[] }, signal?: AbortSignal) =>
+    request<unknown>("PUT", `/sessions/${enc(sid)}/groups/${enc(gid)}`, body, { as, signal, quiet: true }),
+  photo: (as: number, sid: string, pid: string, q: { group: string; takenAt: string; seq: number }, bytes: ArrayBuffer, type: string, signal?: AbortSignal) =>
+    request<Receipt>(
+      "PUT",
+      `/sessions/${enc(sid)}/photos/${enc(pid)}?group=${enc(q.group)}&taken_at=${enc(q.takenAt)}&seq=${q.seq}`,
+      undefined,
+      { as, signal, quiet: true, raw: { bytes, type } },
+    ),
 };
 
 export function loginUrl(next: string): string {

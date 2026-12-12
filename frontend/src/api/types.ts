@@ -100,3 +100,8 @@ export interface PlaceIn {
   name: string;
   parent_id: string | null;
 }
+export interface Receipt {
+  id: string;
+  sha256: string;
+  bytes: number;
+}

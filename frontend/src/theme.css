@@ -268,3 +268,12 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .picker-foot { display: grid; gap: 12px; }
 .picker-here { overflow-wrap: anywhere; color: var(--muted); max-height: 4.5em; overflow: auto; }
 .picker-here strong { color: var(--ink); }
+
+/* Photos still on the phone */
+.outbox { display: grid; gap: 10px; max-width: 62rem; margin-bottom: 20px; padding: 12px 14px; border: 2px solid var(--ink); border-radius: var(--radius); background: var(--panel); }
+.outbox-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+.outbox-line .btn { text-decoration: none; }
+.outbox-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.outbox-item { display: grid; gap: 6px; padding-block: 10px; border-top: 1px solid var(--line); }
+.outbox-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.outbox-select { min-height: 44px; padding: 0 10px; background: var(--field); border: 2px solid transparent; border-radius: var(--radius); }

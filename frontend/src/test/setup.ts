@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom/vitest";
-import { afterAll, afterEach, beforeAll } from "vitest";
+import { IDBFactory } from "fake-indexeddb";
+import { afterAll, afterEach, beforeAll, beforeEach } from "vitest";
 import { cleanup } from "@testing-library/react";
 import { server } from "./server.ts";
 
@@ -8,6 +9,10 @@ const realFetch = globalThis.fetch;
 globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
   realFetch(typeof input === "string" ? new URL(input, window.location.href) : input, init)) as typeof fetch;
 
+// A new database for every test, so nothing is shared between them or between parallel workers.
+beforeEach(() => {
+  globalThis.indexedDB = new IDBFactory();
+});
 beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 afterEach(() => {
   server.resetHandlers();

@@ -1,9 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { api, ApiError } from "../api/client.ts";
 import type { User } from "../api/types.ts";
+import { person } from "../capture/person.ts";
+import { uploader } from "../capture/uploader.ts";
+import { useOutbox } from "../capture/useOutbox.ts";
 import { Button } from "./Button.tsx";
+import { Dialog } from "./Dialog.tsx";
+import { OutboxBar } from "./OutboxBar.tsx";
 import { Notice } from "./Notice.tsx";
 import { Wordmark } from "./Film.tsx";
 
@@ -31,7 +36,15 @@ export function Shell({ user }: { user: User }) {
   const client = useQueryClient();
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [warn, setWarn] = useState(false);
+  const { count } = useOutbox();
+  useEffect(() => {
+    person.remember(user);
+    // If the cookie turns out to belong to someone else, the screen reads who is signed in again.
+    return uploader.start(user.id, { onPersonChanged: () => void client.resetQueries({ queryKey: ["me"] }) });
+  }, [user, client]);
   async function signOut() {
+    setWarn(false);
     setFailure(null);
     setBusy(true);
     try {
@@ -44,6 +57,7 @@ export function Shell({ user }: { user: User }) {
         return;
       }
     }
+    person.forget(); // the photos stay; they upload when this person signs in again
     client.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" });
     // Reset, not invalidate: if the state can't be read now, the screen must say so, not keep showing the old one.
     await client.resetQueries({ queryKey: ["me"] });
@@ -61,7 +75,7 @@ export function Shell({ user }: { user: User }) {
         </nav>
         <div className="acct">
           <span className="acct-name">{user.name}</span>
-          <Button variant="quiet" busy={busy} onClick={() => void signOut()}>Sign out</Button>
+          <Button variant="quiet" busy={busy} onClick={() => (count > 0 ? setWarn(true) : void signOut())}>Sign out</Button>
         </div>
       </header>
       <main className="main" id="main" tabIndex={-1}>
@@ -70,8 +84,20 @@ export function Shell({ user }: { user: User }) {
             <Notice tone="error">{failure}</Notice>
           </div>
         )}
+        <OutboxBar />
         <Outlet />
       </main>
+      {warn && (
+        <Dialog title="Sign out?" onClose={() => setWarn(false)}>
+          <p>
+            {count} {count === 1 ? "photo hasn't" : "photos haven't"} uploaded. They stay on this phone until you sign in again.
+          </p>
+          <div className="outbox-actions">
+            <Button variant="danger" onClick={() => void signOut()}>Sign out</Button>
+            <Button onClick={() => setWarn(false)}>Stay signed in</Button>
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 }
