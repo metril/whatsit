@@ -13,7 +13,7 @@ from save_kit import KEYS, SESSION, Killed, noisy, open_world
 
 import whatsit
 from whatsit import drafts
-from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
+from whatsit.homebox_client import HomeboxClient, HomeboxNotFound, HomeboxUnavailable
 from whatsit.saving import (
     AT_ONCE,
     BUG,
@@ -936,3 +936,55 @@ async def test_lost_access_needs_a_new_approval(world):
     row = await w.draft(did)
     assert row["state"] == "save_failed" and row["approved_by"] is None
     assert await w.saver().save_session(SESSION) == 0
+
+
+# -- final review fixes --------------------------------------------------------------------------
+
+
+async def test_a_404_that_cannot_be_confirmed_keeps_the_steps_and_fails_clearly(world, monkeypatch):
+    w = world
+    (did,) = await w.seed()
+    gone = []
+
+    async def delete_place():
+        if not gone:
+            gone.append(1)
+            w.fake.trees[w.cid][0]["children"].clear()
+
+    w.fake.after_write = delete_place
+    real, real_update = HomeboxClient.item, HomeboxClient.update_item
+    refused = []
+
+    async def update(self, *a, **kw):
+        try:
+            return await real_update(self, *a, **kw)
+        except HomeboxNotFound:
+            refused.append(1)
+            raise
+
+    async def down(self, *a, **kw):
+        if refused:  # the check that follows the 404
+            raise HomeboxUnavailable("down")
+        return await real(self, *a, **kw)
+
+    monkeypatch.setattr(HomeboxClient, "update_item", update)
+    monkeypatch.setattr(HomeboxClient, "item", down)
+    await save(w)
+    row = await w.draft(did)
+    assert row["state"] == "save_failed" and "isn't in Homebox any more" in row["problem"]
+    assert (await w.steps(did))["create"] == "done"
+    monkeypatch.setattr(HomeboxClient, "item", real)
+
+
+async def test_claiming_a_draft_clears_old_trouble_and_bug_counts(world):
+    w = world
+    (did,) = await w.seed()
+    await w.db.execute("UPDATE drafts SET state = 'approved' WHERE id = ?", (did,))
+    for step in ("trouble", "bug"):
+        await w.db.execute(
+            "INSERT INTO save_steps (draft_id, step, outcome, started_at, attempts) "
+            "VALUES (?, ?, 'started', '2026-12-12T00:00:00Z', 5)",
+            (did, step),
+        )
+    assert await w.saver().save_session(SESSION) == 1
+    assert {"trouble", "bug"}.isdisjoint(await w.steps(did))

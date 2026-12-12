@@ -171,6 +171,11 @@ class Saver:
     async def save_session(self, session_id: str) -> int:
         """Claim every approved and every failed draft of the session. A claimed draft is
         `saving`; its photo must still be there. Returns how many were claimed."""
+        await self._db.execute(  # counts of an earlier run of trouble must not carry over
+            "DELETE FROM save_steps WHERE step IN ('trouble', 'bug') AND draft_id IN "
+            "(SELECT id FROM drafts WHERE session_id = ? AND state IN ('approved', 'save_failed'))",
+            (session_id,),
+        )
         rows = await self._db.fetchall(
             "UPDATE drafts SET state = 'saving', problem = NULL, revision = revision + 1, "
             "touched_at = ? WHERE session_id = ? AND state IN ('approved', 'save_failed') "
@@ -284,8 +289,10 @@ class Saver:
             await (await self._client(job)).item(row["homebox_id"])
         except HomeboxNotFound:
             await self._fail(did, ITEM_GONE, forget=True)
-        else:
-            await self._fail(did, PLACE_GONE.format(path=" / ".join(job.place_path)))
+            return
+        except Exception:  # not confirmed gone: keep the steps, or a retry makes a second item
+            pass
+        await self._fail(did, PLACE_GONE.format(path=" / ".join(job.place_path)))
 
     def _forget(self, did: str) -> None:
         self._later.pop(did, None)
