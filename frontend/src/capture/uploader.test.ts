@@ -448,12 +448,39 @@ describe("uploader", () => {
     const x = shot();
     await o.keep(x);
     const claim = vi.spyOn(o, "claim").mockResolvedValueOnce(false);
-    stop = createUploader(o, { retry: () => 300 }).start(1);
+    const mine = createUploader(o, { retry: () => 300 });
+    stop = mine.start(1);
     await vi.waitFor(() => expect(claim).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 100));
     expect(s.calls).not.toContain("photo");
-    expect(up.status().blocked).toBeNull();
+    expect(mine.status().blocked).toBeNull();
     await vi.waitFor(async () => expect(await rows()).toBe(0), { timeout: 3000 });
+  });
+
+  it("a long try is given up when the phone comes back online, and sent again at once", async () => {
+    const s = fakeUploads(1);
+    const x = shot();
+    s.hang.add(x.id);
+    await o.keep(x);
+    stop = createUploader(o, { staleMs: 50 }).start(1);
+    await vi.waitFor(() => expect(s.calls.filter((c) => c === "photo")).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 80));
+    s.hang.delete(x.id);
+    nudge();
+    await vi.waitFor(async () => expect(await rows()).toBe(0), { timeout: 2000 });
+    expect(s.calls.filter((c) => c === "photo")).toHaveLength(2);
+  });
+
+  it("a short try is left alone when the page regains focus", async () => {
+    const s = fakeUploads(1);
+    const x = shot();
+    s.hang.add(x.id);
+    await o.keep(x);
+    stop = createUploader(o, { staleMs: 5000 }).start(1);
+    await vi.waitFor(() => expect(s.calls.filter((c) => c === "photo")).toHaveLength(1));
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(s.calls.filter((c) => c === "photo")).toHaveLength(1);
   });
 
   it("a clock set back while the page is open does not stall the photos", async () => {

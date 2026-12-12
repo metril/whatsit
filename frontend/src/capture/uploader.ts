@@ -11,6 +11,7 @@ const AT_ONCE = 2;
 const LEASE_MS = 45_000;
 const WAKE_MAX_MS = 60_000; // a timer longer than a browser allows fires at once, over and over
 const TIDY_MS = 10;
+const STALE_MS = 30_000; // a try this old is given up when the phone is back online or on screen: its link is probably dead
 
 /** 1, 2, 4 ... 60 seconds. */
 export const retryDelay = (tries: number) => Math.min(60, 2 ** Math.max(0, tries)) * 1000;
@@ -25,9 +26,10 @@ interface Status {
 }
 
 /** One uploader per page; the lease on each photo keeps two pages (a tab and the installed app) from sending the same one. */
-export function createUploader(outbox: Outbox = defaultOutbox, opts: { retry?: (tries: number) => number; leaseMs?: number } = {}) {
+export function createUploader(outbox: Outbox = defaultOutbox, opts: { retry?: (tries: number) => number; leaseMs?: number; staleMs?: number } = {}) {
   const retry = opts.retry ?? retryDelay;
   const leaseMs = opts.leaseMs ?? LEASE_MS;
+  const staleMs = opts.staleMs ?? STALE_MS;
   let status: Status = { blocked: null };
   const watchers = new Set<() => void>();
   const setStatus = (blocked: Blocked) => {
@@ -40,6 +42,8 @@ export function createUploader(outbox: Outbox = defaultOutbox, opts: { retry?: (
     let stopped = false;
     let ac = new AbortController();
     const inflight = new Set<string>();
+    // One abort per try, so a try that has gone quiet can be let go without touching the others.
+    const attempts = new Map<string, { ctl: AbortController; since: number; stale: boolean }>();
     const tries = new Map<string, { n: number; at: number }>();
     const problems = new Map<string, { reason: "reconnect" | "server_full"; until: number; n: number }>();
     let hold: { reason: "signed_out" | "insecure"; until: number; n: number } | null = null;
@@ -174,14 +178,18 @@ export function createUploader(outbox: Outbox = defaultOutbox, opts: { retry?: (
     }
 
     async function work(m: Meta) {
-      const signal = ac.signal;
-      const epoch = signal;
+      const epoch = ac.signal;
+      const attempt = { ctl: new AbortController(), since: mono(), stale: false };
+      const onEpochEnd = () => attempt.ctl.abort();
+      epoch.addEventListener("abort", onEpochEnd, { once: true });
+      attempts.set(m.id, attempt);
+      const signal = attempt.ctl.signal;
       const current = () => !stopped && ac.signal === epoch;
       let claimed = false;
       let renew: ReturnType<typeof setInterval> | undefined;
       try {
         const who = await whoIs(owner, signal);
-        if (!current()) return;
+        if (!current() || attempt.stale) return;
         if (who === "other") return halt();
         if (who === "signed_out") {
           const n = (hold?.n ?? 0) + 1;
@@ -205,11 +213,11 @@ export function createUploader(outbox: Outbox = defaultOutbox, opts: { retry?: (
         const shot = await outbox.take(m.id);
         if (!shot || shot.state !== "waiting" || shot.owner !== owner) return;
         const out: Outcome = await sendShot(shot, { signal, ensured: cache });
-        if (!current()) return;
+        if (!current() || attempt.stale) return;
         if (out.ok) {
           // Before the row goes: the receipt matched (checked in sendShot), and the same person is still signed in.
           const again = await whoIs(owner, signal);
-          if (!current()) return;
+          if (!current() || attempt.stale) return;
           if (again === "other") return halt();
           if (again !== "same") return failed(m); // cannot tell who the server saw: the row stays, the next try settles it
           await outbox.confirm(shot);
@@ -248,8 +256,10 @@ export function createUploader(outbox: Outbox = defaultOutbox, opts: { retry?: (
             return void (await outbox.refuse([m.id], out.reason));
         }
       } catch {
-        if (current()) failed(m); // the database or the network let go: the photo is still where it was
+        if (current() && !attempt.stale) failed(m); // the database or the network let go: the photo is still where it was
       } finally {
+        epoch.removeEventListener("abort", onEpochEnd);
+        attempts.delete(m.id);
         clearInterval(renew);
         if (claimed) void outbox.release(tab, m.id).catch(() => {});
       }
@@ -270,6 +280,11 @@ export function createUploader(outbox: Outbox = defaultOutbox, opts: { retry?: (
       if (stopped) return;
       clearWaits();
       trouble = null;
+      for (const a of attempts.values())
+        if (mono() - a.since > staleMs) {
+          a.stale = true; // not a failure: it is sent again at once
+          a.ctl.abort();
+        }
       show();
       void pump();
       const signal = ac.signal;

@@ -188,7 +188,7 @@ export function createOutbox(opts: { idb?: () => IDBFactory | undefined } = {}) 
   }
 
   const self = {
-    /** Resolves only when the photo is safe: on the phone (transaction complete) or on the server. */
+    /** Resolves at once. `phone`: written and committed. `nowhere`: not on the phone; it is being sent from memory, and `rescued` says later whether the server has it. */
     async keep(shot: Shot): Promise<Kept> {
       persist();
       try {

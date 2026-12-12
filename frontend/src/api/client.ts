@@ -44,7 +44,7 @@ export const limits = { quickMs: 20_000, photoBaseMs: 30_000, bytesPerS: 64 * 10
 const photoMs = (bytes: number) => limits.photoBaseMs + Math.ceil((bytes / limits.bytesPerS) * 1000);
 /** Each photo that timed out gets twice the time on its next try, so a slow link gets there in the end. Forgotten on success. */
 const slow = new Map<string, number>();
-const MAX_GROWTH = 64;
+const MAX_GROWTH = 8;
 
 async function request<T>(method: string, path: string, body?: unknown, opts: Options = {}): Promise<T> {
   let res: Response;
