@@ -12,6 +12,7 @@ from shoot import shoot_one
 from test_drafts_review import act, draft_row, seed
 from test_saving import BOX, dies, kill_at, save
 
+from whatsit.errors import ApiError
 from whatsit.saving import NOT_SURE, TARGET_GONE
 
 
@@ -295,3 +296,66 @@ async def test_items_search_is_member_only(hb):
 def test_new_messages_are_exact():
     assert TARGET_GONE == "That item isn't in Homebox any more. Choose again or save as new."
     assert NOT_SURE == "This is no longer sure. Look at it again."
+
+
+# -- a target change is refused once saving has begun --------------------------------------------
+
+
+async def retarget(w, did, item_id, add=False):
+    from fake_homebox import HB
+    from save_kit import KEYS
+
+    from whatsit import drafts
+    from whatsit.homebox_client import HomeboxClient
+    from whatsit.sessions import find_draft
+
+    draft = await find_draft(w.db, did)
+    client = HomeboxClient(HB, KEYS["Alex"], w.cid)
+    return await drafts.set_target(w.db, client, draft, draft.revision, item_id, add)
+
+
+async def failed(w, did, *steps):
+    await w.db.execute("UPDATE drafts SET state = 'save_failed' WHERE id = ?", (did,))
+    for step in steps:
+        await w.db.execute(
+            "INSERT INTO save_steps (draft_id, step, marker, outcome, started_at) "
+            "VALUES (?, ?, 'm', 'started', '2026-12-12T00:00:00Z')",
+            (did, step),
+        )
+
+
+async def test_started_create_blocks_retarget_and_keeps_its_marker(world):
+    w = world
+    (did,) = await w.seed()
+    item = stock(w)
+    await failed(w, did, "create")
+    with pytest.raises(ApiError) as caught:
+        await retarget(w, did, item["id"])
+    assert caught.value.status == 409 and caught.value.code == "draft_locked"
+    assert "create" in await w.steps(did)
+    assert (await w.draft(did))["target_id"] is None
+
+
+async def test_retarget_after_quantity_or_photo_step_is_refused(world):
+    w = world
+    (did,) = await w.seed()
+    a, b = stock(w), stock(w)
+    await aim(w, did, a["id"], add=True)
+    await failed(w, did, "target", "quantity", "photo:p1-0")
+    for other in (b["id"], None):
+        with pytest.raises(ApiError) as caught:
+            await retarget(w, did, other, add=True)
+        assert caught.value.code == "draft_locked"
+    assert set(await w.steps(did)) == {"target", "quantity", "photo:p1-0"}
+    assert (await w.draft(did))["target_id"] == a["id"]
+
+
+async def test_add_quantity_alone_may_change_before_any_quantity_step(world):
+    w = world
+    (did,) = await w.seed()
+    item = stock(w)
+    await aim(w, did, item["id"])
+    await failed(w, did, "target")
+    made = await retarget(w, did, item["id"], add=True)
+    assert made.add_quantity is True and made.target_id == item["id"]
+    assert "target" in await w.steps(did)

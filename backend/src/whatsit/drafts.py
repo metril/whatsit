@@ -494,6 +494,20 @@ async def set_target(
             await client.item(item_id)
         except HomeboxNotFound:
             raise ApiError(404, "target_gone", TARGET_GONE) from None
+    begun = await db.fetchall(
+        "SELECT step FROM save_steps WHERE draft_id = ? AND (step IN ('create', 'quantity') "
+        "OR step LIKE 'photo:%')",
+        (draft.id,),
+    )
+    steps = {r["step"] for r in begun}
+    if steps and (
+        item_id != draft.target_id or ("quantity" in steps and add_quantity != draft.add_quantity)
+    ):
+        raise ApiError(
+            409,
+            "draft_locked",
+            "Saving this item has started. Finish saving, then change it there.",
+        )
     for _ in range(3):  # the duplicate check writes `checks` without a new revision
         now = await db.fetchone("SELECT checks, duplicates FROM drafts WHERE id = ?", (draft.id,))
         if now is None:
@@ -523,8 +537,10 @@ async def set_target(
             if exc.code != "draft_changed" or row is None or row["revision"] != revision:
                 raise
             continue
-        if item_id != draft.target_id:  # steps toward another item are not steps toward this one
-            await db.execute("DELETE FROM save_steps WHERE draft_id = ?", (draft.id,))
+        if item_id != draft.target_id:  # only the look at the old item can be left over
+            await db.execute(
+                "DELETE FROM save_steps WHERE draft_id = ? AND step = 'target'", (draft.id,)
+            )
         return made
     raise CHANGED
 

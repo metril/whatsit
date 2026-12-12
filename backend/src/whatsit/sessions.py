@@ -92,6 +92,7 @@ class DraftRow:
     homebox_id: str | None
     checked_rev: int | None = None
     target_id: str | None = None
+    add_quantity: bool = False
 
 
 def _session(row: Any) -> SessionRow:
@@ -163,6 +164,7 @@ async def find_draft(db: Database, draft_id: str) -> DraftRow | None:
         homebox_id=row["homebox_id"],
         checked_rev=row["checked_rev"],
         target_id=row["target_id"],
+        add_quantity=bool(row["add_quantity"]),
     )
 
 
