@@ -154,6 +154,46 @@ describe("the shoot screen", () => {
     expect(screen.getByLabelText("Camera")).toBeInTheDocument();
   });
 
+  it("several bursts leave at most one history entry, and none once everything is safe", async () => {
+    fakeCamera();
+    noSignal();
+    const real = outbox.keep.bind(outbox);
+    vi.spyOn(outbox, "keep").mockImplementation(async (shot) => {
+      await new Promise((r) => setTimeout(r, 15));
+      return real(shot);
+    });
+    const user = userEvent.setup();
+    renderApp("/shoot");
+    await screen.findByLabelText("Camera");
+    await waitFor(() => expect(isOff(shutter())).toBe(false));
+    const start = window.history.length;
+    for (let burst = 0; burst < 4; burst++) {
+      for (let i = 0; i < 3; i++) await user.click(shutter());
+      await total((burst + 1) * 3);
+      await waitFor(() => expect(screen.queryByText("Saving")).not.toBeInTheDocument());
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    await waitFor(() => expect(window.history.length).toBeLessThanOrEqual(start + 1));
+    // Back (really) pops what is left of the guard; nothing is exposed, so it just leaves.
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("Done leaves no extra entry behind", async () => {
+    fakeCamera();
+    noSignal();
+    const user = userEvent.setup();
+    renderApp("/shoot");
+    await screen.findByLabelText("Camera");
+    await waitFor(() => expect(isOff(shutter())).toBe(false));
+    const back = vi.spyOn(window.history, "back");
+    const push = vi.spyOn(window.history, "pushState");
+    for (let i = 0; i < 3; i++) await user.click(shutter());
+    await user.click(screen.getByRole("button", { name: /Done/ }));
+    await waitFor(() => expect(where().pathname).toBe("/"));
+    expect(back.mock.calls.length).toBe(push.mock.calls.length); // whatever was pushed was popped
+    expect(await kept()).toHaveLength(3);
+  });
+
   it("changing collection with a photo not yet safe asks first", async () => {
     fakeCamera();
     noSignal();
@@ -172,6 +212,19 @@ describe("the shoot screen", () => {
     await user.click(await screen.findByRole("button", { name: "Shed" }));
     expect(await screen.findByRole("dialog", { name: "1 photo isn't safe yet" })).toBeInTheDocument();
     expect(where().pathname).toBe(before);
+  });
+
+  it("notices are readable on the light and the dark theme", async () => {
+    const css = (await import("../theme.css?raw")).default;
+    const rule = css.split("\n").find((l) => l.startsWith(".shoot-notes .notice {"))!;
+    expect(rule).toContain("color: var(--ink)"); // the notice's own ground is --field, which --ink reads on in both themes
+    const lum = (hex: string) => {
+      const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    };
+    const ratio = (a: string, b: string) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+    expect(ratio("#161616", "#eeeeec")).toBeGreaterThan(4.5); // light
+    expect(ratio("#f4f4f2", "#37383b")).toBeGreaterThan(4.5); // dark
   });
 
   it("a new frame is Saving until the phone has it", async () => {

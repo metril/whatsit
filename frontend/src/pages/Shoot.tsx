@@ -101,6 +101,26 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
   const [picking, setPicking] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const exposedRef = useRef(false);
+  // One extra history entry while something is only in memory, so Back lands on this screen and asks. Never more than one.
+  const guard = useRef(false);
+  const leaving = useRef(false); // set once the screen is on its way out
+  const popping = useRef<(() => void)[]>([]); // waiting for the guard's pop to finish
+  const leave = (then: () => void) => {
+    leaving.current = true;
+    dropGuard(() => {
+      leaving.current = false; // a collection switch stays on the screen
+      then();
+    });
+  };
+  /** Takes the guard entry off the history (if there is one), then runs `then`. */
+  function dropGuard(then: () => void) {
+    if (guard.current) {
+      guard.current = false;
+      popping.current.push(then);
+      window.history.back();
+    } else if (popping.current.length > 0) popping.current.push(then);
+    else then();
+  }
   const [after, setAfter] = useState<null | (() => void)>(null); // what to do once nothing is only in memory
   const group = useRef<Group | null>(null);
   const [hasGroup, setHasGroup] = useState(false);
@@ -116,7 +136,7 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
     setPicking(false);
   }
   function pickCollection(id: string) {
-    if (exposedRef.current) return setAfter(() => () => pickCollection(id)); // photos only in memory: wait, or save them
+    if (exposedRef.current) return setAfter(() => () => leave(() => pickCollection(id))); // photos only in memory: wait, or save them
     setChoosing(false);
     savePrefs(who.id, { collectionId: id, placeId: null, placePath: [] });
     navigate(`/shoot/${newId()}`, { replace: true }); // a session is one collection
@@ -325,19 +345,39 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
   useEffect(() => {
     if (!exposed) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    // The Back button: stay on this screen and ask. The extra entry is what Back pops.
-    window.history.pushState(window.history.state, "");
-    const onPop = () => {
-      window.history.pushState(window.history.state, "");
-      setAfter(() => () => navigate(-2)); // past the screen and the entry made above
-    };
     window.addEventListener("beforeunload", warn);
-    window.addEventListener("popstate", onPop);
-    return () => {
-      window.removeEventListener("beforeunload", warn);
-      window.removeEventListener("popstate", onPop);
+    if (!guard.current && popping.current.length === 0) {
+      window.history.pushState(window.history.state, "");
+      guard.current = true;
+    }
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [exposed]);
+  useEffect(() => {
+    if (!exposed) dropGuard(() => {}); // everything is safe: the extra entry goes
+  }, [exposed]);
+  useEffect(() => {
+    const onPop = () => {
+      const done = popping.current.splice(0);
+      if (done.length > 0) {
+        done.forEach((f) => f()); // the guard's own pop
+        if (exposedRef.current && !guard.current && !leaving.current) {
+          window.history.pushState(window.history.state, ""); // something became unsafe meanwhile
+          guard.current = true;
+        }
+        return;
+      }
+      if (!guard.current) return; // an ordinary move, not ours
+      guard.current = false; // Back took the guard: put it back and ask
+      if (exposedRef.current) {
+        window.history.pushState(window.history.state, "");
+        guard.current = true;
+        setAfter(() => () => leave(() => navigate(-1)));
+      }
     };
-  }, [exposed, navigate]);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [navigate]);
   useEffect(() => {
     if (after && !exposed) {
       setAfter(null);
@@ -446,7 +486,7 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
         >
           <span />
         </button>
-        <Button onClick={() => (exposed ? setAfter(() => () => navigate("/")) : navigate("/"))}>
+        <Button onClick={() => (exposed ? setAfter(() => () => leave(() => navigate("/", { replace: true }))) : leave(() => navigate("/", { replace: true })))}>
           Done{count > 0 ? ` (${count})` : ""}
         </Button>
       </div>

@@ -301,6 +301,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .shoot :focus-visible { outline-color: var(--on-film); }
 .shoot-notes { display: grid; gap: 6px; max-height: 30dvh; overflow: auto; }
 .shoot-notes:empty { display: none; }
+.shoot-notes .notice { color: var(--ink); }
+.shoot-notes .notice a, .shoot-notes .notice .linklike { color: var(--ink); }
 .shoot-status { font-size: .9375rem; color: #e4e4e1; }
 .shoot .linklike { color: inherit; }
 .linklike { background: none; border: 0; padding: 8px 4px; min-height: 44px; font-weight: 650; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
