@@ -189,10 +189,12 @@ describe("the shoot screen", () => {
   it("a burst of taps then Done keeps every photo, and the frame is taken at the tap", async () => {
     fakeCamera();
     noSignal();
-    // Writing is slow: each photo takes a while to reach the phone's storage.
+    // Writing is slow: no photo reaches the phone's storage until the test lets it.
     const real = outbox.keep.bind(outbox);
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
     vi.spyOn(outbox, "keep").mockImplementation(async (shot) => {
-      await new Promise((r) => setTimeout(r, 25));
+      await gate;
       return real(shot);
     });
     const taken: number[] = [];
@@ -205,10 +207,9 @@ describe("the shoot screen", () => {
     renderApp("/shoot");
     await screen.findByLabelText("Camera");
     await waitFor(() => expect(isOff(shutter())).toBe(false));
-    const t0 = Date.now();
     for (let i = 0; i < 8; i++) await user.click(shutter());
-    expect(taken).toHaveLength(8); // all grabbed before any write could finish
-    expect(Math.max(...taken) - t0).toBeLessThan(200);
+    expect(taken).toHaveLength(8); // all grabbed while every write was still waiting: no tap waited for a write
+    release();
     await user.click(screen.getByRole("button", { name: /Done/ }));
     await waitFor(() => expect(where().pathname).toBe("/"), { timeout: 5000 }); // eight slow writes, then the history: slower on a busy machine
     expect(await kept()).toHaveLength(8);
