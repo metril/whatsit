@@ -133,7 +133,7 @@ async def test_two_uploads_at_once_make_one_row(hb, same):
     assert parts(hb.app) == []
 
 
-def _raw(app, client, path, params, chunks, length):
+def _raw(app, client, path, params, chunks, length, stall=False):
     """Drive the app below HTTP: body chunks, then the client goes away."""
     cookie = "; ".join(f"{k}={v}" for k, v in client.cookies.items())
     scope = {
@@ -149,6 +149,8 @@ def _raw(app, client, path, params, chunks, length):
     async def receive():
         if events:
             return events.pop(0)
+        if stall:
+            await asyncio.Event().wait()  # the phone says nothing and does not hang up
         await asyncio.sleep(0)
         return {"type": "http.disconnect"}
 
@@ -423,3 +425,392 @@ async def test_temporary_files_stay_in_the_photo_folder(hb, monkeypatch):
     await shoot_one(hb)
     parts = [p for p in seen if p.endswith(".part")]
     assert parts and all(Path(p).parent.parent == hb.app.state.photos.root for p in parts)
+
+
+# -- fsync order, and a receipt never sent before the folders are durable ----------------------
+
+
+def _spy_io(monkeypatch, app, fail=None):
+    """What reaches the disk, in order: file, rename, folder, root (the photos folder), commit."""
+    events = []
+    root = app.state.photos.root
+    real_fsync, real_replace = os.fsync, os.replace
+    real_execute = app.state.db.execute
+
+    def label(path):
+        path = Path(path)
+        if path == root:
+            return "root"
+        if path.parent == root:
+            return "folder"
+        if path.name.endswith((".part", ".orig")):
+            return "file"
+        return None
+
+    def fsync(fd):
+        try:
+            name = label(os.readlink(f"/proc/self/fd/{fd}"))
+        except OSError:
+            name = None
+        if name:
+            events.append(name)
+            if fail and fail == name:
+                raise OSError(errno.EIO, "input/output error")
+        return real_fsync(fd)
+
+    def replace(src, dst, *a, **k):
+        if str(dst).endswith(".orig"):
+            events.append("rename")
+        return real_replace(src, dst, *a, **k)
+
+    async def execute(sql, params=()):
+        if sql.startswith("INSERT INTO photos"):
+            events.append("commit")
+        return await real_execute(sql, params)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(app.state.db, "execute", execute)
+    return events
+
+
+async def test_file_rename_folder_root_then_commit(hb, monkeypatch):
+    events = _spy_io(monkeypatch, hb.app)
+    await shoot_one(hb)
+    assert events[-5:] == ["file", "rename", "folder", "root", "commit"]
+
+
+async def test_a_second_photo_into_a_known_folder_still_syncs_the_folders(hb, monkeypatch):
+    sid, gid, _, _ = await shoot_one(hb)
+    events = _spy_io(monkeypatch, hb.app)
+    await put_photo(hb.client, sid, gid, jpeg((50, 50)), seq=2)
+    assert events[-5:] == ["file", "rename", "folder", "root", "commit"]
+
+
+async def test_a_failed_folder_sync_is_repeated_by_the_retry(hb, monkeypatch):
+    sid = await start(hb.client, hb.collection)
+    gid = await make_group(hb.client, sid)
+    pid, data = new_id(), jpeg()
+    with monkeypatch.context() as m:
+        events = _spy_io(m, hb.app, fail="root")
+        r = await put_photo(hb.client, sid, gid, data, pid=pid)
+    assert r.status_code == 500 and "commit" not in events
+    events = _spy_io(monkeypatch, hb.app)
+    r = await put_photo(hb.client, sid, gid, data, pid=pid)
+    assert r.status_code == 201
+    assert events[-5:] == ["file", "rename", "folder", "root", "commit"]
+
+
+async def test_a_retry_of_a_mended_photo_syncs_before_it_answers(hb, monkeypatch):
+    sid, gid, pid, first = await shoot_one(hb)
+    await pictures_done(hb.app, pid)
+    orig = hb.app.state.photos.path(await _row(hb.app, pid), "orig")
+    orig.unlink()
+    with monkeypatch.context() as m:
+        _spy_io(m, hb.app, fail="folder")  # the mend renames, then its folder sync fails
+        r = await put_photo(hb.client, sid, gid, jpeg(), pid=pid)
+    assert r.status_code == 500 and orig.exists()
+    events = _spy_io(monkeypatch, hb.app)
+    r = await put_photo(hb.client, sid, gid, jpeg(), pid=pid)  # the file is now there
+    assert r.status_code == 200 and r.json() == first.json()
+    assert events[-3:] == ["file", "folder", "root"]
+
+
+async def test_a_no_space_error_on_rename_is_507(hb, monkeypatch):
+    sid = await start(hb.client, hb.collection)
+    gid = await make_group(hb.client, sid)
+    real = os.replace
+
+    def replace(src, dst, *a, **k):
+        if str(dst).endswith(".orig"):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(src, dst, *a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", replace)
+        r = await put_photo(hb.client, sid, gid, jpeg())
+    assert r.status_code == 507 and r.json()["error"]["code"] == "server_full"
+    assert parts(hb.app) == []
+
+
+async def test_a_thread_call_finishes_before_a_cancel_is_seen(hb):
+    import threading
+
+    store = hb.app.state.photos
+    started, release, done = threading.Event(), threading.Event(), []
+
+    def work():
+        started.set()
+        release.wait(5)
+        done.append(1)
+        return 1
+
+    task = asyncio.ensure_future(store.thread(work))
+    await asyncio.to_thread(started.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    assert not task.done()  # held back until the thread is finished with its file
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert done == [1]
+
+
+async def test_close_waits_for_a_commit_under_way(hb):
+    sid = await start(hb.client, hb.collection)
+    gid = await make_group(hb.client, sid)
+    real = hb.app.state.db.execute
+    reached, release = asyncio.Event(), asyncio.Event()
+
+    async def slow(sql, params=()):
+        if sql.startswith("INSERT INTO photos"):
+            reached.set()
+            await release.wait()
+        return await real(sql, params)
+
+    hb.app.state.db.execute = slow
+    try:
+        pid = new_id()
+        task = asyncio.ensure_future(put_photo(hb.client, sid, gid, jpeg(), pid=pid))
+        await reached.wait()
+        task.cancel()
+        closing = asyncio.ensure_future(hb.app.state.photos.close())
+        await asyncio.sleep(0.1)
+        assert not closing.done()  # the shutdown waits for the commit
+        release.set()
+        await closing
+    finally:
+        hb.app.state.db.execute = real
+    assert await _row(hb.app, pid) is not None
+
+
+async def test_mending_puts_an_unreadable_photo_back_in_the_queue(hb):
+    sid, gid, pid, first = await shoot_one(hb)
+    await pictures_done(hb.app, pid)
+    await hb.app.state.db.execute("UPDATE photos SET state = 'unreadable' WHERE id = ?", (pid,))
+    orig = hb.app.state.photos.path(await _row(hb.app, pid), "orig")
+    orig.unlink()
+    r = await put_photo(hb.client, sid, gid, jpeg(), pid=pid)
+    assert r.status_code == 200
+    assert await pictures_done(hb.app, pid) == "ready"
+
+
+async def test_a_photo_mended_while_its_job_runs_is_made_again(hb, monkeypatch):
+    import threading
+
+    from whatsit import pictures
+
+    calls, gate, started = [], threading.Event(), threading.Event()
+
+    def slow(orig, view, thumb):
+        calls.append(1)
+        started.set()
+        gate.wait(10)
+        return (10, 10)
+
+    monkeypatch.setattr(pictures, "make_pictures", slow)
+    sid, gid, pid, first = await shoot_one(hb)
+    await asyncio.to_thread(started.wait, 10)
+    row = await _row(hb.app, pid)
+    hb.app.state.photos.path(row, "orig").unlink()  # the job is working on a file that is gone
+    r = await put_photo(hb.client, sid, gid, jpeg(), pid=pid)
+    assert r.status_code == 200
+    gate.set()
+    async with asyncio.timeout(10):
+        while len(calls) < 2:
+            await asyncio.sleep(0.02)
+    assert await pictures_done(hb.app, pid) == "ready"
+
+
+async def test_a_stalled_upload_times_out_and_leaves_nothing(hb, monkeypatch):
+    from whatsit import routes_sessions
+
+    monkeypatch.setattr(routes_sessions, "IDLE_S", 0.2)
+    sid = await start(hb.client, hb.collection)
+    gid = await make_group(hb.client, sid)
+    params = {"group": gid, "taken_at": "2026-12-12T10:00:00Z", "seq": 1}
+    run, sent = _raw(
+        hb.app,
+        hb.client,
+        f"/api/v1/sessions/{sid}/photos/{new_id()}",
+        params,
+        [b"x" * 2000],
+        9_000,
+        True,
+    )
+    # after one chunk the phone says nothing more and does not hang up
+    async with asyncio.timeout(5):
+        await run
+    assert sent[0]["status"] == 400
+    assert files(hb.app) == []
+
+
+async def _server(data_dir):
+    """A real server on a free port, with one user, session and group set up."""
+    from conftest import session_cookie as cookie_for
+
+    from whatsit.main import create_app
+    from whatsit.users import LOCAL_ISSUER, upsert_user
+
+    app = create_app(data_dir=data_dir, static_dir=None)
+    sid, gid = new_id(), new_id()
+    async with app.router.lifespan_context(app):
+        user = await upsert_user(app.state.db, LOCAL_ISSUER, "term-test", "Tess", None, False)
+        await app.state.db.execute(
+            "INSERT INTO sessions (id, collection_id, collection_name, created_by, created_at) "
+            "VALUES (?, ?, 'Home', ?, '2026-12-12T10:00:00.000000Z')",
+            (sid, new_id(), user.id),
+        )
+        await app.state.db.execute(
+            "INSERT INTO photo_groups (id, session_id, place_id, place_path, created_at) "
+            "VALUES (?, ?, NULL, '[]', '2026-12-12T10:00:00.000000Z')",
+            (gid, sid),
+        )
+        cookie = cookie_for(app, user.id)
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "whatsit.cli", "serve", "--data-dir", str(data_dir),
+        "--host", "127.0.0.1", "--port", "0",
+        stderr=asyncio.subprocess.PIPE,
+    )  # fmt: skip
+    port = None
+    async with asyncio.timeout(30):
+        while port is None:
+            line = (await proc.stderr.readline()).decode()
+            assert line, "the server stopped"
+            if "running on http://" in line:
+                port = int(line.split("http://")[1].split()[0].rsplit(":", 1)[1])
+    return proc, port, sid, gid, cookie
+
+
+async def _stops_within(proc, seconds):
+    proc.send_signal(signal.SIGTERM)
+    try:
+        async with asyncio.timeout(seconds):
+            await proc.wait()
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return False
+    return True
+
+
+async def test_sigterm_with_a_half_sent_upload_ends_quickly(data_dir):
+    proc, port, sid, gid, cookie = await _server(data_dir)
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(
+            (
+                f"PUT /api/v1/sessions/{sid}/photos/{new_id()}?group={gid}"
+                f"&taken_at=2026-12-12T10:00:00Z&seq=1 HTTP/1.1\r\nHost: x\r\n"
+                f"Cookie: whatsit_session={cookie}\r\nContent-Length: 5000000\r\n\r\n"
+            ).encode()
+            + b"x" * 1000
+        )
+        await writer.drain()
+        await asyncio.sleep(0.5)  # the app is now waiting for the rest
+        assert await _stops_within(proc, 10)
+        writer.close()
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+
+
+async def test_sigterm_after_a_browser_was_connected_ends_quickly(data_dir):
+    proc, port, *_ = await _server(data_dir)
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(b"GET /api/v1/health HTTP/1.1\r\nHost: x\r\n\r\n")  # kept alive afterwards
+        await writer.drain()
+        await reader.readuntil(b"}")
+        assert await _stops_within(proc, 10)
+        writer.close()
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+
+
+async def test_the_marker_is_written_while_pictures_are_made_and_removed_after(hb, monkeypatch):
+    from whatsit import pictures
+
+    seen = []
+
+    def watch(orig, view, thumb):
+        seen.append(orig.with_suffix(".work").read_text())
+        return (10, 10)
+
+    monkeypatch.setattr(pictures, "make_pictures", watch)
+    sid, gid, pid, _ = await shoot_one(hb)
+    assert await pictures_done(hb.app, pid) == "ready"
+    assert seen == ["0"]
+    assert (
+        not hb.app.state.photos.path(await _row(hb.app, pid), "orig").with_suffix(".work").exists()
+    )
+
+
+class _Died(BaseException):
+    """What a crash looks like to the code: nothing after it runs."""
+
+
+def test_only_deaths_while_alone_count_towards_giving_up(tmp_path, monkeypatch):
+    from whatsit import pictures
+
+    orig = tmp_path / "a.orig"
+    orig.write_bytes(b"x")
+    marker = orig.with_suffix(".work")
+    args = (orig, tmp_path / "v", tmp_path / "t", marker)
+
+    def die(*a):
+        raise _Died
+
+    monkeypatch.setattr(pictures, "make_pictures", die)
+    for _ in range(3):  # many deaths beside other photos
+        with pytest.raises(_Died):
+            pictures._make_guarded(*args, False)
+        assert marker.read_text() == "0"
+    for expected in ("1", "2"):  # now made alone
+        with pytest.raises(_Died):
+            pictures._make_guarded(*args, True)
+        assert marker.read_text() == expected
+    monkeypatch.setattr(pictures, "make_pictures", lambda *a: (1, 1))
+    assert pictures._make_guarded(*args, True) is None  # given up on, not made
+    assert not marker.exists()
+
+
+async def test_a_suspect_photo_is_made_alone_and_a_good_one_is_not_condemned(
+    hb, make_client, monkeypatch
+):
+    import threading
+    import time
+
+    from whatsit import pictures
+
+    await hb.app.state.pictures.stop()
+    sid = await start(hb.client, hb.collection)
+    gid = await make_group(hb.client, sid)
+    shots = [await put_photo(hb.client, sid, gid, jpeg((40 + i, 40)), seq=i) for i in range(4)]
+    for r in shots[:2]:  # the app died while these were being made
+        marker = hb.app.state.photos.path(await _row(hb.app, r.pid), "orig").with_suffix(".work")
+        marker.write_text("0")
+    lock, running, overlaps = threading.Lock(), set(), []
+    suspects = {r.pid for r in shots[:2]}
+
+    def slow(orig, view, thumb):
+        pid = orig.name.split(".")[0]
+        with lock:
+            others = set(running)
+            running.add(pid)
+        time.sleep(0.15)
+        with lock:
+            others |= running - {pid}
+            running.discard(pid)
+        if (pid in suspects and others) or (others & suspects):
+            overlaps.append(pid)
+        return (10, 10)
+
+    monkeypatch.setattr(pictures, "make_pictures", slow)
+    app2, _ = await make_client()
+    for r in shots:
+        assert await pictures_done(app2, r.pid) == "ready"
+    assert overlaps == []

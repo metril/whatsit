@@ -303,3 +303,97 @@ async def test_outsider_gets_404_on_every_session_route(hb):
         assert r.status_code in (200, 201, 204, 409, 422), (method, template, r.status_code)
         assert r.status_code != 404 or "image" in template, (method, template)
     await outsider.aclose()
+
+
+async def _lose_access(hb):
+    hb.fake.keys[hb.key] = []
+    await age_memberships(hb.app, 9999)
+
+
+async def test_a_creator_without_access_reads_nothing_through_a_put(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    await hb.client.patch(
+        f"/api/v1/sessions/{sid}/groups/{gid}", json={"place_id": new_id(), "place_path": ["Shed"]}
+    )
+    await _lose_access(hb)
+    r = await hb.client.put(f"/api/v1/sessions/{sid}", json={"collection_id": hb.collection})
+    assert r.status_code == 200 and r.json()["groups"] == []
+    r = await hb.client.put(
+        f"/api/v1/sessions/{sid}/groups/{gid}", json={"place_id": None, "place_path": []}
+    )
+    assert r.status_code == 200
+    assert r.json() == {"id": gid, "place_id": None, "place_path": [], "photos": []}
+
+
+async def test_a_creator_without_access_is_refused_every_other_route(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    await _lose_access(hb)
+    body = {"place_id": None, "place_path": []}
+    for method, url, kw in (
+        ("GET", f"/api/v1/sessions/{sid}", {}),
+        ("PATCH", f"/api/v1/sessions/{sid}", {"json": {"finished": True}}),
+        ("PATCH", f"/api/v1/sessions/{sid}/groups/{gid}", {"json": body}),
+        ("DELETE", f"/api/v1/photos/{pid}", {}),
+        ("POST", f"/api/v1/photos/{pid}/restore", {}),
+        ("GET", f"/api/v1/photos/{pid}/image", {}),
+        ("GET", f"/api/v1/sessions?collection={hb.collection}", {}),
+    ):
+        r = await hb.client.request(method, url, **kw)
+        assert r.status_code == 404, (method, url, r.status_code)
+
+
+ODD_TIMES = [
+    "0999-06-01T10:00:00Z",
+    "0001-01-01T00:00:00+14:00",
+    "9999-12-31T23:59:59-14:00",
+    "9999-12-31T23:59:59.999999Z",
+    "1969-12-31T23:59:59Z",
+    "2100-01-01T00:00:01Z",
+    "2026-12-12T10:00:00",
+]
+
+
+@pytest.mark.parametrize("taken", ODD_TIMES)
+async def test_an_odd_time_never_breaks_the_session(hb, taken):
+    sid = await start(hb.client, hb.collection)
+    gid = await make_group(hb.client, sid)
+    first = await put_photo(hb.client, sid, gid, jpeg(), seq=1, taken_at=taken)
+    second = await put_photo(hb.client, sid, gid, jpeg((9, 9)), seq=2)
+    assert first.status_code == 201
+    got = await hb.client.get(f"/api/v1/sessions/{sid}")
+    assert got.status_code == 200
+    stamps = [p["taken_at"] for p in got.json()["groups"][0]["photos"]]
+    assert all("1970-01-01" <= s[:10] <= "2100-01-01" and len(s) == 27 for s in stamps), stamps
+    assert (await hb.client.get(f"/api/v1/sessions?collection={hb.collection}")).status_code == 200
+    assert second.status_code == 201
+
+
+async def test_a_time_that_cannot_be_read_is_still_422(hb):
+    sid = await start(hb.client, hb.collection)
+    gid = await make_group(hb.client, sid)
+    for taken in ("yesterday", "", "2026-13-45T00:00:00Z"):
+        r = await put_photo(hb.client, sid, gid, jpeg(), taken_at=taken)
+        assert r.status_code == 422, taken
+
+
+async def test_a_group_put_does_not_rebuild_the_session(hb, monkeypatch):
+    from whatsit import sessions
+
+    sid, gid, pid, _ = await shoot_one(hb)
+    other = await put_photo(
+        hb.client, sid, gid, jpeg((9, 9)), seq=2, taken_at="2026-12-12T09:00:00Z"
+    )
+
+    async def never(*a):
+        raise AssertionError("the whole session was loaded")
+
+    monkeypatch.setattr(sessions, "_groups", never)
+    for method in (hb.client.put, hb.client.patch):
+        r = await method(
+            f"/api/v1/sessions/{sid}/groups/{gid}", json={"place_id": None, "place_path": []}
+        )
+        assert r.status_code == 200
+        assert [p["id"] for p in r.json()["photos"]] == [
+            pid,
+            other.pid,
+        ]  # one person: shot order, though the clock went back

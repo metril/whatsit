@@ -1,3 +1,5 @@
+import asyncio
+import hashlib
 import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -13,6 +15,7 @@ from whatsit.db import utcnow
 from whatsit.errors import ApiError
 from whatsit.photos import MAX_BYTES, NewPhoto
 from whatsit.schemas import (
+    Collection,
     FinishIn,
     Group,
     GroupIn,
@@ -23,6 +26,8 @@ from whatsit.schemas import (
 )
 from whatsit.sessions import (
     NOT_FOUND,
+    blind_group,
+    can_read,
     find_group,
     find_photo,
     find_session,
@@ -36,14 +41,29 @@ from whatsit.sessions import (
 router = APIRouter(prefix="/api/v1")
 
 
+EARLIEST = datetime(1970, 1, 1, tzinfo=UTC)
+LATEST = datetime(2100, 1, 1, tzinfo=UTC)
+IDLE_S = 30.0  # a phone that sends nothing for this long has gone: the upload is dropped
+
+
+def _stamp(when: datetime) -> str:
+    return when.isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
 def _taken_at(value: str) -> str:
+    """A phone's clock can say anything. What is kept is a plain UTC time between 1970 and 2100,
+    always written the same way, so that one odd photo can never break reading the session."""
     try:
         when = datetime.fromisoformat(value)
     except ValueError:
         raise ValueError("must be a date and time such as 2026-12-12T10:00:00Z") from None
     if when.tzinfo is None:
         when = when.replace(tzinfo=UTC)
-    return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    try:
+        when = when.astimezone(UTC)
+    except (OverflowError, ValueError):  # an offset that pushes it past year 1 or 9999
+        when = EARLIEST if when.year < 1970 else LATEST
+    return _stamp(min(max(when, EARLIEST), LATEST))
 
 
 TakenAt = Annotated[str, AfterValidator(_taken_at)]
@@ -75,6 +95,15 @@ async def put_session(sid: UUID, body: SessionIn, request: Request, user: Curren
         raise NOT_FOUND  # someone else's session looks like it does not exist
     if row.collection_id != body.collection_id:
         raise ApiError(409, "session_conflict", "That session belongs to another collection.")
+    if not await can_read(request, row, user):
+        return Session(  # the phone is told its session exists, and nothing that is in it
+            id=row.id,
+            collection=Collection(id=row.collection_id, name=row.collection_name),
+            created_by="",
+            created_at=row.created_at,
+            finished=row.finished_at is not None,
+            groups=[],
+        )
     return await session_view(db, row)
 
 
@@ -111,6 +140,8 @@ async def put_group(
     group = await find_group(db, str(gid))
     if group is None or group.session_id != row.id:
         raise NOT_FOUND
+    if not await can_read(request, row, user):
+        return blind_group(group)
     return await group_view(db, group)
 
 
@@ -131,10 +162,15 @@ async def patch_group(
 
 
 async def _body(request: Request) -> AsyncIterator[bytes]:
+    chunks = request.stream().__aiter__()
     try:
-        async for chunk in request.stream():
+        while True:
+            try:
+                chunk = await asyncio.wait_for(chunks.__anext__(), IDLE_S)
+            except StopAsyncIteration:
+                return
             yield chunk
-    except ClientDisconnect:
+    except (ClientDisconnect, TimeoutError):
         raise ApiError(400, "upload_incomplete", "The photo did not arrive in full.") from None
 
 
@@ -216,8 +252,17 @@ async def photo_image(
         )
         request.app.state.pictures.wake()
         raise NOT_FOUND
-    return Response(
-        data,
-        media_type="image/jpeg",
-        headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
-    )
+    # Never kept without asking: the browser asks every time, and the answer "unchanged" is only
+    # given here, after the access check above, so ending someone's access ends their pictures.
+    tag = '"' + hashlib.sha256(data).hexdigest() + '"'
+    headers = {
+        "Cache-Control": "private, no-cache",
+        "ETag": tag,
+        "X-Content-Type-Options": "nosniff",
+    }
+    offered = {
+        t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")
+    }
+    if tag in offered or "*" in offered:
+        return Response(status_code=304, headers=headers)
+    return Response(data, media_type="image/jpeg", headers=headers)

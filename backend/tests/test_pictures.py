@@ -1,8 +1,11 @@
 import asyncio
+import errno
 import io
 import resource
 import threading
 
+import pytest
+from conftest import age_memberships, connect_other, new_client
 from pictures import claiming, gps_exif, halves, heic, jpeg, mpo, png16, save
 from PIL import Image, ImageCms
 from shoot import make_group, new_id, pictures_done, put_photo, shoot_one, start
@@ -62,7 +65,7 @@ async def test_images_are_served_only_as_jpeg_with_the_right_headers(hb):
     await pictures_done(hb.app, pid)
     r = await hb.client.get(f"/api/v1/photos/{pid}/image?size=thumb")
     assert r.headers["content-type"] == "image/jpeg"
-    assert r.headers["cache-control"] == "private, max-age=86400"
+    assert r.headers["cache-control"] == "private, no-cache"
     assert r.headers["x-content-type-options"] == "nosniff"
     assert (await hb.client.get(f"/api/v1/photos/{pid}/image")).status_code == 200  # view
     for bad in ("orig", "original", "full", ""):
@@ -293,3 +296,204 @@ async def test_shutdown_does_not_wait_for_queued_pictures(make_client, monkeypat
 
 def test_new_ids_are_uuids():
     assert len(new_id()) == 36
+
+
+# -- caching: a picture is never kept past the end of someone's access ---------------------------
+
+
+async def test_pictures_are_revalidated_and_a_304_needs_access(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    await pictures_done(hb.app, pid)
+    url = f"/api/v1/photos/{pid}/image?size=thumb"
+    r = await hb.client.get(url)
+    tag = r.headers["etag"]
+    assert r.headers["cache-control"] == "private, no-cache"
+    assert tag.startswith('"') and not tag.startswith("W/")
+    again = await hb.client.get(url, headers={"if-none-match": tag})
+    assert again.status_code == 304 and again.content == b"" and again.headers["etag"] == tag
+    assert (await hb.client.get(url, headers={"if-none-match": '"other"'})).status_code == 200
+    assert (await hb.client.get(url, headers={"if-none-match": f"W/{tag}"})).status_code == 304
+    other = (await hb.client.get(f"/api/v1/photos/{pid}/image?size=view")).headers["etag"]
+    assert other != tag  # each picture has its own
+    # someone else, and someone signed out, get no picture and no 304
+    stranger, _ = await connect_other(hb, "bea-key-0002", "Bea")
+    assert (await stranger.get(url, headers={"if-none-match": tag})).status_code == 404
+    out = new_client(hb.app)
+    assert (await out.get(url, headers={"if-none-match": tag})).status_code == 401
+    # the owner loses access: the browser's copy is not confirmed either
+    hb.fake.keys[hb.key] = []
+    await age_memberships(hb.app, 9999)
+    assert (await hb.client.get(url, headers={"if-none-match": tag})).status_code == 404
+    for c in (stranger, out):
+        await c.aclose()
+
+
+# -- trouble that is not the file's fault must not condemn the photo -----------------------------
+
+
+@pytest.mark.parametrize("code", [errno.EIO, errno.EMFILE, errno.ENOMEM])
+def test_a_read_error_is_raised_not_called_unreadable(tmp_path, monkeypatch, code):
+    orig = tmp_path / "a.orig"
+    orig.write_bytes(jpeg())
+
+    def broken(*a, **k):
+        raise OSError(code, "trouble")
+
+    monkeypatch.setattr(Image, "open", broken)
+    with pytest.raises(OSError):
+        pictures.make_pictures(orig, tmp_path / "v", tmp_path / "t")
+
+
+def test_running_out_of_memory_is_raised_not_called_unreadable(tmp_path, monkeypatch):
+    orig = tmp_path / "a.orig"
+    orig.write_bytes(jpeg())
+
+    def broken(*a, **k):
+        raise MemoryError
+
+    monkeypatch.setattr(Image, "open", broken)
+    with pytest.raises(MemoryError):
+        pictures.make_pictures(orig, tmp_path / "v", tmp_path / "t")
+
+
+def test_a_write_failure_is_raised_not_called_unreadable(tmp_path, monkeypatch):
+    orig = tmp_path / "a.orig"
+    orig.write_bytes(jpeg())
+
+    def full(*a, **k):
+        raise OSError(errno.ENOSPC, "full")
+
+    monkeypatch.setattr(pictures, "_save", full)
+    with pytest.raises(OSError):
+        pictures.make_pictures(orig, tmp_path / "v", tmp_path / "t")
+
+
+async def test_a_failed_job_is_tried_again_later_not_in_a_loop(hb, monkeypatch):
+    calls = []
+
+    def flaky(orig, view, thumb):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError(errno.EIO, "disk hiccup")
+        return (10, 10)
+
+    now = [1000.0]
+    hb.app.state.pictures._clock = lambda: now[0]
+    monkeypatch.setattr(pictures, "make_pictures", flaky)
+    sid, gid, pid, _ = await shoot_one(hb)
+    async with asyncio.timeout(5):
+        while not calls:
+            await asyncio.sleep(0.01)
+    await asyncio.sleep(0.2)
+    row = await hb.app.state.db.fetchone("SELECT state FROM photos WHERE id = ?", (pid,))
+    assert row["state"] == "stored" and len(calls) == 1
+    hb.app.state.pictures.wake()  # another upload arrives: still too soon for this one
+    await asyncio.sleep(0.2)
+    assert len(calls) == 1
+    now[0] += 3600
+    hb.app.state.pictures.wake()
+    assert await pictures_done(hb.app, pid) == "ready" and len(calls) == 2
+
+
+# -- limits and memory ---------------------------------------------------------------------------
+
+
+def peak_mb(tmp_path, data: bytes, name="big.bin") -> tuple[object, int]:
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    path = tmp_path / name
+    path.write_bytes(data)
+    out = subprocess.run(
+        [sys.executable, str(Path(__file__).parent / "mem_child.py"), str(path)],
+        capture_output=True, text=True, check=True, timeout=120,
+    )  # fmt: skip
+    made, peak = out.stdout.rsplit(" ", 1)
+    return made, int(peak)
+
+
+def at_limit(mode, fmt, **options) -> bytes:
+    """A solid picture of the largest size allowed for its format."""
+    width = 8000
+    height = pictures.MAX_PIXELS_BY_FORMAT["HEIF" if fmt == "HEIF" else fmt] // width
+    value = {"RGB": (120, 80, 40), "RGBA": (120, 80, 40, 200), "L": 90, "P": 5, "I;16": 40000}
+    return save(Image.new(mode, (width, height), value[mode]), fmt, **options)
+
+
+@pytest.mark.parametrize(
+    ("mode", "fmt", "options"),
+    [
+        ("RGB", "PNG", {"compress_level": 1}),
+        ("RGBA", "PNG", {"compress_level": 1}),
+        ("P", "PNG", {"compress_level": 1}),
+        ("I;16", "PNG", {"compress_level": 1}),
+        ("RGB", "WEBP", {"quality": 50, "method": 0}),
+        ("RGBA", "WEBP", {"quality": 50, "method": 0}),
+        ("RGB", "HEIF", {"quality": 30}),
+    ],
+)
+def test_the_largest_allowed_picture_stays_under_600_mb(tmp_path, mode, fmt, options):
+    made, peak = peak_mb(tmp_path, at_limit(mode, fmt, **options))
+    assert made != "None" and peak < 600, (mode, fmt, peak)
+
+
+def test_a_48_megapixel_phone_heic_is_accepted(tmp_path):
+    data = save(Image.new("RGB", (8000, 6000), (200, 40, 40)), "HEIF", quality=30)
+    made, peak = peak_mb(tmp_path, data)
+    assert made == "(2576, 1932)" and peak < 600, peak
+
+
+def test_the_pixel_limits(tmp_path):
+    limits = pictures.MAX_PIXELS_BY_FORMAT
+    assert limits["HEIF"] >= 50_000_000 and limits["JPEG"] == 120_000_000
+    over = claiming(8000, limits["PNG"] // 8000 + 2)
+    assert make(tmp_path, over)[0] is None  # refused for its size, before any decoding
+    size, *_ = make(tmp_path, save(Image.new("RGB", (12100, 10000), (9, 9, 9)), "JPEG"))
+    assert size is None  # a JPEG of 121 MP: our own limit, not Pillow's
+
+
+def test_a_big_jpeg_is_decoded_at_a_reduced_scale(tmp_path, monkeypatch):
+    from PIL import JpegImagePlugin
+
+    seen = []
+    real = JpegImagePlugin.JpegImageFile.draft
+
+    def spy(self, mode, size):
+        real(self, mode, size)
+        seen.append(self.size)
+
+    monkeypatch.setattr(JpegImagePlugin.JpegImageFile, "draft", spy)
+    size, *_ = make(tmp_path, save(Image.new("RGB", (8000, 6000), (9, 9, 9)), "JPEG"))
+    assert size == (2576, 1932) and set(seen) == {(4000, 3000)}
+
+
+async def test_only_one_large_non_jpeg_is_made_at_a_time(hb, monkeypatch):
+    import threading
+
+    lock, running, peak = threading.Lock(), [0], [0]
+
+    def counting(orig, view, thumb):
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        import time
+
+        time.sleep(0.3)
+        with lock:
+            running[0] -= 1
+        return (10, 10)
+
+    monkeypatch.setattr(pictures, "make_pictures", counting)
+    big = save(Image.new("RGB", (6000, 5000), (9, 9, 9)), "PNG", compress_level=1)  # 30 MP
+    sid = await start(hb.client, hb.collection)
+    gid = await make_group(hb.client, sid)
+    shots = [await put_photo(hb.client, sid, gid, big, seq=i) for i in range(3)]
+    for r in shots:
+        assert await pictures_done(hb.app, r.pid) == "ready"
+    assert peak[0] == 1
+    peak[0] = 0
+    small = [await put_photo(hb.client, sid, gid, jpeg(), seq=10 + i) for i in range(4)]
+    for r in small:
+        await pictures_done(hb.app, r.pid)
+    assert peak[0] == 2  # small ones still go two at a time

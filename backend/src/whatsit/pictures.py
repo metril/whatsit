@@ -12,6 +12,7 @@ import logging
 import os
 import secrets
 import threading
+import time
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -20,7 +21,6 @@ import pillow_heif
 from PIL import (  # noqa: F401 - the plugins for FORMATS, and only those, are loaded
     Image,
     ImageCms,
-    ImageOps,
     JpegImagePlugin,
     MpoImagePlugin,
     PngImagePlugin,
@@ -35,6 +35,12 @@ log = logging.getLogger(__name__)
 VIEW_PX, VIEW_QUALITY = 2576, 88
 THUMB_PX, THUMB_QUALITY = 480, 80
 MAX_PIXELS = 120_000_000
+# Largest picture decoded, by format. A JPEG is decoded at a reduced scale, so it may be large.
+# The others are decoded whole, so these keep one picture under about 600 MB (measured, see the
+# report): PNG 4.8 to 8.6 bytes a pixel, WebP 17, HEIC 7.
+MAX_PIXELS_BY_FORMAT = {"JPEG": MAX_PIXELS, "MPO": MAX_PIXELS, "HEIF": 80_000_000}
+MAX_PIXELS_BY_FORMAT |= {"PNG": 60_000_000, "WEBP": 34_000_000}
+BIG_PIXELS = 25_000_000  # a non-JPEG over this is made on its own
 FORMATS = ("JPEG", "PNG", "WEBP", "HEIF")  # photos only (JPEG opens MPO too). No GIF, TIFF, EPS
 WORKERS = 2
 CRASH_LIMIT = 2  # a photo that was being made at this many process deaths is given up on
@@ -47,17 +53,36 @@ _SRGB = ImageCms.createProfile("sRGB")
 _WIDE = ("I;16", "I;16L", "I;16B", "I;16N", "I")
 
 
+_TURN = {
+    2: Image.Transpose.FLIP_LEFT_RIGHT,
+    3: Image.Transpose.ROTATE_180,
+    4: Image.Transpose.FLIP_TOP_BOTTOM,
+    5: Image.Transpose.TRANSPOSE,
+    6: Image.Transpose.ROTATE_270,
+    7: Image.Transpose.TRANSVERSE,
+    8: Image.Transpose.ROTATE_90,
+}
+
+
+def _indexed(im: Image.Image) -> Image.Image:
+    """Palette and 1-bit pictures cannot be shrunk well: widen them first (they are small)."""
+    if im.mode == "1":
+        return im.convert("L")
+    if im.mode in ("P", "PA"):
+        return im.convert("RGBA" if "transparency" in im.info or im.mode == "PA" else "RGB")
+    return im
+
+
 def _flatten(im: Image.Image) -> Image.Image:
-    """Down to 8 bits and no transparency, so what is left is L, RGB or CMYK."""
+    """Down to 8 bits and no transparency, so what is left is L, RGB or CMYK. Runs on the
+    already shrunk picture, never on a full-size one."""
     if im.mode in _WIDE:
         return im.point(lambda v: v * (1 / 256)).convert("L")
-    if im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info):
+    if im.mode in ("RGBA", "LA"):
         rgba = im.convert("RGBA")
         page = Image.new("RGB", rgba.size, (255, 255, 255))
         page.paste(rgba, mask=rgba.getchannel("A"))
         return page
-    if im.mode in ("1", "P"):
-        return im.convert("L" if im.mode == "1" else "RGB")
     return im
 
 
@@ -92,28 +117,43 @@ def _save(im: Image.Image, target: Path, quality: int) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def _own_fault(exc: BaseException) -> bool:
+    """False for trouble that is not the file's: a system error (EIO, too many open files) or
+    memory. Pillow's own format errors carry no errno."""
+    if isinstance(exc, MemoryError):
+        return False
+    return not (isinstance(exc, OSError) and exc.errno is not None)
+
+
 def make_pictures(orig: Path, view: Path, thumb: Path) -> tuple[int, int] | None:
     """Make the view and thumbnail. Returns the view's size, or None if the file cannot be opened.
 
-    Problems with the file itself give None. Problems writing (a full disk) are raised.
+    Only problems with the file itself give None. A read error, running out of memory or a full
+    disk is raised, so the photo is not given up on for something that may pass.
     """
     try:
         with Image.open(orig, formats=FORMATS) as src:
-            if src.width < 1 or src.height < 1 or src.width * src.height > MAX_PIXELS:
+            limit = MAX_PIXELS_BY_FORMAT.get(src.format or "", 0)
+            if src.width < 1 or src.height < 1 or src.width * src.height > limit:
                 return None
             icc = src.info.get("icc_profile")
+            turn = _TURN.get(src.getexif().get(0x0112, 1))
             # JPEG only: decode at a smaller scale when the photo is much bigger than the view.
             ratio = VIEW_PX / max(src.size)
             src.draft(None, (round(src.width * ratio), round(src.height * ratio)))
             src.load()
-            im = ImageOps.exif_transpose(src)
-        im = _flatten(im)
-        im.thumbnail((VIEW_PX, VIEW_PX), Image.Resampling.LANCZOS, reducing_gap=3.0)
-        im = _srgb(im, icc)
-    except MemoryError:
-        raise
-    except Exception:  # noqa: BLE001 - any trouble with the file means "cannot be opened"
-        return None
+            im = _indexed(src)
+            # Shrink first, in place of the full-size copies that turning and flattening would
+            # make. The square bound is the same whichever way the photo is turned.
+            im.thumbnail((VIEW_PX, VIEW_PX), Image.Resampling.LANCZOS, reducing_gap=3.0)
+            im.load()
+        if turn is not None:
+            im = im.transpose(turn)
+        im = _srgb(_flatten(im), icc)
+    except Exception as exc:  # noqa: BLE001
+        if not _own_fault(exc):
+            raise
+        return None  # anything else about the file means "cannot be opened"
     small = im.copy()
     small.thumbnail((THUMB_PX, THUMB_PX), Image.Resampling.LANCZOS, reducing_gap=3.0)
     _save(im, view, VIEW_QUALITY)
@@ -133,23 +173,43 @@ def _lower_priority() -> None:
 _MISSING = object()
 
 
-def _make_guarded(orig: Path, view: Path, thumb: Path, marker: Path):
-    """Runs in a picture thread. A marker file counts starts that never finished: a file that
-    kills the process while being decoded is given up on instead of killing every restart."""
+def _make_guarded(orig: Path, view: Path, thumb: Path, marker: Path, alone: bool):
+    """Runs in a picture thread. A marker file shows a start that never finished. A start beside
+    other photos writes "0" and counts for nothing, since any of them might be the deadly one.
+    A start with nothing else running adds one, and at CRASH_LIMIT the photo is given up on
+    instead of killing every restart. Only a death, not an error, leaves the marker behind."""
     if not orig.exists():
         return _MISSING
+    if alone:
+        try:
+            deaths = int(marker.read_text() or 0)
+        except (OSError, ValueError):
+            deaths = 0
+        if deaths >= CRASH_LIMIT:
+            marker.unlink(missing_ok=True)
+            return None
+        marker.write_text(str(deaths + 1))
+    elif not marker.exists():
+        marker.write_text("0")
     try:
-        tries = int(marker.read_text() or 0)
-    except (OSError, ValueError):
-        tries = 0
-    if tries >= CRASH_LIMIT:
+        made = make_pictures(orig, view, thumb)
+    except Exception:
         marker.unlink(missing_ok=True)
-        return None
-    marker.write_text(str(tries + 1))
+        raise
+    marker.unlink(missing_ok=True)
+    return made
+
+
+def _is_big(orig: Path) -> bool:
+    """A picture that is decoded whole and has many pixels: one of these at a time."""
     try:
-        return make_pictures(orig, view, thumb)
-    finally:
-        marker.unlink(missing_ok=True)
+        with Image.open(orig, formats=FORMATS) as src:
+            return src.format not in ("JPEG", "MPO") and src.width * src.height > BIG_PIXELS
+    except Exception:  # noqa: BLE001 - it will be called unreadable (or retried) by the real job
+        return False
+
+
+RETRY_FIRST_S, RETRY_LAST_S = 30.0, 900.0
 
 
 class PictureWorker:
@@ -157,6 +217,8 @@ class PictureWorker:
 
     Uploads, health checks and shutdown never wait for it: it has its own two threads, at a lower
     priority, and Pillow lets go of the interpreter lock while decoding, resizing and encoding.
+    A photo that may have killed the app is made with nothing else running, and a large picture
+    that is decoded whole is made one at a time.
     """
 
     def __init__(self, db: Database, store: PhotoStore) -> None:
@@ -165,9 +227,16 @@ class PictureWorker:
         self._pool = ThreadPoolExecutor(
             WORKERS, thread_name_prefix="whatsit-pictures", initializer=_lower_priority
         )
+        self._clock = time.monotonic
         self._wake = asyncio.Event()
         self._queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
         self._pending: set[str] = set()  # waiting in the queue or being made
+        self._failed: dict[str, tuple[float, int]] = {}  # not before, failures so far
+        self._room = asyncio.Condition()
+        self._running = 0
+        self._alone = False
+        self._waiting_alone = 0
+        self._big = asyncio.Lock()
         self._tasks: list[asyncio.Task[None]] = []
         self.on_ready: list[Callable[[str], Awaitable[None]]] = []
 
@@ -194,34 +263,79 @@ class PictureWorker:
                 "SELECT id, session_id FROM photos WHERE state = 'stored' ORDER BY uploaded_at, id"
             )
             for row in rows:
-                if row["id"] not in self._pending:
-                    self._pending.add(row["id"])
-                    self._queue.put_nowait((row["id"], row["session_id"]))
+                if row["id"] in self._pending or self._waiting(row["id"]):
+                    continue
+                self._pending.add(row["id"])
+                self._queue.put_nowait((row["id"], row["session_id"]))
+
+    def _waiting(self, photo_id: str) -> bool:
+        failed = self._failed.get(photo_id)
+        return failed is not None and self._clock() < failed[0]
 
     async def _consume(self) -> None:
         while True:
             photo_id, session_id = await self._queue.get()
             try:
-                await self._one(photo_id, session_id)
+                again = await self._one(photo_id, session_id)
             finally:
                 self._pending.discard(photo_id)
+            if again:
+                self.wake()
 
-    async def _one(self, photo_id: str, session_id: str) -> None:
+    async def _enter(self, alone: bool) -> None:
+        async with self._room:
+            if alone:
+                self._waiting_alone += 1
+                try:
+                    await self._room.wait_for(lambda: self._running == 0)
+                finally:
+                    self._waiting_alone -= 1
+                self._alone = True
+            else:
+                await self._room.wait_for(lambda: not self._alone and not self._waiting_alone)
+            self._running += 1
+
+    async def _leave(self) -> None:
+        async with self._room:
+            self._running -= 1
+            self._alone = False
+            self._room.notify_all()
+
+    async def _one(self, photo_id: str, session_id: str) -> bool:
+        """Returns True when the photo has to be looked at again at once."""
         ref = _Ref(photo_id, session_id)
         paths = [self._store.path(ref, kind) for kind in ("orig", "view", "thumb")]
         marker = paths[0].with_suffix(".work")
+        generation = self._store.generation(photo_id)
         try:
             loop = asyncio.get_running_loop()
-            made = await loop.run_in_executor(self._pool, _make_guarded, *paths, marker)
+            alone = marker.exists()  # the last start did not finish
+            await self._enter(alone)
+            try:
+                big = await loop.run_in_executor(self._pool, _is_big, paths[0])
+                if big:
+                    async with self._big:
+                        made = await loop.run_in_executor(
+                            self._pool, _make_guarded, *paths, marker, alone
+                        )
+                else:
+                    made = await loop.run_in_executor(
+                        self._pool, _make_guarded, *paths, marker, alone
+                    )
+            finally:
+                await asyncio.shield(self._leave())
+            if self._store.generation(photo_id) != generation:
+                return True  # the original was replaced meanwhile: this was made from the old one
+            self._failed.pop(photo_id, None)
             if made is _MISSING:
                 log.warning("photo %s has no original on disk", photo_id)
-                return
+                return False
             if made is None:
                 await self._db.execute(
                     "UPDATE photos SET state = 'unreadable' WHERE id = ? AND state = 'stored'",
                     (photo_id,),
                 )
-                return
+                return False
             width, height = made  # type: ignore[misc]
             await self._db.execute(
                 "UPDATE photos SET state = 'ready', width = ?, height = ? "
@@ -231,13 +345,22 @@ class PictureWorker:
         except asyncio.CancelledError:
             raise
         except Exception:
-            log.exception("could not make pictures for photo %s", photo_id)
-            return
+            self._retry_later(photo_id)
+            return False
         for hook in self.on_ready:
             try:
                 await hook(photo_id)
             except Exception:
                 log.exception("a picture hook failed for photo %s", photo_id)
+        return False
+
+    def _retry_later(self, photo_id: str) -> None:
+        """Not the file's fault (a read error, memory, a full disk): stay `stored`, try later."""
+        failures = self._failed.get(photo_id, (0.0, 0))[1] + 1
+        delay = min(RETRY_FIRST_S * 2 ** (failures - 1), RETRY_LAST_S)
+        self._failed[photo_id] = (self._clock() + delay, failures)
+        log.exception("could not make pictures for photo %s; trying again later", photo_id)
+        asyncio.get_running_loop().call_later(delay, self.wake)
 
 
 class _Ref:

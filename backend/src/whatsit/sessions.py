@@ -7,7 +7,7 @@ and a photo only through require_photo, so the access rule cannot be skipped by 
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID
 
 from fastapi import Request
@@ -135,7 +135,19 @@ def _time(text: str) -> datetime:
     return datetime.fromisoformat(text).astimezone(UTC)
 
 
-def order_photos(photos: list[PhotoRow]) -> list[tuple[PhotoRow, datetime]]:
+class _Shot(NamedTuple):
+    """What ordering needs of a photo."""
+
+    id: str
+    uploaded_by: int
+    seq: int
+    taken_at: str
+
+
+_EARLIEST = datetime.min.replace(tzinfo=UTC)
+
+
+def order_photos[T: _Shot](photos: list[T]) -> list[tuple[T, datetime]]:
     """Photos by time taken, but one person's photos never leave the order they were shot in.
 
     A phone clock that jumps back does not move a photo before an earlier one of the same person:
@@ -144,12 +156,30 @@ def order_photos(photos: list[PhotoRow]) -> list[tuple[PhotoRow, datetime]]:
     latest: dict[int, datetime] = {}
     effective: dict[str, datetime] = {}
     for photo in sorted(photos, key=lambda p: (p.uploaded_by, p.seq, p.id)):
-        taken = max(
-            _time(photo.taken_at), latest.get(photo.uploaded_by, datetime.min.replace(tzinfo=UTC))
-        )
+        taken = max(_time(photo.taken_at), latest.get(photo.uploaded_by, _EARLIEST))
         latest[photo.uploaded_by] = effective[photo.id] = taken
     ordered = sorted(photos, key=lambda p: (effective[p.id], p.seq, p.id))
     return [(p, effective[p.id]) for p in ordered]
+
+
+def _shown(row: Any) -> Photo:
+    return Photo(
+        id=row["id"],
+        group_id=row["group_id"],
+        state=row["state"],
+        width=row["width"],
+        height=row["height"],
+        taken_at=row["taken_at"],
+        taken_by=row["taken_by"],
+    )
+
+
+async def _shots(db: Database, session_id: str) -> list[Any]:
+    return await db.fetchall(
+        "SELECT id, group_id, uploaded_by, seq, taken_at FROM photos "
+        "WHERE session_id = ? AND deleted_at IS NULL",
+        (session_id,),
+    )
 
 
 async def _groups(db: Database, session_id: str) -> list[Group]:
@@ -162,22 +192,15 @@ async def _groups(db: Database, session_id: str) -> list[Group]:
         "WHERE p.session_id = ? AND p.deleted_at IS NULL",
         (session_id,),
     )
-    names = {r["id"]: r["taken_by"] for r in photo_rows}
+    by_id = {r["id"]: r for r in photo_rows}
     by_group: dict[str, list[Photo]] = {}
     first: dict[str, tuple[datetime, int, str]] = {}
-    for photo, when in order_photos([_photo(r) for r in photo_rows]):
-        by_group.setdefault(photo.group_id, []).append(
-            Photo(
-                id=photo.id,
-                group_id=photo.group_id,
-                state=photo.state,  # type: ignore[arg-type]
-                width=photo.width,
-                height=photo.height,
-                taken_at=photo.taken_at,
-                taken_by=names[photo.id],
-            )
-        )
-        first.setdefault(photo.group_id, (when, photo.seq, photo.id))
+    for shot, when in order_photos(
+        [_Shot(r["id"], r["uploaded_by"], r["seq"], r["taken_at"]) for r in photo_rows]
+    ):
+        row = by_id[shot.id]
+        by_group.setdefault(row["group_id"], []).append(_shown(row))
+        first.setdefault(row["group_id"], (when, shot.seq, shot.id))
     shown = [g for g in group_rows if g.id in by_group]  # a group with no photos is not shown
     shown.sort(key=lambda g: first[g.id])
     return [
@@ -203,10 +226,35 @@ async def session_view(db: Database, row: SessionRow) -> Session:
 
 
 async def group_view(db: Database, row: GroupRow) -> Group:
-    for group in await _groups(db, row.session_id):
-        if group.id == row.id:
-            return group
-    return Group(id=row.id, place_id=row.place_id, place_path=row.place_path, photos=[])
+    """One group, in the order the whole session would show it, without building the session."""
+    shots = await _shots(db, row.session_id)
+    ordered = order_photos(
+        [_Shot(r["id"], r["uploaded_by"], r["seq"], r["taken_at"]) for r in shots]
+    )
+    mine = {r["id"] for r in shots if r["group_id"] == row.id}
+    rows = {
+        r["id"]: r
+        for r in await db.fetchall(
+            "SELECT p.*, u.name AS taken_by FROM photos p JOIN users u ON u.id = p.uploaded_by "
+            "WHERE p.group_id = ? AND p.deleted_at IS NULL",
+            (row.id,),
+        )
+    }
+    photos = [_shown(rows[shot.id]) for shot, _ in ordered if shot.id in mine and shot.id in rows]
+    return Group(id=row.id, place_id=row.place_id, place_path=row.place_path, photos=photos)
+
+
+def blind_group(row: GroupRow) -> Group:
+    """What someone who may not read the session is told about a group they just created."""
+    return Group(id=row.id, place_id=None, place_path=[], photos=[])
+
+
+async def can_read(request: Request, row: SessionRow, user: CurrentUser) -> bool:
+    try:
+        await _allow(request, row, user, False)
+    except ApiError:
+        return False
+    return True
 
 
 async def summaries(db: Database, collection_id: str) -> list[SessionSummary]:

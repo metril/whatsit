@@ -63,7 +63,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     uvicorn.run(
-        create_app(data_dir=args.data_dir), host=args.host, port=args.port, log_config=log_config()
+        create_app(data_dir=args.data_dir),
+        host=args.host,
+        port=args.port,
+        log_config=log_config(),
+        timeout_graceful_shutdown=5,  # a stalled upload must not keep the server from stopping
     )
     return 0
 

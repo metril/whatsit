@@ -126,9 +126,29 @@ def _hash_file(path: Path) -> tuple[int, str] | None:
     return size, digest.hexdigest()
 
 
+def _sync_folders(folder: Path) -> None:
+    """The folder's entries, then the entry of the folder itself in the photos folder."""
+    _fsync_dir(folder)
+    _fsync_dir(folder.parent)
+
+
 def _install(part: Path, target: Path) -> None:
     os.replace(part, target)  # over a leftover `.orig` that no row vouches for, or a damaged one
-    _fsync_dir(target.parent)
+    _sync_folders(target.parent)  # every time: an earlier try may have died before its sync
+
+
+def _checked_and_synced(path: Path, size: int, digest: str) -> bool:
+    """Is the file on disk the photo that was confirmed? Then make sure it and its folders are
+    durable before saying so: an earlier try may have died between its rename and its sync."""
+    if _hash_file(path) != (size, digest):
+        return False
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    _sync_folders(path.parent)
+    return True
 
 
 class PhotoStore:
@@ -143,6 +163,11 @@ class PhotoStore:
         self._io = ThreadPoolExecutor(4, thread_name_prefix="whatsit-io")
         self._locks: dict[str, list[Any]] = {}  # photo id -> [lock, users]: one writer per photo
         self._settling: set[asyncio.Task[Any]] = set()
+        self._mended: dict[str, int] = {}  # photo id -> times its original was replaced
+
+    def generation(self, photo_id: str) -> int:
+        """Changes when an original is replaced, so work made from the old one can be dropped."""
+        return self._mended.get(photo_id, 0)
 
     def path(self, row: PhotoRef, kind: Kind) -> Path:
         # Only canonical UUIDs reach a path: anything else raises here.
@@ -195,6 +220,7 @@ class PhotoStore:
 
     def _scan(self, known: set[tuple[str, str]]) -> tuple[int, int, int]:
         self.root.mkdir(parents=True, exist_ok=True)
+        _fsync_dir(self.root)
         _fsync_dir(self.root.parent)
         parts = orphans = 0
         seen: set[tuple[str, str]] = set()
@@ -280,7 +306,7 @@ class PhotoStore:
                             "A different photo was already kept under this id.",
                         )
                     # The row alone proves nothing: look at the file, and mend it from these bytes.
-                    if await self.thread(_hash_file, orig) != (size, digest):
+                    if not await self.thread(_checked_and_synced, orig, size, digest):
                         await self._mend(row, part, orig)
                     return receipt, False
                 await self.thread(_install, part, orig)
@@ -312,6 +338,7 @@ class PhotoStore:
         log.warning("original of photo %s was missing or damaged; replaced from a retry", row.id)
         await self.thread(_install, part, orig)
         # Pictures made from the damaged file are not to be trusted: make them again.
+        self._mended[row.id] = self.generation(row.id) + 1
         for kind in ("view", "thumb"):
             await self.thread(self.path(row, kind).unlink, True)
         await self._db.execute(
