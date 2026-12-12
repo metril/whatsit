@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { api } from "../api/client.ts";
 import { Link } from "react-router-dom";
-import { useConnections, useMe } from "../api/query.ts";
+import { useConnections, useMe, useSettings } from "../api/query.ts";
 import type { Conn, ConnService } from "../api/types.ts";
 import { Button } from "../components/Button.tsx";
 import { Dialog } from "../components/Dialog.tsx";
@@ -18,7 +18,7 @@ const INFO: Record<ConnService, { name: string; keyLabel: string; where: string;
   paperless: { name: "Paperless", keyLabel: "API token", where: "Find the token in Paperless under My Profile, then the API token.", frame: "02" },
 };
 
-function Panel({ service, conn, admin }: { service: ConnService; conn: Conn; admin: boolean }) {
+function Panel({ service, conn, admin, signInPending }: { service: ConnService; conn: Conn; admin: boolean; signInPending: boolean }) {
   const info = INFO[service];
   const client = useQueryClient();
   const [token, setToken] = useState("");
@@ -73,7 +73,9 @@ function Panel({ service, conn, admin }: { service: ConnService; conn: Conn; adm
           {said === "connected" && `Connected to ${info.name}${conn.account ? ` as ${conn.account}` : ""}.`}
           {said === "disconnected" && `Disconnected from ${info.name}.`}
         </p>
-        {!conn.server_configured ? (
+        {signInPending ? (
+          <p className="muted">Set up sign-in first, then connect your own account. <Link to="/settings">Set it up in Settings</Link></p>
+        ) : !conn.server_configured ? (
           admin ? (
             <p className="muted">The {info.name} address isn't set yet. <Link to="/settings">Set it in Settings</Link>, then connect here.</p>
           ) : (
@@ -122,6 +124,10 @@ function Panel({ service, conn, admin }: { service: ConnService; conn: Conn; adm
 export function Connections() {
   const conns = useConnections();
   const admin = useMe().data?.user?.is_admin ?? false;
+  // The temporary setup admin can't keep a connection: it is gone once sign-in is active.
+  const settings = useSettings(admin);
+  const signInPending = admin && settings.data !== undefined && !settings.data.oidc.active;
+  const waiting = admin && !settings.data && !settings.isError;
   return (
     <div className="page">
       <div className="page-head">
@@ -129,10 +135,10 @@ export function Connections() {
         <p className="lede">Link your own accounts. Each person uses their own key.</p>
       </div>
       {conns.isError && <Problem error={conns.error} onRetry={() => void conns.refetch()} />}
-      {conns.data ? (
+      {conns.data && !waiting ? (
         <div className="panels">
-          <Panel service="homebox" conn={conns.data.homebox} admin={admin} />
-          <Panel service="paperless" conn={conns.data.paperless} admin={admin} />
+          <Panel service="homebox" conn={conns.data.homebox} admin={admin} signInPending={signInPending} />
+          <Panel service="paperless" conn={conns.data.paperless} admin={admin} signInPending={signInPending} />
         </div>
       ) : (
         !conns.isError && <div className="skeleton" role="status" aria-label="Loading"><div className="bar lg" /><div className="bar" /></div>

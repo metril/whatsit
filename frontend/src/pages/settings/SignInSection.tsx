@@ -25,9 +25,14 @@ function PublicAddress({ settings }: { settings: Settings }) {
   // Until it is saved, the address in use now is offered.
   const value = draft.public_url ?? settings.public_url ?? window.location.origin;
   const changes: SettingsIn = only({ public_url: textChange(settings.public_url, value, true) });
+  // The provider sends the person back to the saved address, where this session has to exist.
+  const warnings = settings.oidc.active && settings.public_url && "public_url" in changes
+    ? ["The redirect address registered with your sign-in provider must change too, or people will not be able to sign in."]
+    : [];
   return (
     <SaveForm
       dirty={Object.keys(changes).length > 0}
+      warnings={warnings}
       onSave={async () => {
         const sent = { ...draft };
         await save(changes);
@@ -49,6 +54,15 @@ function PublicAddress({ settings }: { settings: Settings }) {
       />
     </SaveForm>
   );
+}
+
+/** Undefined when either address is not a valid URL. */
+function sameOrigin(a: string, b: string): boolean | undefined {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return undefined;
+  }
 }
 
 function RedirectAddress({ url }: { url: string }) {
@@ -95,6 +109,7 @@ function Oidc({ settings, publicUrl, restored }: { settings: Settings; publicUrl
   const clientId = draft.clientId ?? restored?.clientId ?? o.client_id ?? "";
   const group = draft.group ?? restored?.group ?? o.admin_group ?? "";
   const [asking, setAsking] = useState(false);
+  const elsewhere = sameOrigin(nav.origin(), publicUrl) === false;
   const start = useAction();
   const attempt = useRef(0);
 
@@ -102,7 +117,7 @@ function Oidc({ settings, publicUrl, restored }: { settings: Settings; publicUrl
   const sameClient = issuer.trim() === o.issuer && clientId.trim() === o.client_id;
   const canKeepSaved = o.client_secret.set && sameClient;
   const typed = typeof draft.secret === "string" ? draft.secret.trim() : "";
-  const ready = issuer.trim() && clientId.trim() && group.trim() && (typed !== "" || canKeepSaved);
+  const ready = !elsewhere && issuer.trim() && clientId.trim() && group.trim() && (typed !== "" || canKeepSaved);
 
   function cancel() {
     attempt.current += 1; // a late answer to the abandoned request is ignored
@@ -151,6 +166,7 @@ function Oidc({ settings, publicUrl, restored }: { settings: Settings; publicUrl
       <div className="row">
         <Button type="submit" variant="primary" disabled={!ready}>Test sign-in</Button>
       </div>
+      {elsewhere && <Notice tone="info">Open whatsit at {publicUrl}, restart it for a new setup code, and continue there.</Notice>}
       {start.state.status === "error" && <Notice tone="error">{start.state.message}</Notice>}
       {asking && (
         <Dialog title="Test sign-in" onClose={cancel}>

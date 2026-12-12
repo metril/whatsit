@@ -10,8 +10,9 @@ globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
 
 beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 afterEach(() => {
-  cleanup();
   server.resetHandlers();
+  if (typeof window === "undefined") return; // a test that runs in node, such as the build check
+  cleanup();
   sessionStorage.clear();
   localStorage.clear();
   window.history.replaceState(null, "", "/");

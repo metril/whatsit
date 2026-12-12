@@ -14,14 +14,20 @@ interface Step {
 
 const NAMES = { homebox: "Homebox", paperless: "Paperless" } as const;
 
-/** Servers first (admins only), then the person's own accounts. */
+/**
+ * Sign-in first, then servers (admins only), then the person's own accounts. Until sign-in is
+ * active the person is the temporary setup admin, whose connections would be lost on activation.
+ */
 function steps(user: User, settings: Settings | undefined, conns: Connections): Step[] {
   const list: Step[] = [];
+  const signInPending = user.is_admin && settings !== undefined && !settings.oidc.active;
+  if (signInPending) list.push({ key: "s-signin", text: "Set up sign-in", to: "/settings" });
   if (user.is_admin && settings) {
     if (!settings.homebox_url) list.push({ key: "s-homebox", text: "Set the Homebox address", to: "/settings" });
     if (!settings.paperless_url) list.push({ key: "s-paperless", text: "Set the Paperless address", to: "/settings" });
     if (!settings.ai.provider) list.push({ key: "s-ai", text: "Choose an AI service", to: "/settings" });
   }
+  if (signInPending) return list;
   for (const service of ["homebox", "paperless"] as const) {
     const c = conns[service];
     if (c.connected) continue;

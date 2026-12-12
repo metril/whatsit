@@ -69,6 +69,21 @@ describe("Connections", () => {
   });
 });
 
+describe("Connections before sign-in is set up", () => {
+  it("points to Settings instead of the key fields", async () => {
+    const b = fakeBackend();
+    b.settings.oidc.active = false;
+    renderApp("/connections");
+    const homebox = await screen.findByRole("region", { name: "Homebox" });
+    expect(within(homebox).getByText(/Set up sign-in first, then connect your own account/)).toBeInTheDocument();
+    expect(within(homebox).getByRole("link", { name: /Settings/ })).toHaveAttribute("href", "/settings");
+    expect(screen.queryByLabelText("API key")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("API token")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Connect" })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Paperless" })).getByRole("link", { name: /Settings/ })).toBeInTheDocument();
+  });
+});
+
 describe("Connections: focus, announcements, failures", () => {
   it("after connecting, focus moves to the panel heading and the result is announced", async () => {
     fakeBackend();

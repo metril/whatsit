@@ -176,3 +176,69 @@ describe("Settings: OIDC attempts and hints", () => {
     go.mockRestore();
   });
 });
+
+describe("Settings: opened at another address", () => {
+  it("turns Test sign-in off and says where to continue", async () => {
+    fakeBackend();
+    const origin = vi.spyOn(nav, "origin").mockReturnValue("http://localhost:8000");
+    renderApp("/settings");
+    const si = await section("Sign-in");
+    expect(si.getByRole("button", { name: "Test sign-in" })).toBeDisabled();
+    expect(si.getByText("Open whatsit at https://whatsit.example.com, restart it for a new setup code, and continue there.")).toBeInTheDocument();
+    origin.mockRestore();
+  });
+
+  it("does not open the test dialog from there", async () => {
+    fakeBackend();
+    const origin = vi.spyOn(nav, "origin").mockReturnValue("http://localhost:8000");
+    renderApp("/settings");
+    const si = await section("Sign-in");
+    await userEvent.setup().click(si.getByRole("button", { name: "Test sign-in" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    origin.mockRestore();
+  });
+
+  it("is quiet and enabled at the public address", async () => {
+    fakeBackend();
+    renderApp("/settings");
+    const si = await section("Sign-in");
+    expect(si.getByRole("button", { name: "Test sign-in" })).toBeEnabled();
+    expect(si.queryByText(/restart it for a new setup code/)).not.toBeInTheDocument();
+  });
+});
+
+describe("Settings: changing the public address", () => {
+  it("asks first while sign-in is active, naming the provider's redirect address", async () => {
+    const b = fakeBackend();
+    renderApp("/settings");
+    const user = userEvent.setup();
+    const si = await section("Sign-in");
+    const field = si.getByLabelText("Public address");
+    await user.clear(field);
+    await user.type(field, "https://other.example.com");
+    await user.click(si.getByRole("button", { name: "Save" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(/redirect address/i);
+    expect(dialog).toHaveTextContent(/provider/i);
+    expect(b.count("PUT", "/settings")).toHaveLength(0);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(b.count("PUT", "/settings")).toHaveLength(0);
+    await user.click(si.getByRole("button", { name: "Save" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Change address" }));
+    await waitFor(() => expect(b.count("PUT", "/settings").map((c) => c.body)).toEqual([{ public_url: "https://other.example.com" }]));
+  });
+
+  it("saves straight away while sign-in is not active yet", async () => {
+    const b = fakeBackend();
+    b.settings.oidc.active = false;
+    renderApp("/settings");
+    const user = userEvent.setup();
+    const si = await section("Sign-in");
+    const field = si.getByLabelText("Public address");
+    await user.clear(field);
+    await user.type(field, "https://other.example.com");
+    await user.click(si.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(b.count("PUT", "/settings")).toHaveLength(1));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+});
