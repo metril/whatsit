@@ -1,10 +1,21 @@
 Copyright (c) 2026 metril. All rights reserved.
 
-This software and its source code are proprietary. The source is published for
-viewing only. No permission is granted to use, copy, modify, merge, publish,
-distribute, sublicense or sell any part of it, or to create derivative works,
-without prior written permission from the copyright holder. Rights granted by
-the hosting platform's terms of service are not affected.
+This software is proprietary. "The software" means the source code in this
+repository and every published build of it, including container images.
+
+You may view the source and download the software. Downloading it does not give
+you permission to run it.
+
+You may not run or otherwise use the software, for any purpose, personal or
+commercial, unless the copyright holder has given you written permission or sold
+you a licence. Without the same permission you may not copy, modify, merge,
+publish, distribute, sublicense or sell any part of it, or create derivative
+works from it.
+
+To ask for permission or buy a licence, open an issue at
+https://github.com/metril/whatsit/issues.
+
+Rights granted by the hosting platform's terms of service are not affected.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM,

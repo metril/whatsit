@@ -40,6 +40,7 @@ RUN useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin app \
 
 COPY --from=backend /opt/venv /opt/venv
 COPY --from=frontend /fe/dist /app/static
+COPY LICENSE /app/LICENSE
 ARG VERSION=
 ARG REVISION=
 LABEL org.opencontainers.image.title="whatsit" \
