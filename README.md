@@ -13,7 +13,13 @@ and links Paperless-ngx documents to the items they belong to.
 
 Requires Homebox 0.27 or later.
 
+> **You need permission to run whatsit.** It is proprietary software. Anyone can download
+> it, but you may only run it with the owner's written permission or a purchased licence.
+> To ask for either, [open an issue](https://github.com/metril/whatsit/issues).
+
 ## Run it
+
+These steps are for people who have permission or a licence.
 
 ```sh
 cp docker/compose.example.yml compose.yml   # pins a version; edit if you like
@@ -90,4 +96,5 @@ a breaking change raises the minor version.
 
 ## Licence
 
-Proprietary, all rights reserved. See [LICENSE](LICENSE).
+Proprietary, all rights reserved. Downloading is allowed; running it needs written
+permission or a purchased licence. See [LICENSE](LICENSE).
