@@ -3,7 +3,15 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 Provider = Literal["anthropic", "openai", "gemini", "ollama", "openai_compat"]
 
@@ -457,5 +465,9 @@ class DraftsOut(BaseModel):
 class HandDraftIn(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    name: Annotated[str, Field(min_length=1, max_length=200)]
+    name: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=200),
+        AfterValidator(_encodable),
+    ]
     quantity: Annotated[int, Field(ge=1, le=9999)] = 1

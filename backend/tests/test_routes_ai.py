@@ -201,10 +201,15 @@ async def test_read_again_and_read_everything(hb):
 
 async def test_hand_draft_is_validated_and_shown(hb):
     sid, gid, pid = await shoot(hb)
-    for body in ({"name": "", "quantity": 1}, {"name": "x", "quantity": 0}, {"name": "x", "z": 1}):
+    for body in (
+        {"name": "", "quantity": 1},
+        {"name": "  ", "quantity": 1},
+        {"name": "x", "quantity": 0},
+        {"name": "x", "z": 1},
+    ):
         r = await hb.client.post(f"/api/v1/groups/{gid}/drafts", json=body)
         assert r.status_code == 422
-    r = await hb.client.post(f"/api/v1/groups/{gid}/drafts", json={"name": "<b>Box</b>"})
+    r = await hb.client.post(f"/api/v1/groups/{gid}/drafts", json={"name": " <b>Box</b> "})
     assert r.status_code == 201 and r.json()["name"] == "<b>Box</b>" and r.json()["quantity"] == 1
     got = (await hb.client.get(f"/api/v1/sessions/{sid}/drafts")).json()
     assert got["groups"][gid]["state"] == "done"  # a person's draft: nothing for AI to do
