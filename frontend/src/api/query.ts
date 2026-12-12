@@ -13,7 +13,7 @@ export function createQueryClient(): QueryClient {
   // After a 401 the server decides what comes next (sign-in, or setup before sign-in exists).
   hooks.onUnauthorized = () => {
     client.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" });
-    void client.invalidateQueries({ queryKey: ["me"] });
+    void client.resetQueries({ queryKey: ["me"] });
   };
   return client;
 }

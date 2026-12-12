@@ -30,6 +30,13 @@ function Panel({ service, conn, admin }: { service: ConnService; conn: Conn; adm
   const heading = useRef<HTMLHeadingElement>(null);
   const [said, setSaid] = useState<"connected" | "disconnected" | null>(null);
 
+  // Only if focus was lost or is still in this panel: never pull it away from something else the person moved to.
+  function moveFocus() {
+    const at = document.activeElement;
+    const panel = heading.current?.closest("section");
+    if (at === document.body || (panel && panel.contains(at))) heading.current?.focus();
+  }
+
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (connect.state.status === "busy") return;
@@ -40,7 +47,7 @@ function Panel({ service, conn, admin }: { service: ConnService; conn: Conn; adm
       setToken("");
       setSaid("connected");
       await client.invalidateQueries({ queryKey: ["connections"] });
-      heading.current?.focus(); // the form that had focus is gone
+      moveFocus(); // the form that had focus is gone
     } else {
       setFailure(done.value.message);
     }
@@ -51,7 +58,7 @@ function Panel({ service, conn, admin }: { service: ConnService; conn: Conn; adm
     if (!done) return;
     setSaid("disconnected");
     await client.invalidateQueries({ queryKey: ["connections"] });
-    heading.current?.focus();
+    moveFocus();
   }
 
   return (

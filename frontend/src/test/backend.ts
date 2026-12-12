@@ -56,6 +56,10 @@ export interface Backend {
   connectionsStatus: number;
   /** Status the logout route answers with; 204 signs out. */
   logoutStatus: number;
+  /** When set, AI and label maker tests fail with this status. */
+  testStatus: number;
+  /** When set, the OIDC test answers with this error. */
+  oidcError: { status: number; code: string; message: string } | null;
   /** What /auth/me says once signed out (setup mode before OIDC is active). */
   afterLogout: Me;
   calls: Call[];
@@ -86,8 +90,9 @@ function apply(s: Settings, changes: SettingsIn) {
 /** A small in-memory stand-in for the API, recording every call. */
 export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "connections">> = {}): Backend {
   const calls: Call[] = [];
-  const gates = new Map<string, Promise<void>>();
-  const wait = (key: string) => gates.get(key);
+  // Each hold() delays the next matching call; calls after the held ones go straight through.
+  const gates = new Map<string, Promise<void>[]>();
+  const wait = (key: string) => gates.get(key)?.shift();
   const b: Backend = {
     me: init.me ?? { state: "signed_in", user: admin },
     settings: init.settings ?? configuredSettings(),
@@ -101,11 +106,13 @@ export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "con
     saveError: null,
     connectionsStatus: 200,
     logoutStatus: 204,
+    testStatus: 200,
+    oidcError: null,
     afterLogout: { state: "signed_out", user: null },
     calls,
     hold(key) {
       let release = () => {};
-      gates.set(key, new Promise<void>((resolve) => (release = resolve)));
+      gates.set(key, [...(gates.get(key) ?? []), new Promise<void>((resolve) => (release = resolve))]);
       return release;
     },
     count: (method, path) => calls.filter((c) => c.method === method && c.path === path),
@@ -135,10 +142,16 @@ export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "con
     }),
     http.post(`${base}/auth/oidc-test`, async ({ request }) => {
       await rec(request, "/auth/oidc-test");
-      await wait("POST /auth/oidc-test");
+      const gate = wait("POST /auth/oidc-test");
+      await gate;
+      if (b.oidcError) return HttpResponse.json({ error: b.oidcError }, { status: b.oidcError.status });
       return HttpResponse.json({ authorize_url: "https://id.example.com/authorize?x=1" });
     }),
-    http.get(`${base}/settings`, () => HttpResponse.json(b.settings)),
+    http.get(`${base}/settings`, async () => {
+      const snapshot = structuredClone(b.settings); // what the server knew when the request arrived
+      await wait("GET /settings");
+      return HttpResponse.json(snapshot);
+    }),
     http.put(`${base}/settings`, async ({ request }) => {
       await rec(request, "/settings");
       await wait("PUT /settings");
@@ -149,6 +162,7 @@ export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "con
     http.post(`${base}/settings/test/:service`, async ({ request, params }) => {
       await rec(request, `/settings/test/${String(params.service)}`);
       await wait(`POST /settings/test/${String(params.service)}`);
+      if (b.testStatus !== 200) return HttpResponse.json({ error: { code: "server_error", message: "The test could not run." } }, { status: b.testStatus });
       return HttpResponse.json(b.testResult);
     }),
     http.get(`${base}/me/connections`, () => {

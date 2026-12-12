@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { api } from "../../api/client.ts";
 import type { Provider, Settings, SettingsIn } from "../../api/types.ts";
 import { Field, SelectField } from "../../components/Field.tsx";
@@ -18,6 +19,19 @@ const PROVIDERS: [Provider, string][] = [
   ["ollama", "Ollama"],
   ["openai_compat", "OpenAI-compatible server"],
 ];
+
+/** Which draft feeds which settings field. */
+const DRAFT_OF: Partial<Record<keyof SettingsIn, keyof Drafts>> = {
+  ai_provider: "provider",
+  ai_model: "model",
+  monthly_limit_usd: "limit",
+  anthropic_key: "anthropic_key",
+  openai_key: "openai_key",
+  gemini_key: "gemini_key",
+  compat_key: "compat_key",
+  ollama_url: "ollama_url",
+  compat_url: "compat_url",
+};
 
 interface Drafts {
   provider: Provider | "";
@@ -41,6 +55,8 @@ export function AiSection({ settings }: { settings: Settings }) {
   const ollama = draft.ollama_url ?? ai.ollama_url ?? "";
   const compat = draft.compat_url ?? ai.compat_url ?? "";
   const parsed = parseLimit(limit);
+  // Rises on every save that touches an address or key, so earlier test results stop applying.
+  const [revision, setRevision] = useState(0);
 
   // Only the fields of the service on screen are saved; a pending change on another one is left alone.
   const changes: SettingsIn = only({
@@ -56,7 +72,7 @@ export function AiSection({ settings }: { settings: Settings }) {
   });
   const dirty = Object.keys(changes).length > 0;
   const blocked = !provider ? "Choose a service to test it." : dirty ? "Save your changes to test them." : null;
-  const scope = [provider, ai.provider, ai.ollama_url, ai.compat_url, ai.anthropic_key.set, ai.openai_key.set, ai.gemini_key.set, ai.compat_key.set].join("|");
+  const scope = [provider, revision, ai.provider, ai.ollama_url, ai.compat_url].join("|");
   const test = useTester(() => api.testService(provider as Provider), scope, blocked);
 
   function chooseProvider(next: Provider | "") {
@@ -72,9 +88,14 @@ export function AiSection({ settings }: { settings: Settings }) {
         invalid={!parsed.ok}
         warnings={addressWarnings(ai, changes)}
         onSave={async () => {
-          const sent = { ...draft };
+          // Only what was submitted is settled; typing for a service that isn't shown stays put.
+          const sent: Partial<Drafts> = {};
+          for (const [field, key] of Object.entries(DRAFT_OF) as [keyof SettingsIn, keyof Drafts][]) {
+            if (field in changes && key in draft) Object.assign(sent, { [key]: draft[key] });
+          }
           await save(changes);
           settle(sent);
+          if (Object.keys(changes).some((k) => k.endsWith("_key") || k.endsWith("_url"))) setRevision((r) => r + 1);
         }}
         actions={test.button}
         after={test.notice}

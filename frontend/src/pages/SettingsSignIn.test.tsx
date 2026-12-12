@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { nav } from "../lib/nav.ts";
 import { fakeBackend } from "../test/backend.ts";
-import { renderApp, settle } from "../test/utils.tsx";
+import { isOff, renderApp, settle } from "../test/utils.tsx";
 
 const section = async (name: string) => within(await screen.findByRole("region", { name }));
 
@@ -130,5 +130,49 @@ describe("Settings: values survive a failed OIDC test", () => {
     const si = await section("Sign-in");
     expect(si.getByLabelText("Issuer address")).toHaveValue("https://id.example.com");
     await waitFor(() => expect(sessionStorage.length).toBe(0));
+  });
+});
+
+describe("Settings: OIDC attempts and hints", () => {
+  it("a late failure after Cancel shows nothing and does not clear a second attempt's busy state", async () => {
+    const b = fakeBackend();
+    b.oidcError = { status: 502, code: "oidc_unavailable", message: "Provider unreachable." };
+    const first = b.hold("POST /auth/oidc-test");
+    const second = b.hold("POST /auth/oidc-test");
+    renderApp("/settings");
+    const { user, si, dialog } = await fillAndAsk();
+    await user.click(within(dialog).getByRole("button", { name: "Continue" }));
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await user.click(si.getByRole("button", { name: "Test sign-in" }));
+    const again = within(await screen.findByRole("dialog")).getByRole("button", { name: "Continue" });
+    await user.click(again);
+    expect(isOff(again)).toBe(true);
+    first();
+    await settle();
+    expect(screen.queryByText("Provider unreachable.")).not.toBeInTheDocument();
+    expect(isOff(again)).toBe(true);
+    second();
+    expect(await si.findByText("Provider unreachable.")).toBeInTheDocument();
+  });
+
+  it("asks for the secret again only if one was typed, or the saved one can't be used", async () => {
+    fakeBackend();
+    const go = vi.spyOn(nav, "to").mockImplementation(() => {});
+    const first = renderApp("/settings");
+    const user = userEvent.setup();
+    const si = await section("Sign-in");
+    await user.clear(si.getByLabelText("Admin group"));
+    await user.type(si.getByLabelText("Admin group"), "staff");
+    await user.click(si.getByRole("button", { name: "Test sign-in" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(go).toHaveBeenCalled());
+    first.unmount();
+    fakeBackend();
+    renderApp("/settings?oidc_test=error&message=failed");
+    const again = await section("Sign-in");
+    await waitFor(() => expect(again.getByLabelText("Admin group")).toHaveValue("staff"));
+    expect(again.queryByText(/Enter the client secret again/)).not.toBeInTheDocument();
+    expect(again.getByRole("button", { name: "Test sign-in" })).toBeEnabled();
+    go.mockRestore();
   });
 });

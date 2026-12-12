@@ -135,3 +135,20 @@ describe("Connections: focus, announcements, failures", () => {
     expect(within(screen.getByRole("region", { name: "Paperless" })).getByLabelText("API token")).toHaveValue("typed-token");
   });
 });
+
+describe("Connections: focus is not stolen", () => {
+  it("finishing a connect leaves focus alone when it moved to another field", async () => {
+    const b = fakeBackend();
+    const release = b.hold("PUT /me/connections/homebox");
+    renderApp("/connections");
+    const user = userEvent.setup();
+    const homebox = await screen.findByRole("region", { name: "Homebox" });
+    await user.type(within(homebox).getByLabelText("API key"), "k");
+    await user.click(within(homebox).getByRole("button", { name: "Connect" }));
+    const other = within(screen.getByRole("region", { name: "Paperless" })).getByLabelText("API token");
+    await user.click(other);
+    release();
+    await within(homebox).findByText("ada");
+    expect(other).toHaveFocus();
+  });
+});

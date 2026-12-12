@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { api } from "../../api/client.ts";
 import type { Settings, SettingsIn } from "../../api/types.ts";
 import { Field } from "../../components/Field.tsx";
@@ -24,8 +25,9 @@ export function LabelMakerSection({ settings }: { settings: Settings }) {
     labelmaker_key: secretChange(draft.labelmaker_key),
   });
   const dirty = Object.keys(changes).length > 0;
+  const [revision, setRevision] = useState(0); // rises on every save, so an earlier test result stops applying
   const blocked = dirty ? "Save your changes to test them." : null;
-  const scope = `${settings.labelmaker_url}|${settings.labelmaker_key.set}`;
+  const scope = `${settings.labelmaker_url}|${revision}`;
   const test = useTester(() => api.testService("labelmaker"), scope, blocked);
   return (
     <Section title="Label maker" intro="The label printing service that makes your labels.">
@@ -33,9 +35,12 @@ export function LabelMakerSection({ settings }: { settings: Settings }) {
         dirty={dirty}
         warnings={addressWarnings(settings, changes)}
         onSave={async () => {
-          const sent = { ...draft };
+          const sent: Partial<Drafts> = {};
+          if ("labelmaker_url" in changes && "labelmaker_url" in draft) sent.labelmaker_url = draft.labelmaker_url;
+          if ("labelmaker_key" in changes && "labelmaker_key" in draft) sent.labelmaker_key = draft.labelmaker_key;
           await save(changes);
           settle(sent);
+          setRevision((r) => r + 1);
         }}
         actions={test.button}
         after={test.notice}

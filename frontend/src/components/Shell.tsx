@@ -45,7 +45,8 @@ export function Shell({ user }: { user: User }) {
       }
     }
     client.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" });
-    await client.invalidateQueries({ queryKey: ["me"] });
+    // Reset, not invalidate: if the state can't be read now, the screen must say so, not keep showing the old one.
+    await client.resetQueries({ queryKey: ["me"] });
     setBusy(false);
   }
   return (

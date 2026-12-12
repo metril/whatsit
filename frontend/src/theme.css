@@ -66,13 +66,14 @@ button, input, select, textarea { font: inherit; color: inherit; }
   font-weight: 650; line-height: 1.2; text-decoration: none; cursor: pointer;
   transition: background-color .15s, transform .1s;
 }
-.btn:hover:not(:disabled) { background: var(--line); }
+.btn:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--line); }
 .btn:active:not(:disabled) { transform: translateY(1px); }
-.btn:disabled { background: var(--field); color: var(--muted); border-color: var(--line); cursor: not-allowed; }
-.btn-quiet:disabled, .btn-danger:disabled { background: transparent; border-color: transparent; }
+.btn:disabled, .btn[aria-disabled="true"] { background: var(--field); color: var(--muted); border-color: var(--line); cursor: not-allowed; }
+.btn-quiet:disabled, .btn-danger:disabled, .btn-quiet[aria-disabled="true"], .btn-danger[aria-disabled="true"] { background: transparent; border-color: transparent; }
 .btn[aria-busy="true"] { cursor: progress; opacity: .75; }
+.btn-primary[aria-busy="true"] { background: var(--accent); color: var(--on-accent); border-color: transparent; }
 .btn-primary { background: var(--accent); color: var(--on-accent); }
-.btn-primary:hover:not(:disabled) { background: var(--accent); filter: brightness(.92); }
+.btn-primary:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--accent); filter: brightness(.92); }
 .btn-quiet { background: transparent; padding-inline: 12px; text-decoration: underline; text-underline-offset: 3px; }
 .btn-quiet:hover:not(:disabled) { background: var(--field); }
 .btn-danger { background: transparent; border-color: var(--accent); color: var(--accent); }

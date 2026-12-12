@@ -95,6 +95,16 @@ describe("sign out", () => {
     expect(await screen.findByLabelText("Setup code")).toBeInTheDocument();
   });
 
+  it("if the state can't be read after sign-out, offers Retry instead of the signed-in screen", async () => {
+    fakeBackend();
+    renderApp();
+    const button = (await screen.findAllByRole("button", { name: "Sign out" }))[0];
+    server.use(http.get("/api/v1/auth/me", () => HttpResponse.error()));
+    await userEvent.click(button);
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /Hello/ })).not.toBeInTheDocument();
+  });
+
   it("a failed sign-out says so and stays signed in", async () => {
     const b = fakeBackend();
     b.logoutStatus = 500;

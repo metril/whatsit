@@ -118,7 +118,7 @@ function Oidc({ settings, publicUrl, restored }: { settings: Settings; publicUrl
       admin_group: group.trim(),
     };
     if (typed) body.client_secret = typed;
-    oidcStash.save({ issuer: body.issuer, clientId: body.client_id, group: body.admin_group });
+    oidcStash.save({ issuer: body.issuer, clientId: body.client_id, group: body.admin_group, typedSecret: typed !== "" });
     const done = await start.run(() => api.oidcTest(body));
     if (mine !== attempt.current) return;
     if (done) {
@@ -132,9 +132,10 @@ function Oidc({ settings, publicUrl, restored }: { settings: Settings; publicUrl
     e.preventDefault();
     if (ready) setAsking(true);
   }
+  // Asked for again only when the saved secret can't be used, or one had been typed and was not kept.
   const secretHint = !canKeepSaved && o.client_secret.set
     ? "Enter the client secret again: the issuer or client ID changed."
-    : restored
+    : restored?.typedSecret
       ? "Enter the client secret again. It is never kept."
       : undefined;
   return (

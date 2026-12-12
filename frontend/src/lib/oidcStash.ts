@@ -4,6 +4,8 @@ export interface OidcValues {
   issuer: string;
   clientId: string;
   group: string;
+  /** Only whether a new secret had been typed; the secret itself is never kept. */
+  typedSecret: boolean;
 }
 
 /**
@@ -22,7 +24,7 @@ export const oidcStash = {
     try {
       const raw = sessionStorage.getItem(KEY);
       const v = raw ? (JSON.parse(raw) as Partial<OidcValues>) : null;
-      return v && typeof v.issuer === "string" && typeof v.clientId === "string" && typeof v.group === "string" ? (v as OidcValues) : null;
+      return v && typeof v.issuer === "string" && typeof v.clientId === "string" && typeof v.group === "string" ? { ...(v as OidcValues), typedSecret: v.typedSecret === true } : null;
     } catch {
       return null;
     }

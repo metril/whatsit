@@ -14,7 +14,10 @@ export function useSaveSettings() {
     const run = previous
       .catch(() => {})
       .then(async () => {
-        client.setQueryData(["settings"], await api.saveSettings(changes));
+        const saved = await api.saveSettings(changes);
+        // A read that started before this save must not land after it and bring the old values back.
+        await client.cancelQueries({ queryKey: ["settings"] });
+        client.setQueryData(["settings"], saved);
       });
     queues.set(client, run);
     return run;

@@ -39,7 +39,7 @@ export function SaveForm({ dirty, invalid, warnings = [], onSave, actions, after
     <form className="form" onSubmit={submit} noValidate>
       {children}
       <div className="row">
-        <Button type="submit" variant="primary" busy={busy} disabled={!dirty || invalid}>
+        <Button type="submit" variant="primary" busy={busy} unavailable={!dirty || invalid}>
           {busy ? "Saving…" : "Save"}
         </Button>
         {actions}

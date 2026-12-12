@@ -23,3 +23,6 @@ export function renderApp(route = "/") {
 
 /** Lets pending requests and timers finish inside act, for "nothing should happen" checks. */
 export const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+
+/** Buttons that must keep focus use aria-disabled instead of disabled. */
+export const isOff = (el: HTMLElement) => el.getAttribute("aria-disabled") === "true";

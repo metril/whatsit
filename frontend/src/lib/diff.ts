@@ -21,10 +21,13 @@ export function only<T extends Record<string, unknown>>(fields: T): Partial<T> {
   return Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)) as Partial<T>;
 }
 
-/** An amount like 5 or 12.50. Empty means no limit; anything else is an error, never a silent clear. */
+/**
+ * An amount like 5, 12.50 or 12,50. A comma is a decimal mark only before one or two digits, so
+ * 1,250 stays an error rather than being read as 1.25 or 1250. Empty means no limit.
+ */
 export function parseLimit(text: string): { ok: true; value: number | null } | { ok: false } {
   const t = text.trim();
   if (t === "") return { ok: true, value: null };
-  if (!/^\d+(\.\d{1,2})?$/.test(t)) return { ok: false };
-  return { ok: true, value: Number(t) };
+  if (!/^\d+(?:[.,]\d{1,2})?$/.test(t)) return { ok: false };
+  return { ok: true, value: Number(t.replace(",", ".")) };
 }
