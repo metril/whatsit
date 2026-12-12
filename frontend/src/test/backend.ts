@@ -1,5 +1,5 @@
 import { http, HttpResponse } from "msw";
-import type { Connections, Me, Settings, SettingsIn, TestResult, User } from "../api/types.ts";
+import type { Collection, Connections, Me, Place, PlaceIn, Settings, SettingsIn, TestResult, User } from "../api/types.ts";
 import { server } from "./server.ts";
 
 export const admin: User = { id: 1, name: "Ada Admin", email: "ada@example.com", is_admin: true };
@@ -66,6 +66,12 @@ export interface Backend {
   /** Makes the matching route wait until the returned function is called. */
   hold(key: string): () => void;
   count(method: string, path: string): Call[];
+  collections: Collection[];
+  stale: boolean;
+  /** Places by collection id. */
+  places: Record<string, Place[]>;
+  /** When set, creating a place answers with this error. */
+  placeError: { status: number; code: string; message: string } | null;
 }
 
 const secretKeys: Record<string, (s: Settings) => { set: boolean }> = {
@@ -97,8 +103,8 @@ export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "con
     me: init.me ?? { state: "signed_in", user: admin },
     settings: init.settings ?? configuredSettings(),
     connections: init.connections ?? {
-      homebox: { server_configured: true, connected: false, account: null },
-      paperless: { server_configured: true, connected: false, account: null },
+      homebox: { server_configured: true, connected: false, account: null, needs_reconnect: false },
+      paperless: { server_configured: true, connected: false, account: null, needs_reconnect: false },
     },
     setupCode: "123456",
     connectResult: { ok: true, message: "Connected as ada" },
@@ -116,6 +122,10 @@ export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "con
       return release;
     },
     count: (method, path) => calls.filter((c) => c.method === method && c.path === path),
+    collections: [{ id: "c0000000-0000-4000-8000-000000000001", name: "Home" }],
+    stale: false,
+    places: {},
+    placeError: null,
   };
   const rec = async (request: Request, path: string) => {
     const text = await request.clone().text();
@@ -173,18 +183,48 @@ export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "con
       if (b.connectionsStatus !== 200) return HttpResponse.json({ error: { code: "server_error", message: "Connections are unavailable." } }, { status: b.connectionsStatus });
       return HttpResponse.json(b.connections);
     }),
+    http.get(`${base}/collections`, async () => {
+      await wait("GET /collections");
+      return HttpResponse.json({ collections: b.collections, stale: b.stale });
+    }),
+    http.get(`${base}/collections/:cid/places`, async ({ params }) => {
+      const cid = String(params.cid);
+      calls.push({ method: "GET", path: `/collections/${cid}/places`, body: undefined });
+      await wait("GET /places");
+      if (!b.collections.some((c) => c.id === cid))
+        return HttpResponse.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 });
+      return HttpResponse.json(structuredClone(b.places[cid] ?? []));
+    }),
+    http.post(`${base}/collections/:cid/places`, async ({ request, params }) => {
+      const cid = String(params.cid);
+      await rec(request, `/collections/${cid}/places`);
+      await wait("POST /places");
+      if (b.placeError) return HttpResponse.json({ error: b.placeError }, { status: b.placeError.status });
+      const body = calls.at(-1)!.body as PlaceIn;
+      const made: Place = { id: `p${(b.places[cid]?.length ?? 0) + 100}-0000-4000-8000-000000000000`, name: body.name, children: [] };
+      const tree = (b.places[cid] ??= []);
+      const find = (level: Place[]): Place | undefined => {
+        for (const p of level) {
+          if (p.id === body.parent_id) return p;
+          const hit = find(p.children);
+          if (hit) return hit;
+        }
+      };
+      (body.parent_id ? (find(tree)?.children ?? tree) : tree).push(made);
+      return HttpResponse.json(made, { status: 201 });
+    }),
     http.put(`${base}/me/connections/:service`, async ({ request, params }) => {
       const service = params.service as "homebox" | "paperless";
       await rec(request, `/me/connections/${service}`);
       await wait(`PUT /me/connections/${service}`);
-      if (b.connectResult.ok) b.connections[service] = { server_configured: true, connected: true, account: "ada" };
+      if (b.connectResult.ok) b.connections[service] = { server_configured: true, connected: true, account: "ada", needs_reconnect: false };
       return HttpResponse.json(b.connectResult);
     }),
     http.delete(`${base}/me/connections/:service`, async ({ request, params }) => {
       const service = params.service as "homebox" | "paperless";
       await rec(request, `/me/connections/${service}`);
       await wait(`DELETE /me/connections/${service}`);
-      b.connections[service] = { server_configured: true, connected: false, account: null };
+      b.connections[service] = { server_configured: true, connected: false, account: null, needs_reconnect: false };
       return new HttpResponse(null, { status: 204 });
     }),
   );

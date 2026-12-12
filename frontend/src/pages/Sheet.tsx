@@ -1,0 +1,291 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import type { KeyboardEvent } from "react";
+import { Link, useParams } from "react-router-dom";
+import { api, ApiError } from "../api/client.ts";
+import { undoWindow, useSession } from "../api/query.ts";
+import type { Group, Photo, User } from "../api/types.ts";
+import { loadPrefs, savePrefs } from "../capture/shoot.ts";
+import { Button } from "../components/Button.tsx";
+import { Frame, Picture } from "../components/Frame.tsx";
+import { PhotoViewer } from "../components/PhotoViewer.tsx";
+import type { Shown } from "../components/PhotoViewer.tsx";
+import { Notice } from "../components/Notice.tsx";
+import { PlacePicker } from "../components/PlacePicker.tsx";
+import type { PickedPlace } from "../components/PlacePicker.tsx";
+import { showPath } from "../lib/places.ts";
+
+const WIDE = "(min-width: 900px)";
+function useWide() {
+  const [wide, setWide] = useState(() => window.matchMedia?.(WIDE).matches ?? false);
+  useEffect(() => {
+    const m = window.matchMedia?.(WIDE);
+    if (!m) return;
+    const on = () => setWide(m.matches);
+    m.addEventListener("change", on);
+    return () => m.removeEventListener("change", on);
+  }, []);
+  return wide;
+}
+
+const placeOf = (g: Group) => (g.place_path.length > 0 ? showPath(g.place_path) : null);
+const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+/** What went wrong reading the session, in words, and what can be done about it. */
+function Trouble({ error, hasData, onRetry }: { error: Error; hasData: boolean; onRetry: () => void }) {
+  const e = error instanceof ApiError ? error : null;
+  let text = error.message;
+  let extra: ReactNode = null;
+  if (e?.status === 0) text = hasData ? "No signal. What you see may be out of date; it updates by itself when the signal is back." : "No signal, so this can't be shown. Photos already taken are safe.";
+  else if (e?.code === "homebox_reconnect") {
+    text = "Homebox no longer accepts your key, so this can't be shown.";
+    extra = <Link to="/connections">Reconnect Homebox</Link>;
+  } else if (e?.code === "homebox_unavailable") text = "whatsit can't reach Homebox right now. What you see may be out of date.";
+  else if (e?.status === 404) {
+    text = "That contact sheet isn't here. It may belong to someone else.";
+    extra = <Link to="/">Back to Home</Link>;
+  }
+  return (
+    <div className="problem">
+      <Notice tone={hasData ? "info" : "error"}>{text}</Notice>
+      <div className="row">
+        {e?.status !== 404 && <Button onClick={onRetry}>Try again</Button>}
+        {extra}
+      </div>
+    </div>
+  );
+}
+
+export function Sheet({ user }: { user: User }) {
+  const { sessionId = "" } = useParams();
+  const client = useQueryClient();
+  const q = useSession(sessionId);
+  const wide = useWide();
+  const [picked, setPicked] = useState<string | null>(null); // the selected item's group id
+  const [viewingId, setViewingId] = useState<string | null>(null); // the photo, not its place in the list: a poll can add photos before it
+  const [gone, setGone] = useState<Set<string>>(new Set()); // removed here, hidden at once
+  const [undo, setUndo] = useState<Photo[]>([]);
+  const [undoFailed, setUndoFailed] = useState<Set<string>>(new Set());
+  const [moving, setMoving] = useState<{ group: Group } | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const list = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    const all = timers.current;
+    return () => all.forEach((t) => clearTimeout(t));
+  }, []);
+
+  const session = q.data;
+  const groups = useMemo(
+    () => (session?.groups ?? []).map((g) => ({ ...g, photos: g.photos.filter((p) => !gone.has(p.id)) })).filter((g) => g.photos.length > 0),
+    [session, gone],
+  );
+  const shown: Shown[] = useMemo(
+    () => groups.flatMap((g, i) => g.photos.map((photo, k) => ({ photo, item: i + 1, nth: k + 1, of: g.photos.length, place: placeOf(g) }))),
+    [groups],
+  );
+  const current = Math.max(0, groups.findIndex((g) => g.id === picked));
+  const selected = groups[current];
+  const count = shown.length;
+  const found = viewingId === null ? -1 : shown.findIndex((x) => x.photo.id === viewingId);
+  const viewing = found >= 0 ? found : null;
+  const setViewing = (i: number | null) => setViewingId(i === null ? null : (shown[i]?.photo.id ?? null));
+
+  // After the viewer closes, focus goes back to the frame that is selected now, not the one that opened it.
+  const wasViewing = useRef(false);
+  useEffect(() => {
+    if (viewing === null && wasViewing.current) list.current?.querySelector<HTMLElement>(`[data-frame="${current + 1}"]`)?.focus();
+    wasViewing.current = viewing !== null;
+  }, [viewing, current]);
+
+  function onGridKey(e: KeyboardEvent) {
+    const frames = [...(list.current?.querySelectorAll<HTMLElement>("[data-frame]") ?? [])];
+    if (frames.length === 0) return;
+    const at = Math.max(0, frames.findIndex((f) => f === document.activeElement));
+    const top = frames[0].offsetTop;
+    const cols = Math.max(1, frames.filter((f) => f.offsetTop === top).length);
+    const to: Record<string, number> = { ArrowRight: at + 1, ArrowLeft: at - 1, ArrowDown: at + cols, ArrowUp: at - cols, Home: 0, End: frames.length - 1 };
+    if (!(e.key in to)) return;
+    e.preventDefault();
+    frames[Math.min(frames.length - 1, Math.max(0, to[e.key]))].focus(); // focus selects
+  }
+
+  async function remove(photo: Photo) {
+    setNote(null);
+    setGone((g) => new Set(g).add(photo.id));
+    setViewing(null);
+    try {
+      await api.removePhoto(photo.id);
+    } catch (e) {
+      setGone((g) => {
+        const next = new Set(g);
+        next.delete(photo.id);
+        return next;
+      });
+      return setNote(e instanceof Error ? `That photo wasn't removed. ${e.message}` : "That photo wasn't removed.");
+    }
+    setUndo((u) => [...u, photo]);
+    timers.current.set(
+      photo.id,
+      setTimeout(() => {
+        timers.current.delete(photo.id);
+        setUndo((u) => u.filter((x) => x.id !== photo.id));
+      }, undoWindow.ms),
+    );
+    void client.invalidateQueries({ queryKey: ["session", sessionId] });
+  }
+  async function bringBack(photo: Photo) {
+    clearTimeout(timers.current.get(photo.id)); // while it is being tried, it is not timed out
+    timers.current.delete(photo.id);
+    setUndoFailed((f) => {
+      const next = new Set(f);
+      next.delete(photo.id);
+      return next;
+    });
+    try {
+      await api.restorePhoto(photo.id);
+    } catch {
+      setUndoFailed((f) => new Set(f).add(photo.id)); // stays, with its button, until it works
+      return;
+    }
+    setUndo((u) => u.filter((x) => x.id !== photo.id));
+    setGone((g) => {
+      const next = new Set(g);
+      next.delete(photo.id);
+      return next;
+    });
+    void client.invalidateQueries({ queryKey: ["session", sessionId] });
+  }
+  async function move(p: PickedPlace | null) {
+    const target = moving?.group;
+    setMoving(null);
+    if (!target) return;
+    setNote(null);
+    try {
+      await api.moveGroup(sessionId, target.id, { place_id: p?.id ?? null, place_path: p?.path ?? [] });
+    } catch (e) {
+      setNote(e instanceof Error ? `It wasn't moved. ${e.message}` : "It wasn't moved.");
+    }
+    void client.invalidateQueries({ queryKey: ["session", sessionId] });
+  }
+  async function finish(finished: boolean) {
+    setBusy(true);
+    setNote(null);
+    try {
+      client.setQueryData(["session", sessionId], await api.finishSession(sessionId, finished));
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : "That didn't work. Try again.");
+    }
+    setBusy(false);
+  }
+  function addPhotos() {
+    // The shoot screen puts photos in the collection it remembers: make that this session's.
+    if (session && loadPrefs(user.id).collectionId !== session.collection.id) savePrefs(user.id, { collectionId: session.collection.id, placeId: null, placePath: [] });
+  }
+
+  if (!session) {
+    return (
+      <div className="page">
+        <div className="page-head"><h1>Contact sheet</h1></div>
+        {q.isError ? <Trouble error={q.error} hasData={false} onRetry={() => void q.refetch()} /> : <div className="skeleton" role="status" aria-label="Loading"><div className="bar" /><div className="bar" /></div>}
+      </div>
+    );
+  }
+
+  const movingFor = (s: Shown) => groups.find((g) => g.photos.some((p) => p.id === s.photo.id));
+  return (
+    <div className="page sheet-page">
+      <div className="page-head">
+        <h1>Contact sheet</h1>
+        <p className="lede">
+          {session.collection.name} · {session.created_by} · {when(session.created_at)}
+        </p>
+        <div className="row">
+          <span className="pending-tag">{session.finished ? "Finished" : "Still shooting"}</span>
+          <span className="muted">{count === 0 ? "No photos" : `${count} ${count === 1 ? "photo" : "photos"}, ${groups.length} ${groups.length === 1 ? "item" : "items"}`}</span>
+        </div>
+        <div className="row">
+          <Link className="btn btn-primary" to={`/shoot/${session.id}`} onClick={addPhotos}>Add photos</Link>
+          <Button busy={busy} onClick={() => void finish(!session.finished)}>{session.finished ? "Reopen" : "Finish"}</Button>
+        </div>
+      </div>
+
+      {q.isError && <Trouble error={q.error} hasData onRetry={() => void q.refetch()} />}
+      {note && <Notice tone="error">{note}</Notice>}
+
+      {groups.length === 0 ? (
+        <div className="stack-s sheet-empty">
+          <h2>No photos yet</h2>
+          <p className="lede">Photos appear here as they are shot, on this page or on a phone.</p>
+        </div>
+      ) : (
+        <div className="sheet-layout">
+          <ol className="sheet" aria-label="Items, in the order they were shot" ref={list} onKeyDown={onGridKey}>
+            {groups.map((g, i) => (
+              <Frame
+                key={g.id}
+                n={i + 1}
+                photo={g.photos[0]}
+                extra={g.photos.length - 1}
+                place={placeOf(g)}
+                selected={i === current}
+                tabbable={i === current}
+                onSelect={() => setPicked(g.id)}
+                openOnClick={!wide}
+                polled={q.dataUpdatedAt}
+                onOpen={() => setViewing(shown.findIndex((s) => s.photo.id === g.photos[0].id))}
+              />
+            ))}
+          </ol>
+          {wide && selected && (
+            <section className="sheet-side" aria-label={`Item ${current + 1}`}>
+              <h2>Item {current + 1}</h2>
+              <p className={placeOf(selected) ? "" : "muted"}>{placeOf(selected) ?? "No place yet"}</p>
+              <Button onClick={() => setMoving({ group: selected })}>Move to another place</Button>
+              {selected.photos.map((p, k) => (
+                <figure key={p.id} className="sheet-big">
+                  <div className="film"><div className="film-body sheet-picture"><Picture photo={p} polled={q.dataUpdatedAt} size="view" alt={`Item ${current + 1}, photo ${k + 1} of ${selected.photos.length}`} /></div></div>
+                  <Button variant="danger" onClick={() => void remove(p)} aria-label={`Remove photo ${k + 1} of item ${current + 1}`}>Remove photo</Button>
+                </figure>
+              ))}
+            </section>
+          )}
+        </div>
+      )}
+
+      {undo.length > 0 && (
+        <div className="undo-bar" role="status">
+          {undo.map((p) => (
+            <p key={p.id}>
+              <span>{undoFailed.has(p.id) ? "That photo wasn't brought back." : "Photo removed."}</span>
+              <Button variant="quiet" onClick={() => void bringBack(p)}>{undoFailed.has(p.id) ? "Try again" : "Undo"}</Button>
+            </p>
+          ))}
+        </div>
+      )}
+
+      {viewing !== null && shown[viewing] && (
+        <PhotoViewer
+          shown={shown}
+          polled={q.dataUpdatedAt}
+          index={viewing}
+          onIndex={(i) => {
+            setViewing(i);
+            const g = groups[shown[i].item - 1];
+            if (g) setPicked(g.id);
+          }}
+          onClose={() => setViewing(null)}
+          onRemove={(s) => void remove(s.photo)}
+          onMove={(s) => {
+            const group = movingFor(s);
+            setViewing(null);
+            if (group) setMoving({ group });
+          }}
+        />
+      )}
+      {moving && <PlacePicker collectionId={session.collection.id} value={moving.group.place_id} onPick={(p) => void move(p)} onClose={() => setMoving(null)} />}
+    </div>
+  );
+}

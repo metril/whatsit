@@ -50,6 +50,9 @@ async def _check(url: str, token: str) -> Checked:
         name=NAME,
         credential="token",
         headers={"Authorization": f"Bearer {token}"},
+        # Homebox answers this for a good key whose default collection was deleted.
+        forbidden="Homebox accepted the key, but your default collection no longer exists. "
+        "Choose another default in Homebox, then try again.",
     )
     item = me.get("item") if isinstance(me, dict) else None
     account = (item.get("name") or item.get("email")) if isinstance(item, dict) else None

@@ -88,8 +88,12 @@ async def _metadata(client: StarletteOAuth2App, issuer: str) -> dict[str, Any]:
         if not isinstance(meta.get(key), str) or not meta[key]:
             raise OidcError(f"The provider's discovery document has no {key}.", "unavailable")
     # The browser is sent here, so it must be a web address, not javascript: or similar.
-    parts = urlsplit(meta["authorization_endpoint"])
-    if parts.scheme not in ("http", "https") or not parts.netloc:
+    try:
+        parts = urlsplit(meta["authorization_endpoint"])
+        parts.port  # noqa: B018 - raises for a port that is not a number in 0-65535
+    except ValueError:  # e.g. an unclosed "[" in the host
+        parts = None
+    if parts is None or parts.scheme not in ("http", "https") or not parts.netloc:
         raise OidcError(
             "The provider's authorization_endpoint is not an http or https address.",
             "unavailable",

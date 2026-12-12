@@ -72,6 +72,23 @@ secrets cannot be read, and whatsit refuses to start rather than make a new one.
 `/data` must be on a local filesystem that supports hard links (a Docker volume or a
 local disk). Network shares such as NFS or SMB are not supported.
 
+**Photos.** Every photo is kept in `/data/photos`, one folder per shoot: the original as it
+came from the phone (`.orig`) and two smaller pictures made from it for showing on screen
+(`.view.jpg` and `.thumb.jpg`, re-encoded, with no location or camera data). Only the
+smaller pictures are ever sent to a browser, to AI or to Homebox; the original stays on the
+server. Plan for about 5 MB for each photo, so 1,000 photos need about 5 GB. Back up the
+whole `/data` folder: the database says which photos belong to which shoot, and
+`/data/photos` holds the photos themselves. Making the smaller pictures needs about 0.5 GB
+of memory per worker in the worst case (a very large photo); ordinary photos need far less.
+
+**On the phone.** A phone keeps photos it has taken until the server has them, and sends
+them while whatsit is open: a browser does not upload in the background, so open whatsit
+again after shooting without signal and leave it open until the count of waiting photos is
+gone. Add whatsit to the home screen (in Safari, Share, then Add to Home Screen; in
+Chrome, the menu, then Install app or Add to Home screen) so it opens like an app and the
+browser is less likely to clear what it keeps. Use the same address every time, because
+photos are kept per address.
+
 **Image tags.** `ghcr.io/metril/whatsit` is published for amd64 and arm64 as `X.Y.Z`
 (one release; if a failed publish is re-run, the image is rebuilt from the same
 commit), `X.Y` (the latest patch of a minor), `latest` (the newest release) and
@@ -86,8 +103,10 @@ The container runs as user 1000 and works with a read-only root filesystem
 - Backend (`backend/`): `uv run pytest -n auto`, `uv run ruff check . && uv run ruff format --check .`
 - Frontend (`frontend/`): `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`
 - End to end (`e2e/`): build the image with `docker build -f docker/Dockerfile -t whatsit:e2e .`,
-  then `npm ci && npx playwright install chromium && npx playwright test`. The tests
-  start the image and stub Homebox, Paperless and OIDC servers on free local ports.
+  then `npm ci && npx playwright install chromium webkit && npx playwright test`. The tests
+  start the image and stub Homebox, Paperless and OIDC servers on free local ports. One
+  test also starts a real Homebox (pinned in `e2e/stubs/realHomebox.ts`) and needs Docker;
+  without Docker it is skipped on your machine and fails in CI.
 - Release scripts: `.github/scripts/test-version.sh`
 
 Releases are automatic: a conventional commit message (`feat:`, `fix:`, `feat!:`) on

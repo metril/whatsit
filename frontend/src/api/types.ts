@@ -69,6 +69,8 @@ export interface Conn {
   server_configured: boolean;
   connected: boolean;
   account: string | null;
+  /** Homebox turned the key down (for example it expired): paste a new one. */
+  needs_reconnect: boolean;
 }
 export interface Connections {
   homebox: Conn;
@@ -79,4 +81,63 @@ export type TestService = "anthropic" | "openai" | "gemini" | "ollama" | "openai
 export interface Health {
   status: "ok";
   version: string;
+}
+export interface Collection {
+  id: string;
+  name: string;
+}
+export interface CollectionList {
+  collections: Collection[];
+  /** Homebox couldn't be asked, so an earlier answer (under 12 hours old) is shown. */
+  stale: boolean;
+}
+export interface Place {
+  id: string;
+  name: string;
+  children: Place[];
+}
+export interface PlaceIn {
+  name: string;
+  parent_id: string | null;
+}
+export interface Receipt {
+  id: string;
+  sha256: string;
+  bytes: number;
+}
+export interface Photo {
+  id: string;
+  group_id: string;
+  /** stored: kept, the picture is still being made. ready: can be shown. unreadable: kept, but can't be opened. */
+  state: "stored" | "ready" | "unreadable";
+  width: number | null;
+  height: number | null;
+  taken_at: string;
+  taken_by: string;
+}
+export interface Group {
+  id: string;
+  place_id: string | null;
+  place_path: string[];
+  photos: Photo[];
+}
+export interface Session {
+  id: string;
+  collection: Collection;
+  created_by: string;
+  created_at: string;
+  finished: boolean;
+  groups: Group[];
+}
+export interface SessionSummary {
+  id: string;
+  created_by: string;
+  created_at: string;
+  finished: boolean;
+  photo_count: number;
+  cover_photo_id: string | null;
+}
+export interface GroupIn {
+  place_id: string | null;
+  place_path: string[];
 }

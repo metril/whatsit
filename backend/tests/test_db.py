@@ -3,8 +3,10 @@ import sqlite3
 import subprocess
 import sys
 
+import aiosqlite
 import pytest
 
+from whatsit import db as db_module
 from whatsit.db import Database
 
 
@@ -15,7 +17,7 @@ async def test_migrations_apply_once(tmp_path):
     await db.close()
     db = await Database.open(path)  # second open must not re-run or wipe anything
     rows = await db.fetchall("SELECT version FROM schema_migrations")
-    assert [r["version"] for r in rows] == [1]
+    assert [r["version"] for r in rows] == [1, 2, 3]
     assert (await db.fetchone("SELECT value FROM settings WHERE key='k'"))["value"] == "v"
     await db.close()
 
@@ -110,3 +112,179 @@ async def test_database_from_a_newer_version_is_refused(tmp_path):
     # nothing was touched and a matching release still opens it
     (mig / "0002_b.sql").write_text("CREATE TABLE b (x);")
     await (await Database.open(path, mig)).close()
+
+
+_PARENT = "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);"
+_CHILD = (
+    "CREATE TABLE notes (id INTEGER PRIMARY KEY, "
+    "user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE);"
+    "INSERT INTO users VALUES (1, 'a'), (2, 'b');"
+    "INSERT INTO notes VALUES (1, 1), (2, 2);"
+)
+
+
+def _migrations(tmp_path, *files):
+    mig = tmp_path / "m"
+    mig.mkdir(exist_ok=True)
+    for name, sql in files:
+        (mig / name).write_text(sql)
+    return mig
+
+
+async def test_rebuilding_a_parent_table_keeps_children(tmp_path):
+    mig = _migrations(tmp_path, ("0001_a.sql", _PARENT + _CHILD))
+    path = tmp_path / "t.db"
+    await (await Database.open(path, mig)).close()
+    _migrations(
+        tmp_path,
+        (
+            "0002_rebuild.sql",
+            "CREATE TABLE users_new (id INTEGER PRIMARY KEY, name TEXT, extra TEXT);"
+            "INSERT INTO users_new (id, name) SELECT id, name FROM users;"
+            "DROP TABLE users;"
+            "ALTER TABLE users_new RENAME TO users;",
+        ),
+    )
+    db = await Database.open(path, mig)
+    assert len(await db.fetchall("SELECT * FROM notes")) == 2
+    assert await db.fetchone("SELECT extra FROM users")
+    await db.close()
+
+
+async def test_migration_leaving_orphans_is_rolled_back(tmp_path):
+    mig = _migrations(tmp_path, ("0001_a.sql", _PARENT + _CHILD))
+    path = tmp_path / "t.db"
+    await (await Database.open(path, mig)).close()
+    _migrations(tmp_path, ("0002_bad.sql", "CREATE TABLE z (x);DELETE FROM users WHERE id=1;"))
+    with pytest.raises(RuntimeError, match="foreign key"):
+        await Database.open(path, mig)
+    (mig / "0002_bad.sql").unlink()
+    db = await Database.open(path, mig)
+    assert [r["version"] for r in await db.fetchall("SELECT version FROM schema_migrations")] == [1]
+    assert await db.fetchone("SELECT 1 FROM sqlite_master WHERE name='z'") is None
+    assert len(await db.fetchall("SELECT * FROM users")) == 2
+    await db.close()
+
+
+async def test_foreign_keys_on_after_migrating(tmp_path):
+    mig = _migrations(tmp_path, ("0001_a.sql", _PARENT + _CHILD))
+    db = await Database.open(tmp_path / "t.db", mig)
+    assert (await db.fetchone("PRAGMA foreign_keys"))[0] == 1
+    await db.close()
+
+
+@pytest.mark.parametrize("failure", ["orphans", "sql error"])
+async def test_foreign_keys_on_after_a_failed_migration(tmp_path, failure):
+    sql = (
+        "DELETE FROM users WHERE id=1;" if failure == "orphans" else "INSERT INTO nope VALUES (1);"
+    )
+    mig = _migrations(tmp_path, ("0001_a.sql", _PARENT + _CHILD), ("0002_bad.sql", sql))
+    conn = await aiosqlite.connect(str(tmp_path / "t.db"), isolation_level=None)
+    conn.row_factory = aiosqlite.Row
+    await conn.execute("PRAGMA foreign_keys=ON")
+    db = Database(conn)
+    with pytest.raises((RuntimeError, sqlite3.OperationalError)):
+        await db._migrate(mig)
+    assert (await (await conn.execute("PRAGMA foreign_keys")).fetchone())[0] == 1
+    await conn.close()
+
+
+async def _open_raw(tmp_path):
+    conn = await aiosqlite.connect(str(tmp_path / "t.db"), isolation_level=None)
+    conn.row_factory = aiosqlite.Row
+    return conn
+
+
+async def test_foreign_keys_that_stay_off_stop_startup(tmp_path):
+    mig = _migrations(tmp_path, ("0001_a.sql", _PARENT + _CHILD))
+    conn = await _open_raw(tmp_path)
+    real = conn.execute
+
+    async def execute(sql, *args):
+        # The pragma is silently ignored, as it is inside an open transaction.
+        return await real("SELECT 1" if sql == "PRAGMA foreign_keys=ON" else sql, *args)
+
+    conn.execute = execute
+    with pytest.raises(RuntimeError, match="could not be switched back on"):
+        await Database(conn)._migrate(mig)
+    await conn.close()
+
+
+async def test_cancel_while_foreign_keys_are_switched_back_on(tmp_path):
+    mig = _migrations(tmp_path, ("0001_a.sql", _PARENT + _CHILD))
+    conn = await _open_raw(tmp_path)
+    real = conn.execute
+    pending = asyncio.Event()
+
+    async def execute(sql, *args):
+        if sql == "PRAGMA foreign_keys=ON":
+            pending.set()
+            await asyncio.sleep(0.05)
+        return await real(sql, *args)
+
+    conn.execute = execute
+    task = asyncio.ensure_future(Database(conn)._migrate(mig))
+    await pending.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert (await (await real("PRAGMA foreign_keys")).fetchone())[0] == 1  # it finished
+    await conn.close()
+
+
+async def test_existing_orphans_stop_a_migration_before_it_starts(tmp_path):
+    mig = _migrations(tmp_path, ("0001_a.sql", _PARENT + _CHILD))
+    path = tmp_path / "t.db"
+    await (await Database.open(path, mig)).close()
+    raw = sqlite3.connect(path)  # damage made outside whatsit
+    raw.execute("DELETE FROM users WHERE id=1")
+    raw.commit()
+    raw.close()
+    _migrations(tmp_path, ("0002_c.sql", "CREATE TABLE z (x);"))
+    with pytest.raises(RuntimeError, match="already has rows") as exc:
+        await Database.open(path, mig)
+    message = str(exc.value)
+    assert "1 in notes (parent users)" in message and "upgrade 2 was not started" in message
+    assert "'a'" not in message and "'b'" not in message  # no row contents
+
+
+async def test_orphans_from_an_upgrade_are_named_as_its_fault(tmp_path):
+    mig = _migrations(tmp_path, ("0001_a.sql", _PARENT + _CHILD))
+    path = tmp_path / "t.db"
+    await (await Database.open(path, mig)).close()
+    _migrations(tmp_path, ("0002_bad.sql", "DELETE FROM users WHERE id=1;"))
+    with pytest.raises(RuntimeError, match="upgrade 2 left rows") as exc:
+        await Database.open(path, mig)
+    assert "1 in notes (parent users)" in str(exc.value)
+
+
+async def test_synchronous_is_full(tmp_path):
+    db = await Database.open(tmp_path / "t.db")
+    assert (await db.fetchone("PRAGMA synchronous"))[0] == 2  # FULL
+    await db.close()
+
+
+async def test_cancel_during_rollback_is_not_lost():
+    started = asyncio.Event()
+    release = asyncio.Event()
+    rolled_back = []
+
+    class Conn:
+        async def execute(self, sql):
+            if sql == "ROLLBACK":
+                started.set()
+                await release.wait()
+                rolled_back.append(True)
+
+    async def work():
+        raise ValueError("original")
+
+    task = asyncio.create_task(db_module._transaction(Conn(), work))
+    await started.wait()
+    task.cancel()
+    await asyncio.sleep(0)
+    assert not task.done()  # still waiting for the rollback to finish
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert rolled_back == [True]

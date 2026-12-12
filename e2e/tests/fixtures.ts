@@ -4,9 +4,12 @@ import { createServer } from "node:net";
 import { promisify } from "node:util";
 import { expect, test as base } from "@playwright/test";
 import { startHomebox } from "../stubs/homebox.ts";
+import type { HomeboxStub } from "../stubs/homebox.ts";
 import type { Stub } from "../stubs/listen.ts";
 import { startOidc } from "../stubs/oidc.ts";
 import { startPaperless } from "../stubs/paperless.ts";
+import { startRealHomebox } from "../stubs/realHomebox.ts";
+import type { RealHomebox } from "../stubs/realHomebox.ts";
 
 const run = promisify(execFile);
 const docker = (...args: string[]) => run("docker", args, { maxBuffer: 16 * 1024 * 1024 });
@@ -16,12 +19,12 @@ const IMAGE = process.env.E2E_IMAGE ?? "whatsit:e2e";
 
 export interface Env {
   url: string;
-  homebox: Stub;
+  homebox: HomeboxStub;
   paperless: Stub;
-  oidc: Stub & { issuer: string };
+  oidc: Stub & { issuer: string; signInAs: (who: "olive" | "bea") => void };
   logs: () => Promise<string>;
   setupCode: () => Promise<string>;
-  restart: () => Promise<void>;
+  restart: (afterStop?: () => void) => Promise<void>;
 }
 
 async function freePort(): Promise<number> {
@@ -36,7 +39,7 @@ async function freePort(): Promise<number> {
 }
 
 async function waitHealthy(url: string): Promise<void> {
-  const deadline = Date.now() + 30_000;
+  const deadline = Date.now() + 60_000;
   for (;;) {
     try {
       const r = await fetch(`${url}/api/v1/health`);
@@ -44,12 +47,25 @@ async function waitHealthy(url: string): Promise<void> {
     } catch {
       // not up yet
     }
-    if (Date.now() > deadline) throw new Error("the app did not become healthy in 30 s");
+    if (Date.now() > deadline) throw new Error("the app did not become healthy in 60 s");
     await new Promise((r) => setTimeout(r, 200));
   }
 }
 
-export const test = base.extend<{ env: Env }>({
+export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox }>({
+  // One real Homebox for every test in a worker that wants it: Homebox limits sign-ins, so its two people are made once.
+  realHomebox: [
+    async ({}, use) => {
+      const hb = await startRealHomebox();
+      try {
+        await use(hb);
+      } finally {
+        await hb.stop();
+      }
+    },
+    { scope: "worker" },
+  ],
+
   // Every test fails if the browser reports a Content Security Policy violation.
   page: async ({ page }, use) => {
     const violations: string[] = [];
@@ -92,7 +108,7 @@ export const test = base.extend<{ env: Env }>({
         const out = await docker("logs", name);
         return out.stdout + out.stderr;
       };
-      await use({
+      const env: Env = {
         url,
         homebox,
         paperless,
@@ -103,11 +119,15 @@ export const test = base.extend<{ env: Env }>({
           if (!match) throw new Error("no setup code in the container log");
           return match[1];
         },
-        restart: async () => {
-          await docker("restart", "--time", "2", name);
+        restart: async (afterStop) => {
+          await docker("stop", "--time", "2", name); // returns once the container has exited
+          afterStop?.();
+          await docker("start", name);
           await waitHealthy(url);
         },
-      });
+      };
+      await use(env);
+      expect(homebox.unapproved(), "whatsit wrote to Homebox without being asked to make a place").toEqual([]);
     } finally {
       await docker("rm", "-f", name).catch(() => {});
       await docker("volume", "rm", "-f", volume).catch(() => {});

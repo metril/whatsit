@@ -1,5 +1,7 @@
+import unicodedata
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
@@ -211,8 +213,138 @@ class Conn(BaseModel):
     server_configured: bool
     connected: bool
     account: str | None
+    needs_reconnect: bool = False
 
 
 class Connections(BaseModel):
     homebox: Conn
     paperless: Conn
+
+
+class Collection(BaseModel):
+    id: str
+    name: str
+
+
+class Collections(BaseModel):
+    collections: list[Collection]
+    stale: bool
+
+
+class Place(BaseModel):
+    id: str
+    name: str
+    children: list["Place"]
+
+
+def normal_name(value: str) -> str:
+    """How two place names are compared: trimmed, case and repeated spaces ignored."""
+    return " ".join(value.split()).casefold()
+
+
+def place_name(value: str) -> str:
+    value = value.strip()
+    if not value or len(value) > 255:
+        raise ValueError("must be 1 to 255 characters")
+    if any(unicodedata.category(ch) == "Cc" for ch in value):
+        raise ValueError("must not contain control characters")
+    return value
+
+
+class PlaceIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    name: Text
+    parent_id: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        return place_name(value)
+
+    @field_validator("parent_id")
+    @classmethod
+    def _parent(cls, value: str | None) -> str | None:
+        return None if value is None else uuid_text(value)
+
+
+def uuid_text(value: str) -> str:
+    try:
+        return str(UUID(value))
+    except ValueError:
+        raise ValueError("must be an id") from None
+
+
+class Receipt(BaseModel):
+    id: str
+    sha256: str
+    bytes: int
+
+
+class Photo(BaseModel):
+    id: str
+    group_id: str
+    state: Literal["stored", "ready", "unreadable"]
+    width: int | None
+    height: int | None
+    taken_at: str
+    taken_by: str
+
+
+class Group(BaseModel):
+    id: str
+    place_id: str | None
+    place_path: list[str]
+    photos: list[Photo]
+
+
+class Session(BaseModel):
+    id: str
+    collection: Collection
+    created_by: str
+    created_at: str
+    finished: bool
+    groups: list[Group]
+
+
+class SessionSummary(BaseModel):
+    id: str
+    created_by: str
+    created_at: str
+    finished: bool
+    photo_count: int
+    cover_photo_id: str | None
+
+
+class SessionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    collection_id: str
+
+    @field_validator("collection_id")
+    @classmethod
+    def _collection(cls, value: str) -> str:
+        return uuid_text(value)
+
+
+class FinishIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    finished: bool
+
+
+class GroupIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    place_id: str | None = None
+    place_path: list[Text] = Field(max_length=16)
+
+    @field_validator("place_id")
+    @classmethod
+    def _place(cls, value: str | None) -> str | None:
+        return None if value is None else uuid_text(value)
+
+    @field_validator("place_path")
+    @classmethod
+    def _path(cls, value: list[str]) -> list[str]:
+        return [place_name(name) for name in value]

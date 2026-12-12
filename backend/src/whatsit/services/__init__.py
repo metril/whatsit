@@ -92,16 +92,39 @@ def _key_rejected(body: bytes) -> bool:
         return False
 
 
-async def get_json(
+class SendFailed(Exception):
+    """The request did not produce a usable reply. The text is ours, never from the server.
+
+    `sent` is False only when nothing can have reached the server (could not connect, bad
+    address); a timeout or a dropped connection after that point leaves it True.
+    """
+
+    def __init__(self, message: str, *, sent: bool) -> None:
+        super().__init__(message)
+        self.sent = sent
+
+
+def parse_json(body: bytes) -> Any:
+    """The JSON in a reply; ValueError when it is not JSON or holds text that cannot be sent on."""
+    data = _parse(body)
+    if data is _BAD:
+        raise ValueError("not usable JSON")
+    return data
+
+
+async def send(
+    method: str,
     url: str,
     *,
     name: str,
     credential: str,
     headers: dict[str, str] | None = None,
     params: dict[str, str] | None = None,
+    json: Any = None,
+    timeout: float = TIMEOUT_S,
     max_bytes: int = MAX_BYTES,
-) -> Any:
-    """GET and parse JSON, or raise CheckFailed with advice.
+) -> tuple[int, bytes]:
+    """One request; (status, body) or SendFailed. The one place that talks to outside servers.
 
     Redirects are not followed (a proxy sign-in page must not receive the credential), proxy
     variables are ignored (they could reroute it), compression is refused (so the size cap
@@ -110,38 +133,74 @@ async def get_json(
     sent = {**(headers or {}), "Accept-Encoding": "identity"}
     try:
         async with httpx.AsyncClient(
-            timeout=TIMEOUT_S, follow_redirects=False, trust_env=False
+            timeout=timeout, follow_redirects=False, trust_env=False
         ) as client:
-            async with client.stream("GET", url, headers=sent, params=params) as resp:
+            async with client.stream(method, url, headers=sent, params=params, json=json) as resp:
                 status = resp.status_code
                 encoding = resp.headers.get("content-encoding", "identity").strip().lower()
                 if encoding not in ("identity", ""):
-                    raise CheckFailed(
-                        f"{lead(name)} sent a compressed response, which is not accepted."
+                    raise SendFailed(
+                        f"{lead(name)} sent a compressed response, which is not accepted.",
+                        sent=True,
                     )
                 body = bytearray()
                 async for chunk in resp.aiter_raw():
                     body += chunk
                     if len(body) > max_bytes:
-                        raise CheckFailed(f"{lead(name)} sent a response that is too large.")
-    except httpx.TimeoutException:
-        raise CheckFailed(
-            f"{lead(name)} timed out. Check the address and that it is running."
+                        raise SendFailed(
+                            f"{lead(name)} sent a response that is too large.", sent=True
+                        )
+    except httpx.TimeoutException as exc:
+        raise SendFailed(
+            f"{lead(name)} timed out. Check the address and that it is running.",
+            sent=not isinstance(exc, httpx.ConnectTimeout | httpx.PoolTimeout),
         ) from None
     except (httpx.InvalidURL, ValueError):  # a bad address, or a credential that is not ASCII
-        raise CheckFailed(
+        raise SendFailed(
             f"Could not send a request to {name}. Check that the address is a valid web address "
-            f"and that the {credential} has no unusual characters."
+            f"and that the {credential} has no unusual characters.",
+            sent=False,
         ) from None
     except httpx.HTTPError as exc:
         log.debug("%s request failed: %s", name, type(exc).__name__)
-        raise CheckFailed(f"Could not reach {name}. Check the address.") from None
+        raise SendFailed(
+            f"Could not reach {name}. Check the address.",
+            sent=not isinstance(exc, httpx.ConnectError | httpx.PoolTimeout),
+        ) from None
     log.debug("%s answered HTTP %d", name, status)
+    return status, bytes(body)
+
+
+async def get_json(
+    url: str,
+    *,
+    name: str,
+    credential: str,
+    headers: dict[str, str] | None = None,
+    params: dict[str, str] | None = None,
+    max_bytes: int = MAX_BYTES,
+    forbidden: str | None = None,
+) -> Any:
+    """GET and parse JSON, or raise CheckFailed with advice. `forbidden` explains a 403."""
+    try:
+        status, body = await send(
+            "GET",
+            url,
+            name=name,
+            credential=credential,
+            headers=headers,
+            params=params,
+            max_bytes=max_bytes,
+        )
+    except SendFailed as exc:
+        raise CheckFailed(str(exc)) from None
     if 300 <= status < 400:
         raise CheckFailed(
             f"{lead(name)} redirected the request. Use the final address, without the redirect."
         )
-    if status in (401, 403) or (status == 400 and _key_rejected(bytes(body))):
+    if status == 403 and forbidden:
+        raise CheckFailed(forbidden)
+    if status in (401, 403) or (status == 400 and _key_rejected(body)):
         raise CheckFailed(f"{lead(name)} rejected the {credential}. Check it and try again.")
     if status == 404:
         raise CheckFailed(
@@ -154,7 +213,7 @@ async def get_json(
     if status >= 400:
         raise CheckFailed(f"{lead(name)} refused the request (HTTP {status}).")
     # In a thread: a few MB of JSON takes tens of milliseconds, and the loop has other work.
-    data = await asyncio.to_thread(_parse, bytes(body))
+    data = await asyncio.to_thread(_parse, body)
     if data is _BAD:
         raise wrong_server(name)
     return data

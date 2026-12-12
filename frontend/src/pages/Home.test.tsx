@@ -7,22 +7,23 @@ import { renderApp, where } from "../test/utils.tsx";
 import { admin, configuredSettings, fakeBackend, member } from "../test/backend.ts";
 
 describe("Home", () => {
-  it("home lists only unfinished connections", async () => {
+  it("home lists only unfinished connections, the optional ones apart", async () => {
     const b = fakeBackend();
     b.settings = configuredSettings();
     b.settings.paperless_url = null;
     b.connections = {
-      homebox: { server_configured: true, connected: true, account: "ada" },
-      paperless: { server_configured: false, connected: false, account: null },
+      homebox: { server_configured: true, connected: true, account: "ada", needs_reconnect: false },
+      paperless: { server_configured: false, connected: false, account: null, needs_reconnect: false },
     };
     renderApp();
-    const list = await screen.findByRole("list", { name: "Still to do" });
+    const list = await screen.findByRole("list", { name: "Optional" });
     const items = within(list).getAllByRole("listitem");
     expect(items.map((i) => i.textContent)).toEqual([
       expect.stringContaining("Set the Paperless address"),
       expect.stringContaining("Connect your Paperless account"),
     ]);
-    expect(screen.queryByText(/Homebox/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Still to do" })).not.toBeInTheDocument(); // Homebox is connected: nothing blocks shooting
+    expect(screen.queryByText(/Connect your Homebox/)).not.toBeInTheDocument();
   });
 
   it("admins see servers before their own accounts", async () => {
@@ -33,18 +34,67 @@ describe("Home", () => {
     renderApp();
     const items = within(await screen.findByRole("list", { name: "Still to do" })).getAllByRole("listitem");
     expect(items[0]).toHaveTextContent("Set the Homebox address");
-    expect(items.at(-1)).toHaveTextContent("Paperless account");
+    expect(items.at(-1)).toHaveTextContent("Homebox account");
+    expect(screen.queryByRole("link", { name: "Shoot" })).not.toBeInTheDocument();
   });
 
-  it("says shooting arrives next release when everything is connected", async () => {
+  it("with Homebox connected, offers Shoot and the recent shoots; Paperless and AI don't block it", async () => {
     const b = fakeBackend();
+    b.settings = configuredSettings();
+    b.settings.ai.provider = null;
     b.connections = {
-      homebox: { server_configured: true, connected: true, account: "ada" },
-      paperless: { server_configured: true, connected: true, account: "ada" },
+      homebox: { server_configured: true, connected: true, account: "ada", needs_reconnect: false },
+      paperless: { server_configured: true, connected: false, account: null, needs_reconnect: false },
     };
+    const first = "00000000-0000-4000-8000-000000000001";
+    server.use(
+      http.get("/api/v1/sessions", () =>
+        HttpResponse.json([
+          { id: "5e550000-0000-4000-8000-000000000002", created_by: "Sam", created_at: "2026-12-11T09:00:00Z", finished: true, photo_count: 1, cover_photo_id: null },
+          { id: "5e550000-0000-4000-8000-000000000001", created_by: "Ada", created_at: "2026-12-12T10:00:00Z", finished: false, photo_count: 15, cover_photo_id: first },
+        ]),
+      ),
+    );
     renderApp();
-    expect(await screen.findByText(/Shooting arrives in the next release/)).toBeInTheDocument();
-    expect(screen.queryByRole("list", { name: "Still to do" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Shoot" })).toHaveAttribute("href", "/shoot");
+    const list = await screen.findByRole("list", { name: "Recent shoots" });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("Ada"); // newest first
+    expect(rows[0]).toHaveTextContent("15 photos");
+    expect(rows[1]).toHaveTextContent("Sam");
+    expect(rows[1]).toHaveTextContent("1 photo");
+    expect(within(rows[0]).getByRole("link")).toHaveAttribute("href", "/sessions/5e550000-0000-4000-8000-000000000001");
+    expect(rows[0].querySelector("img")).toHaveAttribute("src", expect.stringContaining(`/photos/${first}/image?size=thumb`));
+    const optional = within(screen.getByRole("list", { name: "Optional" })).getAllByRole("listitem");
+    expect(optional.map((i) => i.textContent)).toEqual([expect.stringContaining("Choose an AI service"), expect.stringContaining("Connect your Paperless account")]);
+    expect(screen.queryByText(/Shooting arrives/)).not.toBeInTheDocument();
+  });
+
+  it("says nothing is shot yet when there are no sessions", async () => {
+    const b = fakeBackend();
+    b.connections.homebox = { server_configured: true, connected: true, account: "ada", needs_reconnect: false };
+    server.use(http.get("/api/v1/sessions", () => HttpResponse.json([])));
+    renderApp();
+    expect(await screen.findByText(/Nothing shot yet/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Shoot" })).toBeInTheDocument();
+  });
+
+  it("still offers Shoot when the recent shoots can't be read", async () => {
+    const b = fakeBackend();
+    b.connections.homebox = { server_configured: true, connected: true, account: "ada", needs_reconnect: false };
+    server.use(http.get("/api/v1/sessions", () => HttpResponse.error()));
+    renderApp();
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Shoot" })).toBeInTheDocument();
+  });
+
+  it("asks to reconnect Homebox but still offers Shoot", async () => {
+    const b = fakeBackend();
+    b.connections.homebox = { server_configured: true, connected: true, account: "ada", needs_reconnect: true };
+    renderApp();
+    expect(await screen.findByRole("link", { name: /Reconnect your Homebox account/ })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Shoot" })).toBeInTheDocument();
   });
 
   it("non-admins see no Settings link and /settings redirects home", async () => {
@@ -82,8 +132,8 @@ describe("Home before sign-in is set up", () => {
     b.settings = configuredSettings();
     b.settings.oidc.active = false;
     b.connections = {
-      homebox: { server_configured: true, connected: true, account: "ada" },
-      paperless: { server_configured: true, connected: true, account: "ada" },
+      homebox: { server_configured: true, connected: true, account: "ada", needs_reconnect: false },
+      paperless: { server_configured: true, connected: true, account: "ada", needs_reconnect: false },
     };
     renderApp();
     const list = await screen.findByRole("list", { name: "Still to do" });

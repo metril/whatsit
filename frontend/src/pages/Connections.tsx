@@ -14,7 +14,7 @@ import { Problem } from "../components/Problem.tsx";
 import { useAction } from "../lib/useAction.ts";
 
 const INFO: Record<ConnService, { name: string; keyLabel: string; where: string; frame: string }> = {
-  homebox: { name: "Homebox", keyLabel: "API key", where: "Create the key in Homebox under Profile, then API Keys.", frame: "01" },
+  homebox: { name: "Homebox", keyLabel: "API key", where: "Create the key in Homebox under Profile, then API Keys. If you set no expiry, Homebox ends the key after 30 days.", frame: "01" },
   paperless: { name: "Paperless", keyLabel: "API token", where: "Find the token in Paperless under My Profile, then the API token.", frame: "02" },
 };
 
@@ -37,6 +37,15 @@ function Panel({ service, conn, admin, signInPending }: { service: ConnService; 
     if (at === document.body || (panel && panel.contains(at))) heading.current?.focus();
   }
 
+  // A new key or none changes which collections and places this person may see.
+  async function refresh() {
+    await client.invalidateQueries({ queryKey: ["connections"] });
+    if (service === "homebox") {
+      client.removeQueries({ queryKey: ["collections"] });
+      client.removeQueries({ queryKey: ["places"] });
+    }
+  }
+
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (connect.state.status === "busy") return;
@@ -46,7 +55,7 @@ function Panel({ service, conn, admin, signInPending }: { service: ConnService; 
     if (done.value.ok) {
       setToken("");
       setSaid("connected");
-      await client.invalidateQueries({ queryKey: ["connections"] });
+      await refresh();
       moveFocus(); // the form that had focus is gone
     } else {
       setFailure(done.value.message);
@@ -58,7 +67,7 @@ function Panel({ service, conn, admin, signInPending }: { service: ConnService; 
     const done = await disconnect.run(() => api.disconnect(service));
     if (!done) return;
     setSaid("disconnected");
-    await client.invalidateQueries({ queryKey: ["connections"] });
+    await refresh();
     moveFocus();
   }
 
@@ -67,7 +76,13 @@ function Panel({ service, conn, admin, signInPending }: { service: ConnService; 
       <div className="stack">
         <h2 id={headingId} ref={heading} tabIndex={-1}>{info.name}</h2>
         <div className="status-line">
-          {conn.connected ? <Grease>{conn.account ?? "Connected"}</Grease> : <span className="pending-tag">Not connected</span>}
+          {conn.connected && conn.needs_reconnect ? (
+            <span className="pending-tag">Needs a new key</span>
+          ) : conn.connected ? (
+            <Grease>{conn.account ?? "Connected"}</Grease>
+          ) : (
+            <span className="pending-tag">Not connected</span>
+          )}
         </div>
         <p className="sr-only" role="status">
           {said === "connected" && `Connected to ${info.name}${conn.account ? ` as ${conn.account}` : ""}.`}
@@ -81,13 +96,16 @@ function Panel({ service, conn, admin, signInPending }: { service: ConnService; 
           ) : (
             <p className="muted">Your admin hasn't set the {info.name} address yet. Connecting will be possible once they have.</p>
           )
-        ) : conn.connected ? (
+        ) : conn.connected && !conn.needs_reconnect ? (
           <div>
             <Button variant="danger" busy={disconnect.state.status === "busy"} onClick={() => setConfirming(true)}>Disconnect</Button>
             {disconnect.state.status === "error" && <Notice tone="error">{disconnect.state.message}</Notice>}
           </div>
         ) : (
           <form className="stack-s" onSubmit={submit} noValidate>
+            {conn.needs_reconnect && (
+              <Notice tone="error">{info.name} no longer accepts this key. It may have expired. Create a new one and paste it here.</Notice>
+            )}
             <Field
               label={info.keyLabel}
               type="password"
@@ -105,6 +123,12 @@ function Panel({ service, conn, admin, signInPending }: { service: ConnService; 
             </div>
             {failure && <Notice tone="error">{failure}</Notice>}
             {connect.state.status === "error" && <Notice tone="error">{connect.state.message}</Notice>}
+            {conn.needs_reconnect && (
+              <div>
+                <Button variant="danger" busy={disconnect.state.status === "busy"} onClick={() => setConfirming(true)}>Disconnect instead</Button>
+                {disconnect.state.status === "error" && <Notice tone="error">{disconnect.state.message}</Notice>}
+              </div>
+            )}
           </form>
         )}
       </div>

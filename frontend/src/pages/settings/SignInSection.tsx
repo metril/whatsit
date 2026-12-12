@@ -166,7 +166,7 @@ function Oidc({ settings, publicUrl, restored }: { settings: Settings; publicUrl
       <div className="row">
         <Button type="submit" variant="primary" disabled={!ready}>Test sign-in</Button>
       </div>
-      {elsewhere && <Notice tone="info">Open whatsit at {publicUrl}, restart it for a new setup code, and continue there.</Notice>}
+      {elsewhere && <Notice tone="info">{o.active ? <>Open whatsit at {publicUrl} and sign in there.</> : <>Open whatsit at {publicUrl}, restart it for a new setup code, and continue there.</>}</Notice>}
       {start.state.status === "error" && <Notice tone="error">{start.state.message}</Notice>}
       {asking && (
         <Dialog title="Test sign-in" onClose={cancel}>

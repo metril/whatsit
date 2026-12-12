@@ -4,11 +4,16 @@ import { HOMEBOX_ACCOUNT } from "../stubs/homebox.ts";
 import { OIDC_USER } from "../stubs/oidc.ts";
 import { PAPERLESS_ACCOUNT } from "../stubs/paperless.ts";
 import { expect, test } from "./fixtures.ts";
-import { firstStartToConnected, signedOutScreens } from "./journey.ts";
+import { firstStartToConnected, sheetScreens, signedOutScreens } from "./journey.ts";
 
 const none = async () => {};
 
 async function screenshot(page: Page, info: TestInfo, name: string) {
+  // Sticky and fixed parts are drawn where the page is scrolled to: show the true top of the page.
+  await page.evaluate(() => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    window.scrollTo(0, 0);
+  });
   const path = info.outputPath(`${info.project.name}-${name}.png`);
   await page.screenshot({ path, fullPage: true });
   await info.attach(`${info.project.name}-${name}`, { path, contentType: "image/png" });
@@ -31,8 +36,9 @@ test("no accessibility violations", async ({ page, env }, info) => {
     checked.push(name);
   };
   await firstStartToConnected(page, env, check);
+  await sheetScreens(page, env, check);
   await signedOutScreens(page, env, check);
-  expect(checked.length).toBeGreaterThanOrEqual(14);
+  expect(checked.length).toBeGreaterThanOrEqual(23);
 });
 
 test("no sideways scrolling", async ({ page, env }) => {
@@ -44,6 +50,7 @@ test("no sideways scrolling", async ({ page, env }) => {
     expect.soft(overflow, `sideways scroll on "${name}"`).toEqual({ page: 0, body: 0 });
   };
   await firstStartToConnected(page, env, check);
+  await sheetScreens(page, env, check);
   await signedOutScreens(page, env, check);
 });
 

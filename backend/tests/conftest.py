@@ -5,6 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 import respx
+from fake_homebox import HB, FakeHomebox
 from joserfc import jwt
 from joserfc.jwk import KeySet, RSAKey
 
@@ -233,6 +234,59 @@ async def activate(make_client):
     return run
 
 
+@dataclass
+class Hb:
+    """An app with Homebox set up, a fake Homebox, and one person connected to it."""
+
+    app: object
+    client: httpx.AsyncClient
+    user: User
+    fake: FakeHomebox
+    key: str
+    collection: str
+
+
+@pytest.fixture
+async def hb(make_client):
+    app, client = await make_client()
+    await app.state.settings.update({"homebox_url": HB})
+    await set_oidc_active(app)
+    user = await login_as(client, admin=False)
+    with respx.mock(assert_all_called=False) as mock:
+        fake = FakeHomebox(mock)
+        key = "alex-key-0001"
+        cid = fake.collection(key, "Home")
+        r = await client.put("/api/v1/me/connections/homebox", json={"token": key})
+        assert r.json()["ok"] is True, r.text
+        fake.calls.clear()
+        yield Hb(app, client, user, fake, key, cid)
+
+
+async def connect_other(hb: Hb, key: str, *collections: str):
+    """A second person, signed in on their own client and connected with their own key."""
+    client = new_client(hb.app)
+    user = await login_as(client, admin=True)
+    hb.fake.keys.setdefault(key, [])
+    for name in collections:
+        hb.fake.collection(key, name)
+    r = await client.put("/api/v1/me/connections/homebox", json={"token": key})
+    assert r.json()["ok"] is True, r.text
+    return client, user
+
+
+async def age_memberships(app, seconds: float, user_id: int | None = None) -> None:
+    """Make saved confirmations look `seconds` old."""
+    from datetime import UTC, datetime, timedelta
+
+    then = (datetime.now(UTC) - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    if user_id is None:
+        await app.state.db.execute("UPDATE memberships SET checked_at = ?", (then,))
+    else:
+        await app.state.db.execute(
+            "UPDATE memberships SET checked_at = ? WHERE user_id = ?", (then, user_id)
+        )
+
+
 @pytest.fixture
 async def serve():
     """A real local HTTP server on a free port: serve(handler) -> base URL.
@@ -264,6 +318,11 @@ async def serve():
 
 
 def pytest_addoption(parser):
+    parser.addoption(
+        "--full-memory",
+        action="store_true",
+        help="also run the slow memory tests that decode pictures of the largest allowed size",
+    )
     parser.addoption(
         "--shard", metavar="I/N", help="run only slice I of N (1-based); every test is in one slice"
     )

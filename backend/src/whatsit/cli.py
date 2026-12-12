@@ -35,6 +35,10 @@ async def reset_auth(data_dir: Path) -> None:
         await db.close()
 
 
+# A stalled upload must not keep the server from stopping: open requests get this long.
+GRACEFUL_SHUTDOWN_S = 5
+
+
 def log_config() -> dict:
     config = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
     config["filters"] = {"strip_query": {"()": logs.StripQuery}}
@@ -63,7 +67,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     uvicorn.run(
-        create_app(data_dir=args.data_dir), host=args.host, port=args.port, log_config=log_config()
+        create_app(data_dir=args.data_dir),
+        host=args.host,
+        port=args.port,
+        log_config=log_config(),
+        timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_S,
     )
     return 0
 
