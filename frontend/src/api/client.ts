@@ -1,12 +1,17 @@
 import type {
+  AiStatus,
   CollectionList,
   Connections,
   ConnService,
+  Draft,
+  DraftsOut,
   Group,
   GroupIn,
   Health,
   Me,
   OidcIn,
+  PriceIn,
+  PriceList,
   Place,
   PlaceIn,
   Receipt,
@@ -16,6 +21,7 @@ import type {
   SettingsIn,
   TestResult,
   TestService,
+  Usage,
 } from "./types.ts";
 
 /** status 0 means the server could not be reached at all. */
@@ -121,6 +127,7 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Op
     );
   }
   // A proxy sign-in page or similar can answer 200 with something that is not our JSON.
+  if (res.status === 202 && text === "") return undefined as T; // accepted, nothing to say
   if (!parsed || data === undefined) throw new ApiError(res.status, "bad_response", "The server sent something unexpected. Try again.");
   return data as T;
 }
@@ -135,6 +142,9 @@ export const api = {
   oidcTest: (body: OidcIn) => request<{ authorize_url: string }>("POST", "/auth/oidc-test", body),
   settings: () => request<Settings>("GET", "/settings"),
   saveSettings: (changes: SettingsIn) => request<Settings>("PUT", "/settings", changes),
+  prices: () => request<PriceList>("GET", "/settings/prices"),
+  savePrice: (body: PriceIn) => request<PriceList>("PUT", "/settings/prices", body),
+  usage: () => request<Usage>("GET", "/settings/usage"),
   testService: (service: TestService) => request<TestResult>("POST", `/settings/test/${enc(service)}`),
   connections: () => request<Connections>("GET", "/me/connections"),
   connect: (service: ConnService, token: string) =>
@@ -150,6 +160,11 @@ export const api = {
   moveGroup: (sid: string, gid: string, body: GroupIn) => request<Group>("PATCH", `/sessions/${enc(sid)}/groups/${enc(gid)}`, body),
   removePhoto: (pid: string) => request<void>("DELETE", `/photos/${enc(pid)}`),
   restorePhoto: (pid: string) => request<void>("POST", `/photos/${enc(pid)}/restore`),
+  aiStatus: () => request<AiStatus>("GET", "/ai/status"),
+  drafts: (sid: string, quiet = false) => request<DraftsOut>("GET", `/sessions/${enc(sid)}/drafts`, undefined, { quiet }),
+  recogniseGroup: (gid: string) => request<void>("POST", `/groups/${enc(gid)}/recognise`),
+  recogniseSession: (sid: string) => request<void>("POST", `/sessions/${enc(sid)}/recognise`),
+  handDraft: (gid: string, body: { name: string; quantity: number }) => request<Draft>("POST", `/groups/${enc(gid)}/drafts`, body),
 };
 
 /** Where a picture is served: only the re-encoded one, never the original. */

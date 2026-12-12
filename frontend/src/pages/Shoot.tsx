@@ -1,8 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, loginUrl } from "../api/client.ts";
+import { useDrafts } from "../api/query.ts";
 import { chooseCamera, chosenCamera } from "../capture/camera.ts";
 import type { Camera } from "../capture/camera.ts";
 import { newId, outbox } from "../capture/outbox.ts";
@@ -156,6 +157,13 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
   const queue = useRef<Promise<void>>(Promise.resolve());
   const [frames, setFrames] = useState<Frame[]>([]);
   const [count, setCount] = useState(0);
+  // Names found by the AI, shown under the tray. A request of its own: no retries, and nothing here ever waits for it or says it failed.
+  const found = useDrafts(sessionId, { enabled: count > 0, lenient: true, quiet: true });
+  const named = useMemo(() => {
+    const first = new Map<string, string>();
+    for (const d of found.data?.drafts ?? []) if (!first.has(d.group_id)) first.set(d.group_id, d.name);
+    return frames.map((f) => (f.groupId && first.has(f.groupId) ? { ...f, name: first.get(f.groupId) } : f));
+  }, [frames, found.data]);
   const [held, setHeld] = useState<Held[]>([]);
   // Every photo that is only in memory (being rescued, or not rescued): leaving the screen would lose it.
   const [risky, setRisky] = useState<Held[]>([]);
@@ -223,7 +231,7 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
     const url = URL.createObjectURL(blob);
     urls.current.add(url);
     g.n++;
-    addFrame({ key: shot.id, url, item: g.item, safety: "saving" });
+    addFrame({ key: shot.id, url, item: g.item, safety: "saving", groupId: g.id });
     setCount((n) => n + 1);
     if (prefs.collectionId !== c.collectionId) remember({ collectionId: c.collectionId, placeId: c.placeId, placePath: c.placePath });
     settle(await outbox.keep(shot), shot, blob);
@@ -494,7 +502,7 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
         )}
       </div>
 
-      <Tray frames={frames} />
+      <Tray frames={named} />
 
       <div className="shoot-controls">
         <Button onClick={() => press("same")} unavailable={!ready || !camOk || !hasGroup}>Same item</Button>

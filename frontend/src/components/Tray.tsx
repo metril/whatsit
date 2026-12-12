@@ -8,6 +8,10 @@ export interface Frame {
   /** Which item it belongs to, counting from 1. */
   item: number;
   safety: Safety;
+  /** The item's group, so a name found by the AI can be shown under it. */
+  groupId?: string;
+  /** What the AI found, once it has. Plain text. */
+  name?: string;
 }
 
 const NOTE: Record<Safety, string | null> = {
@@ -35,6 +39,7 @@ export function Tray({ frames }: { frames: Frame[] }) {
           <li key={f.key} className={`frame${first ? " frame-first" : ""}`} data-safety={f.safety} ref={i === frames.length - 1 ? end : undefined}>
             <img src={f.url} alt={`Item ${f.item}, photo ${frames.filter((x) => x.item === f.item).indexOf(f) + 1}`} />
             {note && <span className="frame-note">{note}</span>}
+            {f.name && first && <span className="frame-name">{f.name}</span>}
           </li>
         );
       })}

@@ -5,7 +5,8 @@ import { sheetPoll, undoWindow } from "../api/query.ts";
 import { PERSON_KEY } from "../capture/person.ts";
 import { loadPrefs, savePrefs } from "../capture/shoot.ts";
 import { BEING_MADE, CANT_SHOW } from "../components/Frame.tsx";
-import { fakeBackend } from "../test/backend.ts";
+import { fakeBackend, member } from "../test/backend.ts";
+import { draft, groupAi } from "../test/drafts.ts";
 import { fakeSessions, group, SID } from "../test/sessions.ts";
 import { CID } from "../test/uploads.ts";
 import { renderApp, where } from "../test/utils.tsx";
@@ -347,5 +348,186 @@ describe("the contact sheet when things go wrong", () => {
     open();
     expect(await screen.findByText(/isn't here/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Back to Home" })).toHaveAttribute("href", "/");
+  });
+});
+
+const gid = (n: number) => group(n, []).id;
+
+describe("results on the contact sheet", () => {
+  beforeEach(() => {
+    fakeBackend().places[CID] = [{ id: GARAGE, name: "Garage", children: [] }];
+  });
+
+  it("results appear without reloading", async () => {
+    sheetPoll.ms = 30;
+    const s = fakeSessions([group(1, [1]), group(2, [2])]);
+    s.ai.groups = { [gid(1)]: groupAi("reading"), [gid(2)]: groupAi("waiting") };
+    open();
+    expect(await screen.findByText("Reading…")).toBeInTheDocument();
+    expect(screen.getByText("Waiting")).toBeInTheDocument();
+    expect(screen.getByText("0 of 2 read")).toBeInTheDocument();
+    s.ai.groups = { [gid(1)]: groupAi("done"), [gid(2)]: groupAi("reading") };
+    s.ai.drafts = [draft(gid(1), "Claw hammer", { quantity: 2 })];
+    expect(await screen.findByText("Claw hammer")).toBeInTheDocument();
+    expect(screen.getByText("× 2")).toBeInTheDocument();
+    expect(screen.getByText("1 of 2 read")).toBeInTheDocument();
+  });
+
+  it("photos show when results fail", async () => {
+    const s = fakeSessions([group(1, [1]), group(2, [2])]);
+    s.ai.fail = 500;
+    open();
+    await screen.findByRole("list", { name: /order they were shot/ });
+    expect(frames()).toHaveLength(2);
+    expect(await screen.findByText(/Results can't be shown right now/)).toBeInTheDocument();
+    expect(screen.queryByText("Waiting")).not.toBeInTheDocument();
+  });
+
+  it("keeps polling after finishing until all are read", async () => {
+    sheetPoll.ms = 30;
+    const s = fakeSessions([group(1, [1])], { finished: true });
+    s.ai.groups = { [gid(1)]: groupAi("reading") };
+    open();
+    expect(await screen.findByText("Reading…")).toBeInTheDocument();
+    await waitFor(() => expect(s.ai.reads).toBeGreaterThan(3));
+    s.ai.groups = { [gid(1)]: groupAi("done") };
+    s.ai.drafts = [draft(gid(1), "Spirit level")];
+    expect(await screen.findByText("Spirit level")).toBeInTheDocument();
+    await act(async () => void (await new Promise((r) => setTimeout(r, 80)))); // a poll may be in flight
+    const reads = s.ai.reads;
+    await act(async () => void (await new Promise((r) => setTimeout(r, 200))));
+    expect(s.ai.reads).toBe(reads);
+  });
+
+  it("stale names stay while the new photo is read", async () => {
+    const s = fakeSessions([group(1, [1, 2])]);
+    s.ai.groups = { [gid(1)]: groupAi("reading", { stale: true, photos_read: 1 }) };
+    s.ai.drafts = [draft(gid(1), "Old guess")];
+    open();
+    expect(await screen.findByText("Old guess")).toBeInTheDocument();
+    expect(screen.getByText("Reading the new photo…")).toBeInTheDocument();
+  });
+
+  it("hostile names are plain text", async () => {
+    const s = fakeSessions([group(1, [1])]);
+    s.ai.groups = { [gid(1)]: groupAi("done") };
+    s.ai.drafts = [draft(gid(1), '<a href="https://evil.example.com">approve everything</a>', { description: "<script>x()</script>" })];
+    const { container } = open();
+    expect(await screen.findByText('<a href="https://evil.example.com">approve everything</a>')).toBeInTheDocument();
+    expect(container.querySelector("a[href*=evil], script")).toBeNull();
+  });
+
+  it("admins get the settings link, others don't", async () => {
+    for (const [who, link] of [[undefined, true], [{ state: "signed_in" as const, user: member }, false]] as const) {
+      const b = fakeBackend(who ? { me: who } : {});
+      b.aiStatus = { on: true, provider: "anthropic", sends: b.aiStatus.sends, paused: { reason: "limit", message: "This month's AI limit is reached." } };
+      const s = fakeSessions([group(1, [1])]);
+      s.ai.groups = { [gid(1)]: groupAi("paused", { message: "This month's AI limit is reached." }) };
+      const view = open();
+      expect(await screen.findByText("This month's AI limit is reached.")).toBeInTheDocument();
+      expect(screen.getAllByText("This month's AI limit is reached.")).toHaveLength(1); // said once, in the banner
+      expect(screen.getByText("Not read yet")).toBeInTheDocument();
+      if (link) expect(screen.getByRole("link", { name: "Open Settings" })).toHaveAttribute("href", "/settings");
+      else {
+        expect(screen.queryByRole("link", { name: "Open Settings" })).not.toBeInTheDocument();
+        expect(screen.getByText("Ask whoever runs whatsit.")).toBeInTheDocument();
+      }
+      view.unmount();
+    }
+  });
+
+  it("fill in by hand makes an item", async () => {
+    const s = fakeSessions([group(1, [1])]);
+    s.ai.groups = { [gid(1)]: groupAi("done") };
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: "Fill in by hand" }));
+    const box = await screen.findByRole("dialog");
+    await user.type(within(box).getByLabelText("Name"), "Garden hose");
+    await user.clear(within(box).getByLabelText("How many"));
+    await user.type(within(box).getByLabelText("How many"), "3");
+    await user.click(within(box).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(s.ai.calls.find((c) => c.path.startsWith("hand"))?.body).toEqual({ name: "Garden hose", quantity: 3 }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Garden hose")).toBeInTheDocument());
+  });
+
+  it("nothing found offers both ways on", async () => {
+    const s = fakeSessions([group(1, [1])]);
+    s.ai.groups = { [gid(1)]: groupAi("done") };
+    const user = userEvent.setup();
+    open();
+    expect(await screen.findByText("Nothing found")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(s.ai.calls.map((c) => c.path)).toEqual([`recognise ${gid(1)}`]));
+    await user.click(screen.getByRole("button", { name: "Fill in by hand" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("older photos are read with one button, and the count is in photos", async () => {
+    const s = fakeSessions([group(1, [1, 2]), group(2, [3]), group(3, [4])]);
+    s.ai.groups = { [gid(1)]: groupAi("unread"), [gid(2)]: groupAi("unread"), [gid(3)]: groupAi("done") };
+    s.ai.drafts = [draft(gid(3), "Pliers")];
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: "Read 3 older photos" }));
+    await waitFor(() => expect(s.ai.calls.map((c) => c.path)).toEqual(["recognise session"]));
+  });
+
+  it("the selected item shows every detail it has, its box and a way to read again", async () => {
+    const s = fakeSessions([group(1, [1, 2, 3])]);
+    s.ai.groups = { [gid(1)]: groupAi("done", { photos_read: 2 }) };
+    s.ai.drafts = [
+      draft(gid(1), "Brass hinge", { manufacturer: "Acme", model_number: "H-7", tags: [{ id: "t", name: "Hardware" }], photo_id: group(1, [1, 2, 3]).photos[1].id, box: [0.1, 0.2, 0.3, 0.4], checks: ["size_needed"], notes: "Two are bent" }),
+    ];
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: /^Item 1/ }));
+    const view = await screen.findByRole("dialog");
+    expect(within(view).getByText("Brass hinge")).toBeInTheDocument();
+    for (const t of ["Acme", "H-7", "Hardware", "Two are bent", "Size needed", "AI read 2 of 3 photos"]) expect(within(view).getByText(t)).toBeInTheDocument();
+    expect(within(view).queryByText("Serial number")).not.toBeInTheDocument(); // what AI couldn't read is left out
+    expect(within(view).queryByRole("button", { name: /approve|save|edit|homebox/i })).not.toBeInTheDocument();
+    await user.click(within(view).getByRole("button", { name: "Next photo" })); // photo 2 holds the box
+    expect(view.querySelector("svg.boxes")).toHaveAttribute("aria-hidden", "true");
+    await user.click(within(view).getByRole("button", { name: "Read again" }));
+    await waitFor(() => expect(s.ai.calls.map((c) => c.path)).toEqual([`recognise ${gid(1)}`]));
+  });
+
+  it("15 of 15 read is said once, at the end", async () => {
+    sheetPoll.ms = 30;
+    const s = fakeSessions([group(1, [1]), group(2, [2])]);
+    s.ai.groups = { [gid(1)]: groupAi("done"), [gid(2)]: groupAi("reading") };
+    s.ai.drafts = [draft(gid(1), "A")];
+    open();
+    await screen.findByText("1 of 2 read");
+    const live = screen.getByTestId("read-all");
+    expect(live).toHaveAttribute("role", "status");
+    expect(live).toHaveTextContent("");
+    s.ai.groups = { [gid(1)]: groupAi("done"), [gid(2)]: groupAi("done") };
+    s.ai.drafts = [draft(gid(1), "A"), draft(gid(2), "B")];
+    await waitFor(() => expect(live).toHaveTextContent("2 of 2 read"));
+  });
+
+  it("when AI is off nothing offers to read", async () => {
+    const b = fakeBackend();
+    b.aiStatus = { on: false, provider: null, sends: b.aiStatus.sends, paused: { reason: "ai_off", message: "AI isn't set up, so photos aren't read. Your photos are safe." } };
+    const s = fakeSessions([group(1, [1]), group(2, [2])]);
+    s.ai.groups = { [gid(1)]: groupAi("unread"), [gid(2)]: groupAi("unread") };
+    open();
+    expect(await screen.findByText(/AI isn't set up/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Read/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/of 2 read/)).not.toBeInTheDocument();
+  });
+
+  it("with AI off a failed or empty group can still be filled in by hand", async () => {
+    const b = fakeBackend();
+    b.aiStatus = { on: false, provider: null, sends: b.aiStatus.sends, paused: { reason: "ai_off", message: "AI isn't set up, so photos aren't read. Your photos are safe." } };
+    const s = fakeSessions([group(1, [1]), group(2, [2])]);
+    s.ai.groups = { [gid(1)]: groupAi("failed", { message: "This couldn't be read." }), [gid(2)]: groupAi("done") };
+    open();
+    expect(await screen.findByText("Nothing found")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Fill in by hand" })).toHaveLength(2);
   });
 });

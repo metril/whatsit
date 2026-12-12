@@ -57,7 +57,10 @@ class Database:
         self._lock = asyncio.Lock()
 
     @classmethod
-    async def open(cls, path: Path | str, migrations_dir: Path | str | None = None) -> "Database":
+    async def open(
+        cls, path: Path | str, migrations_dir: Path | str | None = None, *, migrate: bool = True
+    ) -> "Database":
+        """`migrate=False` opens a database as it is and refuses one of another version."""
         conn = await aiosqlite.connect(str(path), isolation_level=None)
         try:
             conn.row_factory = aiosqlite.Row
@@ -66,7 +69,8 @@ class Database:
             await conn.execute("PRAGMA foreign_keys=ON")
             await conn.execute("PRAGMA busy_timeout=5000")
             db = cls(conn)
-            await db._migrate(Path(migrations_dir) if migrations_dir else _MIGRATIONS_DIR)
+            folder = Path(migrations_dir) if migrations_dir else _MIGRATIONS_DIR
+            await (db._migrate(folder) if migrate else db._require_version(folder))
         except BaseException:
             # aiosqlite's thread is non-daemon: a leaked connection hangs the process on exit.
             await conn.close()
@@ -99,6 +103,22 @@ class Database:
                     await self._conn.execute(sql, params)
 
             await _transaction(self._conn, work)
+
+    async def _require_version(self, migrations_dir: Path) -> None:
+        """Change nothing: the applied migrations must be exactly the ones this version knows."""
+        cur = await self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+        )
+        applied: set[int] = set()
+        if await cur.fetchone():
+            cur = await self._conn.execute("SELECT version FROM schema_migrations")
+            applied = {row[0] for row in await cur.fetchall()}
+        known = {version for version, _ in self._discover(migrations_dir)}
+        if applied != known:
+            raise RuntimeError(
+                "The database is not at the version this whatsit expects, and this command "
+                "never upgrades it. Run the same version of whatsit as the app."
+            )
 
     async def _migrate(self, migrations_dir: Path) -> None:
         await self._conn.execute(

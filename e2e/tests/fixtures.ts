@@ -3,6 +3,8 @@ import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { promisify } from "node:util";
 import { expect, test as base } from "@playwright/test";
+import { startAi } from "../stubs/ai.ts";
+import type { AiStub } from "../stubs/ai.ts";
 import { startHomebox } from "../stubs/homebox.ts";
 import type { HomeboxStub } from "../stubs/homebox.ts";
 import type { Stub } from "../stubs/listen.ts";
@@ -21,6 +23,8 @@ export interface Env {
   url: string;
   homebox: HomeboxStub;
   paperless: Stub;
+  /** An OpenAI-compatible server that records everything it is sent. */
+  ai: AiStub;
   oidc: Stub & { issuer: string; signInAs: (who: "olive" | "bea") => void };
   logs: () => Promise<string>;
   setupCode: () => Promise<string>;
@@ -93,6 +97,8 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox }>({
       stubs.push(homebox);
       const paperless = await startPaperless();
       stubs.push(paperless);
+      const ai = await startAi();
+      stubs.push(ai);
       const oidc = await startOidc();
       stubs.push(oidc);
       await docker("volume", "create", volume);
@@ -112,6 +118,7 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox }>({
         url,
         homebox,
         paperless,
+        ai,
         oidc,
         logs,
         setupCode: async () => {

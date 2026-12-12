@@ -301,3 +301,26 @@ async def test_creating_below_the_last_visible_level_is_refused(fake):
         above = above["children"][0]
     await HomeboxClient(HB, KEY, cid).create_place("x", above["id"])
     assert len(fake.posts) == 1
+
+
+async def test_tags_are_read_with_the_collection(fake):
+    cid = fake.collection(KEY, "Home")
+    ids = ["11111111-2222-3333-4444-555555555555", "66666666-2222-3333-4444-555555555555"]
+
+    def answer(request):
+        assert request.url.path == "/api/v1/tags" and request.headers["x-tenant"] == cid
+        rows = [{"id": ids[0], "name": "Workshop"}, {"id": ids[1], "name": "Garage"},
+                {"id": ids[0], "name": "Again"}]  # fmt: skip
+        return httpx.Response(200, json=rows)
+
+    fake.override = answer
+    tags = await HomeboxClient(HB, KEY, cid).tags()
+    assert [(t.id, t.name) for t in tags] == [(ids[0], "Workshop"), (ids[1], "Garage")]
+
+
+async def test_unreadable_tags_are_not_an_answer(fake):
+    cid = fake.collection(KEY, "Home")
+    for body in ({"not": "a list"}, [{"id": "nope", "name": "x"}], [{"id": 1}], ["x"]):
+        fake.override = lambda request, body=body: httpx.Response(200, json=body)
+        with pytest.raises(HomeboxUnavailable):
+            await HomeboxClient(HB, KEY, cid).tags()

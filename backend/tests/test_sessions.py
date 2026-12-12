@@ -253,6 +253,10 @@ CASES = {
     ("GET", "/api/v1/photos/{pid}/image"): lambda i: dict(params={"size": "thumb"}),
     ("GET", "/api/v1/collections/{cid}/places"): lambda i: {},
     ("POST", "/api/v1/collections/{cid}/places"): lambda i: dict(json={"name": "Shed"}),
+    ("GET", "/api/v1/sessions/{sid}/drafts"): lambda i: {},
+    ("POST", "/api/v1/sessions/{sid}/recognise"): lambda i: {},
+    ("POST", "/api/v1/groups/{gid}/recognise"): lambda i: {},
+    ("POST", "/api/v1/groups/{gid}/drafts"): lambda i: dict(json={"name": "Box", "quantity": 1}),
 }
 IDS = ("{sid}", "{gid}", "{pid}", "{cid}")
 
@@ -300,7 +304,7 @@ async def test_outsider_gets_404_on_every_session_route(hb):
         assert answers[0][0] == 404, (method, template, answers)
         # the same request from a member is not turned away, so the 404 above is about access
         r = await hb.client.request(method, template.format(**real), **build(real))
-        assert r.status_code in (200, 201, 204, 409, 422), (method, template, r.status_code)
+        assert r.status_code in (200, 201, 202, 204, 409, 422), (method, template, r.status_code)
         assert r.status_code != 404 or "image" in template, (method, template)
     await outsider.aclose()
 

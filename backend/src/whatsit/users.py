@@ -38,3 +38,8 @@ async def get_account(db: Database, user_id: int) -> Account | None:
         "SELECT id, issuer, name, email, is_admin FROM users WHERE id = ?", (user_id,)
     )
     return Account(_user(row), row["issuer"]) if row else None
+
+
+async def get_user(db: Database, user_id: int) -> User | None:
+    row = await db.fetchone("SELECT id, name, email, is_admin FROM users WHERE id = ?", (user_id,))
+    return _user(row) if row else None

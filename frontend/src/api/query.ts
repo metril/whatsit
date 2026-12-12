@@ -1,5 +1,6 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { api, ApiError, hooks } from "./client.ts";
+import type { DraftsOut } from "./types.ts";
 
 export function createQueryClient(): QueryClient {
   const client = new QueryClient({
@@ -21,6 +22,8 @@ export function createQueryClient(): QueryClient {
 export const useMe = () => useQuery({ queryKey: ["me"], queryFn: api.me });
 export const useConnections = () => useQuery({ queryKey: ["connections"], queryFn: api.connections });
 export const useSettings = (enabled = true) => useQuery({ queryKey: ["settings"], queryFn: api.settings, enabled });
+export const usePrices = () => useQuery({ queryKey: ["prices"], queryFn: api.prices });
+export const useUsage = () => useQuery({ queryKey: ["usage"], queryFn: api.usage });
 export const useHealth = () => useQuery({ queryKey: ["health"], queryFn: api.health });
 export const useCollections = () => useQuery({ queryKey: ["collections"], queryFn: api.collections });
 export const usePlaces = (collectionId: string) =>
@@ -41,3 +44,28 @@ export const useSession = (sessionId: string) =>
     },
     refetchIntervalInBackground: false,
   });
+
+/** Results are still on their way: a group is waiting, reading or held. */
+export const resultsPending = (d: DraftsOut | undefined) => Object.values(d?.groups ?? {}).some((g) => g.state === "waiting" || g.state === "reading" || g.state === "paused");
+/**
+ * What the AI found, a request of its own: photos never wait for it and it never waits for photos.
+ * It goes on while the session is open or a group is still being read, even after the session is finished.
+ * `lenient`: the session may not be on the server yet (the shoot screen), so a 404 is tried again.
+ * `quiet`: a refusal never changes sign-in state, and it is never retried (the shoot screen).
+ */
+export const useDrafts = (sessionId: string, opts: { finished?: boolean; enabled?: boolean; lenient?: boolean; quiet?: boolean } = {}) =>
+  useQuery({
+    queryKey: ["drafts", sessionId],
+    queryFn: () => api.drafts(sessionId, opts.quiet),
+    enabled: opts.enabled ?? true,
+    retry: false,
+    refetchInterval: (q) => {
+      const e = q.state.error;
+      if (e instanceof ApiError && (e.status === 401 || (e.status === 404 && !opts.lenient))) return false;
+      return opts.finished && q.state.data && !resultsPending(q.state.data) ? false : sheetPoll.ms;
+    },
+    refetchIntervalInBackground: false,
+  });
+/** Whether AI is on and what holds it; read again while results are pending. */
+export const useAiStatus = (poll = false) =>
+  useQuery({ queryKey: ["ai-status"], queryFn: api.aiStatus, refetchInterval: poll ? sheetPoll.ms : false, refetchIntervalInBackground: false });

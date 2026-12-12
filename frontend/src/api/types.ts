@@ -40,6 +40,7 @@ export interface Settings {
     provider: Provider | null;
     model: string | null;
     monthly_limit_usd: number | null;
+    ai_send_tags: boolean;
     anthropic_key: Secret;
     openai_key: Secret;
     gemini_key: Secret;
@@ -58,6 +59,7 @@ export type SettingsIn = Partial<{
   ai_provider: Provider | null;
   ai_model: string | null;
   monthly_limit_usd: number | null;
+  ai_send_tags: boolean | null;
   anthropic_key: string | null;
   openai_key: string | null;
   gemini_key: string | null;
@@ -140,4 +142,71 @@ export interface SessionSummary {
 export interface GroupIn {
   place_id: string | null;
   place_path: string[];
+}
+/** Dollars per million tokens. */
+export interface Price {
+  provider: Provider;
+  model: string;
+  input_usd: number;
+  output_usd: number;
+  edited: boolean;
+}
+export interface PriceList {
+  checked: string;
+  prices: Price[];
+}
+/** Both prices null puts the default back. */
+export interface PriceIn {
+  provider: Exclude<Provider, "ollama">;
+  model: string;
+  input_usd: number | null;
+  output_usd: number | null;
+}
+export interface Usage {
+  month: string;
+  limit_usd: number | null;
+  spent_usd: number;
+  reserved_usd: number;
+  unpriced_calls: number;
+  people: { name: string; calls: number; usd: number }[];
+}
+export type PauseReason = "ai_off" | "limit" | "no_price" | "bad_key" | "no_credit" | "unsupported" | "unreachable" | "busy";
+/** `on` says a service is set up, not that it works: `paused` says why reading is held. */
+export interface AiStatus {
+  on: boolean;
+  provider: string | null;
+  /** Every thing that leaves the app with a photo, in words. */
+  sends: string[];
+  paused: { reason: PauseReason; message: string } | null;
+}
+export type GroupState = "waiting" | "reading" | "paused" | "done" | "failed" | "unread";
+export interface GroupAi {
+  state: GroupState;
+  message: string | null;
+  /** The drafts are from before the newest photo change. */
+  stale: boolean;
+  photos_read: number;
+}
+export type Check = "size_needed" | "size_unconfirmed" | "assortment" | "ai_unsure";
+export interface Draft {
+  id: string;
+  group_id: string;
+  by: "ai" | "person";
+  name: string;
+  description: string;
+  manufacturer: string;
+  model_number: string;
+  serial_number: string;
+  size: string;
+  quantity: number;
+  tags: { id: string; name: string }[];
+  notes: string;
+  photo_id: string | null;
+  /** left, top, width, height, each 0 to 1 of the whole photo */
+  box: [number, number, number, number] | null;
+  checks: Check[];
+}
+export interface DraftsOut {
+  groups: Record<string, GroupAi>;
+  drafts: Draft[];
 }

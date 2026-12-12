@@ -1,10 +1,22 @@
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, Query, Request
 
+from whatsit.ai import prices
 from whatsit.auth import AdminUser
 from whatsit.errors import ApiError
-from whatsit.schemas import AiOut, OidcOut, SecretState, Settings, TestResult
+from whatsit.schemas import (
+    AiOut,
+    OidcOut,
+    Price,
+    PriceIn,
+    PriceList,
+    SecretState,
+    Settings,
+    TestResult,
+    Usage,
+)
 from whatsit.services import ai, labelmaker
 from whatsit.settings import SettingsValues
 
@@ -36,6 +48,7 @@ def present(v: SettingsValues) -> Settings:
             provider=v.ai_provider,
             model=v.ai_model,
             monthly_limit_usd=v.monthly_limit_usd,
+            ai_send_tags=v.ai_send_tags,
             anthropic_key=_secret(v.anthropic_key),
             openai_key=_secret(v.openai_key),
             gemini_key=_secret(v.gemini_key),
@@ -59,7 +72,44 @@ async def put_settings(
     # session_secret. Changing a service address also drops what was saved for the old one.
     store = request.app.state.settings
     await store.update(changes)
+    request.app.state.jobs.wake()
     return present(store.get())
+
+
+def price_list(v: SettingsValues) -> PriceList:
+    rows: dict[str, Price] = {}
+    for provider, models in prices.DEFAULTS.items():
+        for model, (i, o) in models.items():
+            rows[prices.key(provider, model)] = Price(
+                provider=provider, model=model, input_usd=i, output_usd=o, edited=False
+            )
+    for name, (i, o) in v.ai_prices.items():
+        provider, model = name.split(":", 1)
+        rows[name] = Price(provider=provider, model=model, input_usd=i, output_usd=o, edited=True)
+    return PriceList(checked=prices.CHECKED, prices=list(rows.values()))
+
+
+@router.get("/prices")
+async def get_prices(request: Request, _: AdminUser) -> PriceList:
+    return price_list(request.app.state.settings.get())
+
+
+@router.put("/prices")
+async def put_price(request: Request, _: AdminUser, body: PriceIn) -> PriceList:
+    store = request.app.state.settings
+    await store.set_price(prices.key(body.provider, body.model), body.input_usd, body.output_usd)
+    request.app.state.jobs.wake()
+    return price_list(store.get())
+
+
+@router.get("/usage")
+async def get_usage(
+    request: Request,
+    _: AdminUser,
+    month: Annotated[str | None, Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")] = None,
+) -> Usage:
+    now = datetime.now(UTC)
+    return await request.app.state.spending.usage(month or f"{now.year:04d}-{now.month:02d}")
 
 
 @router.post("/test/{service}", response_model_exclude_none=True)

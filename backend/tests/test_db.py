@@ -17,7 +17,7 @@ async def test_migrations_apply_once(tmp_path):
     await db.close()
     db = await Database.open(path)  # second open must not re-run or wipe anything
     rows = await db.fetchall("SELECT version FROM schema_migrations")
-    assert [r["version"] for r in rows] == [1, 2, 3]
+    assert [r["version"] for r in rows] == [1, 2, 3, 4]
     assert (await db.fetchone("SELECT value FROM settings WHERE key='k'"))["value"] == "v"
     await db.close()
 
@@ -288,3 +288,13 @@ async def test_cancel_during_rollback_is_not_lost():
     with pytest.raises(asyncio.CancelledError):
         await task
     assert rolled_back == [True]
+
+
+async def test_get_user_finds_a_person_by_id(tmp_path):
+    from whatsit.users import LOCAL_ISSUER, get_user, upsert_user
+
+    db = await Database.open(tmp_path / "u.db")
+    made = await upsert_user(db, LOCAL_ISSUER, "s", "Kay", None, True)
+    assert await get_user(db, made.id) == made
+    assert await get_user(db, made.id + 1) is None
+    await db.close()

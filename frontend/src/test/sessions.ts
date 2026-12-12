@@ -1,6 +1,7 @@
 import { http, HttpResponse } from "msw";
 import type { Group, Photo, Session, SessionSummary } from "../api/types.ts";
 import { CID } from "./uploads.ts";
+import { fakeDrafts } from "./drafts.ts";
 import { server } from "./server.ts";
 
 export const SID = "5e550000-0000-4000-8000-000000000001";
@@ -22,6 +23,8 @@ export function group(n: number, photos: number[], place: string[] = [], over: P
 /** A stand-in for the session routes. */
 export function fakeSessions(groups: Group[] = [], init: Partial<Session> = {}) {
   const s = {
+    /** The results routes: nothing found for anything until a test says so. */
+    ai: fakeDrafts(),
     session: { id: SID, collection: { id: CID, name: "Home" }, created_by: "Ada", created_at: "2026-12-12T10:00:00Z", finished: false, groups, ...init } as Session,
     summaries: [] as SessionSummary[],
     removed: new Set<string>(),

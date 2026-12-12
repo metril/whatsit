@@ -1,5 +1,5 @@
 import { http, HttpResponse } from "msw";
-import type { Collection, Connections, Me, Place, PlaceIn, Settings, SettingsIn, TestResult, User } from "../api/types.ts";
+import type { AiStatus, Collection, Connections, Me, Place, PlaceIn, PriceIn, PriceList, Settings, SettingsIn, TestResult, Usage, User } from "../api/types.ts";
 import { server } from "./server.ts";
 
 export const admin: User = { id: 1, name: "Ada Admin", email: "ada@example.com", is_admin: true };
@@ -18,6 +18,7 @@ export function emptySettings(): Settings {
       provider: null,
       model: null,
       monthly_limit_usd: null,
+      ai_send_tags: true,
       anthropic_key: no,
       openai_key: no,
       gemini_key: no,
@@ -38,6 +39,13 @@ export function configuredSettings(): Settings {
   s.ai.anthropic_key = { set: true };
   return s;
 }
+
+export const SENDS = [
+  "Your photos, made smaller, with no camera or place details.",
+  "The names of your Homebox tags, if you leave that switched on in Settings.",
+  "The instructions for reading them.",
+  "Nothing else: no place names, collection name, names of people in Whatsit, Homebox ids or Homebox keys.",
+];
 
 export interface Call {
   method: string;
@@ -68,10 +76,14 @@ export interface Backend {
   count(method: string, path: string): Call[];
   collections: Collection[];
   stale: boolean;
+  prices: PriceList;
+  usage: Usage;
   /** Places by collection id. */
   places: Record<string, Place[]>;
   /** When set, creating a place answers with this error. */
   placeError: { status: number; code: string; message: string } | null;
+  /** What /ai/status says. */
+  aiStatus: AiStatus;
 }
 
 const secretKeys: Record<string, (s: Settings) => { set: boolean }> = {
@@ -87,11 +99,19 @@ function apply(s: Settings, changes: SettingsIn) {
     // The real backend drops a trailing slash from addresses.
     const value = key.endsWith("_url") && typeof raw === "string" ? raw.replace(/\/+$/, "") : raw;
     if (key in secretKeys) secretKeys[key](s).set = value !== null;
+    else if (key === "ai_send_tags") s.ai.ai_send_tags = value !== false;
     else if (key.startsWith("ai_")) (s.ai as unknown as Record<string, unknown>)[key.slice(3)] = value;
     else if (["monthly_limit_usd", "ollama_url", "compat_url"].includes(key)) (s.ai as unknown as Record<string, unknown>)[key] = value;
     else (s as unknown as Record<string, unknown>)[key] = value;
   }
 }
+
+/** What the fake server's defaults are, for the models its table starts with. */
+const DEFAULT_PRICES: Record<string, [number, number]> = { "claude-opus-5-5": [4, 20], "claude-haiku-4-5": [1, 5], "gpt-6-luna": [0.1, 0.5], "gemini-4-neon": [3, 15] };
+const resetTo = (body: PriceIn) => {
+  const [input_usd, output_usd] = DEFAULT_PRICES[body.model] ?? [0, 0];
+  return { input_usd, output_usd };
+};
 
 /** A small in-memory stand-in for the API, recording every call. */
 export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "connections">> = {}): Backend {
@@ -124,8 +144,19 @@ export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "con
     count: (method, path) => calls.filter((c) => c.method === method && c.path === path),
     collections: [{ id: "c0000000-0000-4000-8000-000000000001", name: "Home" }],
     stale: false,
+    prices: {
+      checked: "2026-12-12",
+      prices: [
+        { provider: "anthropic", model: "claude-opus-5-5", input_usd: 4, output_usd: 20, edited: false },
+        { provider: "anthropic", model: "claude-haiku-4-5", input_usd: 1, output_usd: 5, edited: false },
+        { provider: "openai", model: "gpt-6-luna", input_usd: 0.1, output_usd: 0.5, edited: false },
+        { provider: "gemini", model: "gemini-4-neon", input_usd: 3, output_usd: 15, edited: false },
+      ],
+    },
+    usage: { month: "2026-12", limit_usd: null, spent_usd: 0, reserved_usd: 0, unpriced_calls: 0, people: [] },
     places: {},
     placeError: null,
+    aiStatus: { on: true, provider: "anthropic", sends: SENDS, paused: null },
   };
   const rec = async (request: Request, path: string) => {
     const text = await request.clone().text();
@@ -169,6 +200,22 @@ export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "con
       apply(b.settings, calls.at(-1)!.body as SettingsIn);
       return HttpResponse.json(b.settings);
     }),
+    http.get(`${base}/ai/status`, () => HttpResponse.json(structuredClone(b.aiStatus))),
+    http.get(`${base}/settings/prices`, () => HttpResponse.json(structuredClone(b.prices))),
+    http.put(`${base}/settings/prices`, async ({ request }) => {
+      await rec(request, "/settings/prices");
+      const body = calls.at(-1)!.body as PriceIn;
+      const at = b.prices.prices.findIndex((p) => p.provider === body.provider && p.model === body.model);
+      const reset = body.input_usd === null;
+      if (reset && at >= 0 && b.prices.prices[at].edited) b.prices.prices[at] = { ...b.prices.prices[at], ...resetTo(body), edited: false };
+      else if (!reset) {
+        const row = { provider: body.provider, model: body.model, input_usd: body.input_usd!, output_usd: body.output_usd!, edited: true };
+        if (at >= 0) b.prices.prices[at] = row;
+        else b.prices.prices.push(row);
+      }
+      return HttpResponse.json(structuredClone(b.prices));
+    }),
+    http.get(`${base}/settings/usage`, () => HttpResponse.json(structuredClone(b.usage))),
     http.post(`${base}/settings/test/:service`, async ({ request, params }) => {
       await rec(request, `/settings/test/${String(params.service)}`);
       await wait(`POST /settings/test/${String(params.service)}`);

@@ -28,6 +28,8 @@ class SettingsValues:
     ai_provider: str | None = None
     ai_model: str | None = None
     monthly_limit_usd: float | None = None
+    ai_send_tags: bool = True
+    ai_prices: dict = field(default_factory=dict)  # only what the admin changed
     anthropic_key: str | None = _secret()
     openai_key: str | None = _secret()
     gemini_key: str | None = _secret()
@@ -156,6 +158,7 @@ class SettingsStore:
                     # Nobody's key was made for the new server, so nobody's access carries over.
                     statements.append(("UPDATE users SET homebox_rejected_at = NULL", ()))
                     statements.append(("DELETE FROM memberships", ()))
+                    statements.append(("DELETE FROM collection_tags", ()))
         for url_key, secret_key in ADMIN_SECRETS.items():
             before = getattr(old, url_key)
             # A key saved before any address existed was never sent anywhere: keep it.
@@ -175,7 +178,28 @@ class SettingsStore:
                 statements.append((_UPSERT, (key, json.dumps(value), 0)))
 
         await self._db.execute_atomic(statements)
-        self._values = SettingsValues(**{**self._values.__dict__, **changed})
+        merged = {**self._values.__dict__, **changed}
+        if merged["ai_send_tags"] is None:  # cleared: back to the default
+            merged["ai_send_tags"] = True
+        self._values = SettingsValues(**merged)
+
+    async def set_price(self, name: str, input_usd: float | None, output_usd: float | None) -> None:
+        """Save one edited price (name is `prices.key`); both None puts the default back.
+        Only this path writes ai_prices."""
+
+        async def work() -> None:
+            edited = dict(self._values.ai_prices)
+            if input_usd is None or output_usd is None:
+                edited.pop(name, None)
+            else:
+                edited[name] = [input_usd, output_usd]
+            if edited:
+                await self._db.execute_atomic([(_UPSERT, ("ai_prices", json.dumps(edited), 0))])
+            else:
+                await self._db.execute("DELETE FROM settings WHERE key = 'ai_prices'")
+            self._values = SettingsValues(**{**self._values.__dict__, "ai_prices": edited})
+
+        await self.run_exclusive(work)
 
 
 _UPSERT = (

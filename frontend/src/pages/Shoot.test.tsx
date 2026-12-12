@@ -2,6 +2,8 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { hooks } from "../api/client.ts";
+import { sheetPoll } from "../api/query.ts";
 import { CAMERA_KEY } from "../capture/camera.ts";
 import { outbox } from "../capture/outbox.ts";
 import type { Kept } from "../capture/outbox.ts";
@@ -105,6 +107,83 @@ describe.each(["live", "phone"] as const)("with the %s camera", (mode) => {
 describe("the shoot screen", () => {
   beforeEach(() => {
     localStorage.setItem(CAMERA_KEY, "live");
+  });
+  afterEach(() => {
+    sheetPoll.ms = 3000;
+  });
+
+  /** The results route answers for whatever group the phone has kept. */
+  function results(answer: () => Promise<Response> | Response | ((groups: string[]) => Response)) {
+    const asked = { n: 0 };
+    server.use(
+      http.get("/api/v1/sessions/:sid/drafts", async () => {
+        asked.n++;
+        const groups = [...new Set((await kept()).map((r) => r.groupId))];
+        const got = answer();
+        return typeof got === "function" ? got(groups) : got;
+      }),
+    );
+    return asked;
+  }
+
+  it("shutter works while the results request hangs", async () => {
+    fakeCamera();
+    hung(); // the photos stay on the phone, and only the results route is ours
+    sheetPoll.ms = 20;
+    const asked = results(() => new Promise<Response>(() => {}));
+    const user = userEvent.setup();
+    renderApp("/shoot");
+    await screen.findByLabelText("Camera");
+    await waitFor(() => expect(isOff(shutter())).toBe(false));
+    for (let i = 1; i <= 6; i++) {
+      await press(user);
+      await total(i);
+      expect(isOff(shutter())).toBe(false);
+    }
+    await waitFor(() => expect(asked.n).toBeGreaterThan(0)); // it was asked, and never answered
+    expect(screen.getByRole("button", { name: /Done/ })).toHaveTextContent("Done (6)");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument(); // no AI errors, banners or spinners here
+  });
+
+  it("a refused results request does not sign anyone out", async () => {
+    fakeCamera();
+    hung();
+    sheetPoll.ms = 20;
+    const asked = results(() => HttpResponse.json({ error: { code: "unauthorised", message: "no" } }, { status: 401 }));
+    const user = userEvent.setup();
+    renderApp("/shoot");
+    const out = vi.fn();
+    hooks.onUnauthorized = out;
+    await screen.findByLabelText("Camera");
+    await waitFor(() => expect(isOff(shutter())).toBe(false));
+    await press(user);
+    await total(1);
+    await waitFor(() => expect(asked.n).toBeGreaterThan(0));
+    expect(out).not.toHaveBeenCalled();
+  });
+
+  it("tray shows the name when it arrives", async () => {
+    fakeCamera();
+    hung();
+    sheetPoll.ms = 20;
+    let named = false;
+    results(() => (groups) =>
+      HttpResponse.json(
+        named && groups[0]
+          ? { groups: { [groups[0]]: { state: "done", message: null, stale: false, photos_read: 1 } }, drafts: [{ id: "d1", group_id: groups[0], by: "ai", name: "Garden shears", description: "", manufacturer: "", model_number: "", serial_number: "", size: "", quantity: 1, tags: [], notes: "", photo_id: null, box: null, checks: [] }] }
+          : { groups: {}, drafts: [] },
+      ),
+    );
+    const user = userEvent.setup();
+    renderApp("/shoot");
+    await screen.findByLabelText("Camera");
+    await waitFor(() => expect(isOff(shutter())).toBe(false));
+    await press(user);
+    await total(1);
+    expect(screen.queryByText("Garden shears")).not.toBeInTheDocument();
+    named = true;
+    const tray = screen.getByRole("list", { name: "Photos so far" });
+    expect(await within(tray).findByText("Garden shears")).toBeInTheDocument();
   });
 
   it("a burst of taps then Done keeps every photo, and the frame is taken at the tap", async () => {

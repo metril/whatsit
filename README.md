@@ -81,6 +81,37 @@ whole `/data` folder: the database says which photos belong to which shoot, and
 `/data/photos` holds the photos themselves. Making the smaller pictures needs about 0.5 GB
 of memory per worker in the worst case (a very large photo); ordinary photos need far less.
 
+**AI.** Pick a service in Settings (Anthropic, OpenAI, Gemini, Ollama, or any OpenAI-compatible
+server) and whatsit reads each item's photos by itself while you keep shooting. Shooting never
+waits for it. What it finds shows under each frame of the contact sheet: names, how many, and red
+marks where a person must look (**Size needed**, **Check size**, **Mixed box**, **Not sure**).
+Nothing is saved to Homebox from these results yet.
+
+- **What is sent.** Only the photos, made smaller and with no camera or place details, the names
+  of your Homebox tags (if you leave that on in Settings) and the instructions for reading them.
+  Never place names, the collection's name, people's names, Homebox ids or keys. The same list is
+  in Settings and behind "What's sent?" on the contact sheet.
+- **The limit.** Set a monthly limit in Settings. When it is reached, reading stops, shooting goes
+  on, and the sheet says so; reading goes on when the limit is raised or the month turns.
+  A limit needs a price for the model: Settings has a table of prices you can edit. Photos older
+  than 7 days are read only when someone presses Read.
+- **Free Gemini keys.** With a free Gemini key, Google may use the photos you send to improve its
+  products. Use a paid key to prevent that.
+- **Ollama.** Photos take a lot of context, so Ollama needs enough memory to load the model with
+  a `num_ctx` of 16384 (whatsit asks for it on each call), and a model that can see pictures.
+- **Checking a service on your own photos.** `whatsit photo-check --photos DIR --out DIR
+  [--data-dir /data] [--model anthropic=claude-haiku-5-5]... [--yes]` reads a folder of your
+  photos with each service, using the keys saved in Settings and the same pictures, prompt and
+  rules as the app, and scores the answers. A folder inside `--photos` is one photo group. The
+  first run writes a blank `answers.csv` there (`photo,name,maker,model,size,quantity`; `name`
+  takes alternatives such as `drill|driver`, an empty `size` means none can be read); fill it
+  in and run again. It says the most it can cost and asks first, counts the calls towards the
+  monthly limit, and writes `results.json` and `report.html` to `--out`, which must be empty.
+  Both folders must be outside a Git working copy and the data folder. With Docker:
+  `docker compose run --rm -v "$HOME/check:/check" whatsit whatsit photo-check --photos
+  /check/photos --out /check/results` (the folders must be writable for the container's user).
+  Without `--model` it uses the service and model chosen in Settings.
+
 **On the phone.** A phone keeps photos it has taken until the server has them, and sends
 them while whatsit is open: a browser does not upload in the background, so open whatsit
 again after shooting without signal and leave it open until the count of waiting photos is

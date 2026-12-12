@@ -138,3 +138,13 @@ async def test_url_parse_error_does_not_echo_credentials(store):
     with pytest.raises(ApiError) as ei:
         await store.update({"homebox_url": "https://us:PW@exa\u2100mple.com"})
     assert "PW" not in ei.value.message and "homebox_url" in ei.value.message
+
+
+async def test_changing_the_homebox_address_empties_cached_tags(store):
+    await store.update({"homebox_url": "https://hb.example.com"})
+    db = store._db
+    await db.execute("INSERT INTO collection_tags VALUES ('c1', '[]', 'x')")
+    await store.update({"homebox_url": "https://HB.example.com:443"})  # the same server
+    assert await db.fetchone("SELECT 1 FROM collection_tags")
+    await store.update({"homebox_url": "https://other.example.com"})
+    assert await db.fetchone("SELECT 1 FROM collection_tags") is None

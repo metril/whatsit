@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Annotated, Literal
@@ -40,7 +41,16 @@ from whatsit.sessions import (
     summaries,
 )
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1")
+
+
+async def _touch(request: Request, group_id: str) -> None:
+    """Tell the reader its photos may have changed. Never fails the request: it looks again."""
+    try:
+        await request.app.state.jobs.touch(group_id)
+    except Exception as exc:
+        log.warning("could not queue a reading: %s", type(exc).__name__)
 
 
 async def sign_in_meant(request: Request, user: CurrentUser) -> User:
@@ -259,6 +269,7 @@ async def delete_photo(pid: UUID, request: Request, user: CurrentUser) -> Respon
         "UPDATE photos SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
         (utcnow(), photo.id),
     )
+    await _touch(request, photo.group_id)
     return Response(status_code=204)
 
 
@@ -268,6 +279,7 @@ async def restore_photo(pid: UUID, request: Request, user: CurrentUser) -> Respo
     await request.app.state.db.execute(
         "UPDATE photos SET deleted_at = NULL WHERE id = ?", (photo.id,)
     )
+    await _touch(request, photo.group_id)
     return Response(status_code=204)
 
 
