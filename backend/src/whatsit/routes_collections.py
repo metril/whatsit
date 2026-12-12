@@ -37,6 +37,7 @@ async def create_place(
 ) -> Place:
     memberships = request.app.state.memberships
     collection_id = str(cid)
+    await memberships.require(user, collection_id)  # first, so strangers add no locks
     try:
         # One at a time per collection, so two people adding the same place make one. Access is
         # checked inside the wait: a create that queued must not outlive a disconnect.

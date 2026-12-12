@@ -443,3 +443,16 @@ async def test_with_nothing_saved_a_failed_check_is_remembered_for_only_5_second
     now[0] += 6
     hb.fake.down = False
     assert (await hb.client.get("/api/v1/collections")).status_code == 200  # Retry works soon
+
+
+async def test_with_only_expired_rows_a_failed_check_is_remembered_for_only_5_seconds(hb):
+    now = _clock(hb)
+    await hb.client.get("/api/v1/collections")
+    await age_memberships(hb.app, STALE_S + 60)  # too old to fall back on
+    hb.fake.down = True
+    hb.fake.calls.clear()
+    assert (await hb.client.get("/api/v1/collections")).status_code == 503
+    assert len(hb.fake.calls) == 1
+    now[0] += 6
+    hb.fake.down = False
+    assert (await hb.client.get("/api/v1/collections")).status_code == 200

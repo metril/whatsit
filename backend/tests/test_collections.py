@@ -150,3 +150,15 @@ async def test_a_queued_create_does_not_outlive_a_disconnect(hb):
     assert r1.status_code == 201
     assert r2.status_code == 409 and r2.json()["error"]["code"] == "homebox_reconnect"
     assert [p["name"] for p in hb.fake.posts] == ["One"]
+
+
+async def test_made_up_and_foreign_collections_add_no_locks(hb):
+    other, _ = await connect_other(hb, "bea-key-0002", "Bea")
+    memberships = hb.app.state.memberships
+    made_up = "00000000-0000-0000-0000-00000000bbbb"
+    for cid in (made_up, hb.collection):
+        r = await other.post(f"/api/v1/collections/{cid}/places", json={"name": "x"})
+        assert r.status_code == 404
+    assert memberships._place_locks == {}
+    assert hb.fake.posts == []
+    await other.aclose()

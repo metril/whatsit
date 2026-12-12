@@ -144,7 +144,7 @@ class Memberships:
                         except HomeboxUnauthorized:
                             failure = _RECONNECT
                         except HomeboxError:
-                            wait = BACKOFF_S if rows else BACKOFF_EMPTY_S
+                            wait = BACKOFF_S if rows and 0 <= age <= STALE_S else BACKOFF_EMPTY_S
                             self._failed[user.id] = (self._clock(), wait, ciphertext, url)
                         else:
                             self._failed.pop(user.id, None)
