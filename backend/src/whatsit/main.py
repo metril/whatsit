@@ -17,6 +17,7 @@ from whatsit import (
     routes_ai,
     routes_collections,
     routes_connections,
+    routes_drafts,
     routes_sessions,
     routes_settings,
 )
@@ -134,6 +135,7 @@ def _include_routers(app: FastAPI, extra: Sequence[APIRouter]) -> None:
     app.include_router(routes_collections.router)
     app.include_router(routes_sessions.router)
     app.include_router(routes_ai.router)
+    app.include_router(routes_drafts.router)
     for router in extra:
         app.include_router(router)
 

@@ -57,6 +57,25 @@ class PhotoRow:
     deleted_at: str | None
 
 
+@dataclass(frozen=True)
+class DraftRow:
+    id: str
+    session_id: str
+    group_id: str
+    collection_id: str
+    place_id: str | None
+    job_id: str | None
+    value: str
+    photo_id: str | None
+    box: tuple[float, float, float, float] | None
+    crop: tuple[float, float, float, float] | None
+    checks: list[str]
+    state: str
+    revision: int
+    approved_by: int | None
+    homebox_id: str | None
+
+
 def _session(row: Any) -> SessionRow:
     return SessionRow(
         row["id"],
@@ -95,6 +114,36 @@ async def find_group(db: Database, group_id: str) -> GroupRow | None:
 async def find_photo(db: Database, photo_id: str) -> PhotoRow | None:
     row = await db.fetchone("SELECT * FROM photos WHERE id = ?", (photo_id,))
     return _photo(row) if row else None
+
+
+async def find_draft(db: Database, draft_id: str) -> DraftRow | None:
+    """A draft of a photo that was deleted is not found: it leaves the sheet with its photo."""
+    row = await db.fetchone(
+        "SELECT d.*, s.collection_id, g.place_id FROM drafts d "
+        "JOIN sessions s ON s.id = d.session_id JOIN photo_groups g ON g.id = d.group_id "
+        "LEFT JOIN photos p ON p.id = d.photo_id "
+        "WHERE d.id = ? AND (p.id IS NULL OR p.deleted_at IS NULL)",
+        (draft_id,),
+    )
+    if row is None:
+        return None
+    return DraftRow(
+        id=row["id"],
+        session_id=row["session_id"],
+        group_id=row["group_id"],
+        collection_id=row["collection_id"],
+        place_id=row["place_id"],
+        job_id=row["job_id"],
+        value=row["value"],
+        photo_id=row["photo_id"],
+        box=None if row["box"] is None else tuple(json.loads(row["box"])),
+        crop=None if row["crop"] is None else tuple(json.loads(row["crop"])),
+        checks=json.loads(row["checks"]),
+        state=row["state"],
+        revision=row["revision"],
+        approved_by=row["approved_by"],
+        homebox_id=row["homebox_id"],
+    )
 
 
 async def _allow(request: Request, row: SessionRow, user: CurrentUser, upload: bool) -> None:
@@ -136,6 +185,15 @@ async def require_photo(request: Request, photo_id: UUID, user: CurrentUser) -> 
         raise NOT_FOUND
     await _allow(request, row, user, False)
     return photo
+
+
+async def require_draft(request: Request, draft_id: UUID, user: CurrentUser) -> DraftRow:
+    """A draft, through its session: someone else's looks like it does not exist."""
+    draft = await find_draft(request.app.state.db, str(draft_id))
+    if draft is None:
+        raise NOT_FOUND
+    await require_session(request, UUID(draft.session_id), user)
+    return draft
 
 
 # -- what people see -----------------------------------------------------------------------------

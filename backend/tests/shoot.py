@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import json
 import uuid
 
 from conftest import connect_other
@@ -82,3 +83,23 @@ async def second_person(hb, key="bea-key-0002"):
     client, user = await connect_other(hb, key)
     hb.fake.keys[key].append({"id": hb.collection, "name": "Home"})
     return client, user
+
+
+async def add_draft(
+    db, sid, gid, pid=None, *, name="Hammer", size="", checks=(), box=None, quantity=1, tags=()
+) -> str:
+    """A draft as the reader leaves it (its AI value is its value), without running the reader."""
+    from whatsit.db import utcnow
+
+    did = new_id()
+    value = json.dumps(
+        {"name": name, "description": "Steel head.", "size": size, "quantity": quantity,
+         "tags": list(tags), "notes": ""}
+    )  # fmt: skip
+    await db.execute(
+        "INSERT INTO drafts (id, session_id, group_id, job_id, position, ai_value, value, "
+        "photo_id, box, checks, created_at) VALUES (?, ?, ?, NULL, 0, ?, ?, ?, ?, ?, ?)",
+        (did, sid, gid, value, value, pid, None if box is None else json.dumps(box),
+         json.dumps(list(checks)), utcnow()),
+    )  # fmt: skip
+    return did

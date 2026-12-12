@@ -439,6 +439,9 @@ class GroupAi(BaseModel):
     photos_read: int
 
 
+DraftState = Literal["ready", "approved", "saving", "saved", "skipped", "save_failed"]
+
+
 class Draft(BaseModel):
     id: str
     group_id: str
@@ -455,6 +458,12 @@ class Draft(BaseModel):
     photo_id: str | None
     box: tuple[float, float, float, float] | None
     checks: list[Check]
+    state: DraftState
+    revision: int
+    approved_by: str | None
+    problem: str | None
+    crop: tuple[float, float, float, float] | None  # what will be cut; None is the whole photo
+    homebox_url: str | None
 
 
 class DraftsOut(BaseModel):
@@ -471,3 +480,54 @@ class HandDraftIn(BaseModel):
         AfterValidator(_encodable),
     ]
     quantity: Annotated[int, Field(ge=1, le=9999)] = 1
+
+
+def _limited(high: int, low: int = 0) -> StringConstraints:
+    return StringConstraints(strip_whitespace=True, min_length=low, max_length=high)
+
+
+Name255 = Annotated[str, _limited(255, 1), AfterValidator(_encodable)]
+Short255 = Annotated[str, _limited(255), AfterValidator(_encodable)]
+Long1000 = Annotated[str, _limited(1000), AfterValidator(_encodable)]
+Size60 = Annotated[str, _limited(60), AfterValidator(_encodable)]
+TagId = Annotated[str, _limited(100, 1), AfterValidator(_encodable)]
+
+
+MIN_CROP_SIDE = 0.02
+
+
+def _crop(value: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+    left, top, width, height = value
+    if not all(0 <= v <= 1 for v in value):
+        raise ValueError("must be four numbers from 0 to 1")
+    if width < MIN_CROP_SIDE or height < MIN_CROP_SIDE:
+        raise ValueError("must be at least 2% of the photo wide and high")
+    if left + width > 1 + 1e-9 or top + height > 1 + 1e-9:
+        raise ValueError("must be inside the photo")
+    return value
+
+
+class DraftEdit(BaseModel):
+    """Only what is sent changes; `crop: null` goes back to the automatic crop."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    revision: Annotated[int, Field(ge=1, le=2**31)]
+    name: Name255 = ""
+    description: Long1000 = ""
+    manufacturer: Short255 = ""
+    model_number: Short255 = ""
+    serial_number: Short255 = ""
+    size: Size60 = ""
+    notes: Long1000 = ""
+    quantity: Annotated[int, Field(ge=1, le=100000)] = 1
+    tags: list[TagId] = Field(default_factory=list, max_length=50)
+    photo_id: Annotated[str, AfterValidator(uuid_text)] = ""
+    crop: Annotated[tuple[float, float, float, float], AfterValidator(_crop)] | None = None
+    size_action: Literal["confirm", "no_size"] | None = None
+
+
+class RevisionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revision: Annotated[int, Field(ge=1, le=2**31)]

@@ -3,6 +3,7 @@ from conftest import age_memberships, connect_other
 from pictures import jpeg
 from shoot import (
     TAKEN,
+    add_draft,
     make_group,
     new_id,
     pictures_done,
@@ -257,8 +258,13 @@ CASES = {
     ("POST", "/api/v1/sessions/{sid}/recognise"): lambda i: {},
     ("POST", "/api/v1/groups/{gid}/recognise"): lambda i: {},
     ("POST", "/api/v1/groups/{gid}/drafts"): lambda i: dict(json={"name": "Box", "quantity": 1}),
+    ("PATCH", "/api/v1/drafts/{did}"): lambda i: dict(json={"revision": 1, "name": "Mallet"}),
+    ("POST", "/api/v1/drafts/{did}/approve"): lambda i: dict(json={"revision": 1}),
+    ("POST", "/api/v1/drafts/{did}/skip"): lambda i: dict(json={"revision": 1}),
+    ("POST", "/api/v1/drafts/{did}/reopen"): lambda i: dict(json={"revision": 1}),
+    ("GET", "/api/v1/sessions/{sid}/tags"): lambda i: {},
 }
-IDS = ("{sid}", "{gid}", "{pid}", "{cid}")
+IDS = ("{sid}", "{gid}", "{pid}", "{cid}", "{did}")
 
 
 def walk(routes, prefix=""):
@@ -281,13 +287,17 @@ def discovered(app):
 
 async def test_outsider_gets_404_on_every_session_route(hb):
     sid, gid, pid, _ = await shoot_one(hb)
+    did = await add_draft(hb.app.state.db, sid, gid, pid)
     found = discovered(hb.app)
     assert found, "no routes found"
     assert found <= set(CASES), f"routes without an outsider check: {sorted(found - set(CASES))}"
     assert set(CASES) <= found, f"checks for routes that are gone: {sorted(set(CASES) - found)}"
     outsider, _ = await connect_other(hb, "bea-key-0002", "Bea")
-    real = {"sid": sid, "gid": gid, "pid": pid, "cid": hb.collection, "home": hb.collection}
+    real = {
+        "sid": sid, "gid": gid, "pid": pid, "did": did, "cid": hb.collection, "home": hb.collection
+    }  # fmt: skip
     made_up = {
+        "did": new_id(),
         "sid": new_id(),
         "gid": new_id(),
         "pid": new_id(),

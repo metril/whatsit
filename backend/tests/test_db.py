@@ -17,7 +17,7 @@ async def test_migrations_apply_once(tmp_path):
     await db.close()
     db = await Database.open(path)  # second open must not re-run or wipe anything
     rows = await db.fetchall("SELECT version FROM schema_migrations")
-    assert [r["version"] for r in rows] == [1, 2, 3, 4]
+    assert [r["version"] for r in rows] == [1, 2, 3, 4, 5]
     assert (await db.fetchone("SELECT value FROM settings WHERE key='k'"))["value"] == "v"
     await db.close()
 
