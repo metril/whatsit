@@ -223,6 +223,21 @@ check "verify: republish of a tagged old release passes with a tip" 0 "$a" v0.1.
 out=$(verify "$a" v0.1.1 0.1.1 HEAD); grep -qx "move_latest=false" <<<"$out" \
   && { PASS=$((PASS + 1)); echo "ok   - verify: republishing an old release does not take latest"; } || { FAIL=$((FAIL + 1)); echo "FAIL - verify: old release took latest"; }
 
+# A newer commit that supersedes this one is a clean skip on the first attempt only.
+new_repo; commit "feat: a"; git tag v0.1.0; commit "fix: b"; a=$(git rev-parse HEAD); commit "fix: c"
+out=$(verify --first-attempt "$a" v0.1.1 0.1.1 HEAD) && rc=0 || rc=$?
+{ [ "$rc" = 0 ] && grep -qx "skip=true" <<<"$out"; } \
+  && { PASS=$((PASS + 1)); echo "ok   - verify: first attempt, superseded commit is a clean skip"; } || { FAIL=$((FAIL + 1)); echo "FAIL - verify: first-attempt skip (exit $rc)"; }
+check "verify: a re-run of a superseded commit is an error" 1 "$a" v0.1.1 0.1.1 HEAD
+check "verify: first attempt, different planned version is still an error" 1 --first-attempt HEAD v0.2.0 0.3.0 HEAD
+git tag v0.1.1 HEAD
+check "verify: first attempt, tag on another commit is always an error" 1 --first-attempt "$a" v0.1.1 0.1.1 HEAD
+git tag -d v0.1.1 >/dev/null
+b=$(git rev-parse HEAD)
+out=$(verify --first-attempt "$b" v0.1.1 0.1.1 HEAD) && rc=0 || rc=$?
+{ [ "$rc" = 0 ] && grep -qx "skip=false" <<<"$out" && grep -qx "move_latest=true" <<<"$out"; } \
+  && { PASS=$((PASS + 1)); echo "ok   - verify: first attempt, unchanged plan goes on"; } || { FAIL=$((FAIL + 1)); echo "FAIL - verify: first attempt, unchanged plan (exit $rc)"; }
+
 # --- image-tags.sh ---
 tags() { "$HERE/image-tags.sh" "$@"; }
 [ "$(tags ex/app 0.1.1 true true | tr '\n' ' ')" = "ex/app:0.1.1 ex/app:0.1 ex/app:latest " ] \
@@ -235,11 +250,14 @@ tags() { "$HERE/image-tags.sh" "$@"; }
 # --- release notes: squash bullets, footers, digest update ---
 new_repo; commit "feat: a"; git tag v0.1.0
 commit "Add things (#4)" "* feat(ui): shelf grid
-* fix: crash on empty shelf"
+* fix: crash on empty shelf
+* wip stuff and a leftover note
+* Fix typo in comment"
 commit "chore: tidy" "BREAKING CHANGE: the config file moved"
 notes=$("$HERE/release-notes.sh" v0.1.0 HEAD "sha256:abc" "ghcr.io/example/app")
 check_notes "notes: squash bullet feature" "**ui:** shelf grid"
 check_notes "notes: squash bullet fix" "crash on empty shelf"
+if grep -qF -e "wip stuff" -e "Fix typo" <<<"$notes"; then FAIL=$((FAIL + 1)); echo "FAIL - notes: bullets that are not conventional are left out"; else PASS=$((PASS + 1)); echo "ok   - notes: bullets that are not conventional are left out"; fi
 check_notes "notes: footer-only breaking change" "the config file moved"
 check_notes "notes: breaking heading from a footer" "### Breaking changes"
 new_notes=$(printf '%s\n' "$notes" | "$HERE/update-notes-digest.sh" ghcr.io/example/app sha256:def)

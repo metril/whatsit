@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { promisify } from "node:util";
-import { test as base } from "@playwright/test";
+import { expect, test as base } from "@playwright/test";
 import { startHomebox } from "../stubs/homebox.ts";
 import type { Stub } from "../stubs/listen.ts";
 import { startOidc } from "../stubs/oidc.ts";
@@ -50,6 +50,21 @@ async function waitHealthy(url: string): Promise<void> {
 }
 
 export const test = base.extend<{ env: Env }>({
+  // Every test fails if the browser reports a Content Security Policy violation.
+  page: async ({ page }, use) => {
+    const violations: string[] = [];
+    await page.addInitScript(() => {
+      document.addEventListener("securitypolicyviolation", (e) => {
+        console.error(`CSP violation: ${e.violatedDirective} ${e.blockedURI}`);
+      });
+    });
+    page.on("console", (message) => {
+      if (/Content Security Policy|CSP violation/i.test(message.text())) violations.push(message.text());
+    });
+    await use(page);
+    expect(violations, "Content Security Policy violations").toEqual([]);
+  },
+
   env: async ({}, use) => {
     const id = randomBytes(5).toString("hex");
     const name = `whatsit-e2e-${id}`;
@@ -101,4 +116,4 @@ export const test = base.extend<{ env: Env }>({
   },
 });
 
-export { expect } from "@playwright/test";
+export { expect };

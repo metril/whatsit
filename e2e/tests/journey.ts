@@ -25,6 +25,9 @@ export async function firstStartToConnected(page: Page, env: Env, onScreen: OnSc
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByRole("heading", { name: "Hello, Setup admin" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Still to do" })).toBeVisible();
+  // Sign-in comes first, and nothing personal can be connected before it is active.
+  await expect(page.getByRole("listitem").first()).toContainText("Set up sign-in");
+  await expect(page.getByText(/Connect your/)).toHaveCount(0);
   await onScreen("home-todo");
 
   await page.getByRole("link", { name: "Settings" }).first().click();

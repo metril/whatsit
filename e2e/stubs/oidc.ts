@@ -17,7 +17,7 @@ export async function startOidc(): Promise<Stub & { issuer: string }> {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const jwk = { ...publicKey.export({ format: "jwk" }), use: "sig", alg: "RS256" };
   const kid = createHash("sha256").update(JSON.stringify(jwk)).digest("hex").slice(0, 16);
-  const codes = new Map<string, { nonce: string | null; redirect: string }>();
+  const codes = new Map<string, { nonce: string | null; redirect: string; challenge: string }>();
   let issuer = "";
 
   const stub = await listen(async (req, res, url) => {
@@ -37,8 +37,13 @@ export async function startOidc(): Promise<Stub & { issuer: string }> {
     if (url.pathname === "/jwks") return json(res, 200, { keys: [{ ...jwk, kid }] });
     if (url.pathname === "/authorize") {
       const redirect = url.searchParams.get("redirect_uri") ?? "";
+      // PKCE is required: a client that does not send an S256 challenge is refused.
+      const challenge = url.searchParams.get("code_challenge") ?? "";
+      if (!challenge || url.searchParams.get("code_challenge_method") !== "S256") {
+        return json(res, 400, { error: "invalid_request", error_description: "PKCE with S256 is required" });
+      }
       const code = randomBytes(12).toString("hex");
-      codes.set(code, { nonce: url.searchParams.get("nonce"), redirect });
+      codes.set(code, { nonce: url.searchParams.get("nonce"), redirect, challenge });
       const back = new URL(redirect);
       back.searchParams.set("code", code);
       back.searchParams.set("state", url.searchParams.get("state") ?? "");
@@ -53,6 +58,8 @@ export async function startOidc(): Promise<Stub & { issuer: string }> {
       const secret = form.get("client_secret") ?? decodeURIComponent(basic[1] ?? "");
       const pending = codes.get(form.get("code") ?? "");
       if (!pending || secret !== OIDC_CLIENT_SECRET) return json(res, 400, { error: "invalid_grant" });
+      const verified = createHash("sha256").update(form.get("code_verifier") ?? "").digest("base64url");
+      if (verified !== pending.challenge) return json(res, 400, { error: "invalid_grant", error_description: "PKCE check failed" });
       codes.delete(form.get("code") ?? "");
       const now = Math.floor(Date.now() / 1000);
       const header = b64(JSON.stringify({ alg: "RS256", typ: "JWT", kid }));

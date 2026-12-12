@@ -40,7 +40,8 @@ while read -r c; do
   parents=$(git log -1 --format=%p "$c" | wc -w)
   add "$subject"
   while IFS= read -r bullet; do
-    [ -z "$bullet" ] || add "$bullet"
+    # A squash message also holds stray lines ("wip", "fix typo"); only conventional ones count.
+    if [[ $bullet =~ $conv ]]; then add "$bullet"; fi
   done < <(grep -E '^\* ' <<<"$body" | sed 's/^\* //' || true)
   if [ "$parents" -gt 1 ]; then
     title=$(grep -m1 -v '^[[:space:]]*$' <<<"$body" || true)

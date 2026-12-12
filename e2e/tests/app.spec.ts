@@ -87,3 +87,37 @@ test("a restart keeps settings and connections", async ({ page, env }) => {
   await expect(page.getByText(HOMEBOX_ACCOUNT, { exact: true })).toBeVisible();
   await expect(page.getByText(PAPERLESS_ACCOUNT, { exact: true })).toBeVisible();
 });
+
+test("headers: security on everything, caching by file type", async ({ env }) => {
+  const get = async (path: string) => fetch(env.url + path);
+  const index = await get("/");
+  const assetPath = /\/assets\/[^"']+\.js/.exec(await index.text())?.[0];
+  expect(assetPath, "index.html links a script under /assets").toBeTruthy();
+  const asset = await get(assetPath!);
+  const missing = await get("/assets/not-there.js");
+  const health = await get("/api/v1/health");
+  expect(index.headers.get("cache-control")).toBe("no-cache");
+  expect(asset.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+  expect(missing.status).toBe(404);
+  expect(missing.headers.get("content-type")).toContain("application/json");
+  expect((await get("/some/deep/link")).headers.get("cache-control")).toBe("no-cache");
+  for (const r of [index, asset, missing, health]) {
+    expect(r.headers.get("content-security-policy")).toContain("default-src 'self'");
+    expect(r.headers.get("content-security-policy")).not.toContain("unsafe");
+    expect(r.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(r.headers.get("referrer-policy")).toBe("same-origin");
+    expect(r.headers.get("permissions-policy")).toBe("camera=(self)");
+  }
+  expect((await fetch(env.url + "/api/v1/health", { method: "HEAD" })).status).toBe(200);
+});
+
+test("licences are served", async ({ env }) => {
+  for (const [path, text] of [
+    ["/.vite/license.md", "Licenses"],
+    ["/licenses/familjen-grotesk-OFL.txt", "SIL OPEN FONT LICENSE"],
+  ]) {
+    const r = await fetch(env.url + path);
+    expect(r.status, path).toBe(200);
+    expect(await r.text()).toContain(text);
+  }
+});

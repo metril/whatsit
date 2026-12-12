@@ -5,7 +5,7 @@
 set -euo pipefail
 image=${1:?image} expected=${2:?expected version}
 name="whatsit-check-$$-$RANDOM"
-trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+trap 'docker rm -fv "$name" >/dev/null 2>&1 || true' EXIT
 
 # Only the check interval is shortened, so the HEALTHCHECK command itself is what runs.
 docker run -d --name "$name" --read-only --tmpfs /tmp --health-interval 2s --health-start-period 5s "$image" >/dev/null
