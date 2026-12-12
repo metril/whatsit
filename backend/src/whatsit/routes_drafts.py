@@ -77,3 +77,10 @@ async def session_tags(sid: UUID, request: Request, user: CurrentUser) -> list[T
     """For the tag picker: the collection's tags, whether or not the AI is told them."""
     row = await require_session(request, sid, user)
     return await tags_for(request.app.state, user, row.collection_id, for_ai=False)
+
+
+@router.post("/sessions/{sid}/save", status_code=202)
+async def save_session(sid: UUID, request: Request, user: CurrentUser) -> dict[str, int]:
+    """Save every approved draft of the session (and retry the ones that did not save)."""
+    row = await require_session(request, sid, user)
+    return {"queued": await request.app.state.saver.save_session(row.id)}

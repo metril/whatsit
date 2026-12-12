@@ -94,6 +94,8 @@ async def connect(service: str, body: TokenIn, request: Request, user: CurrentUs
 
     if not await store.run_exclusive(save):
         return TestResult(ok=False, message="The server address changed while checking. Try again.")
+    if service == "homebox":
+        request.app.state.saver.wake()  # drafts that waited for a working key try again
     return TestResult(ok=True, message=result.message)
 
 

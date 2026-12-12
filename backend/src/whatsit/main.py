@@ -28,6 +28,7 @@ from whatsit.jobs import Jobs
 from whatsit.memberships import Memberships
 from whatsit.photos import PhotoStore
 from whatsit.pictures import PictureWorker
+from whatsit.saving import Saver
 from whatsit.secretbox import SecretBox
 from whatsit.session import SessionMiddleware
 from whatsit.settings import SettingsStore
@@ -163,6 +164,7 @@ def create_app(
             app.state.spending = Spending(db, app.state.settings)
             app.state.ai = Ai(app.state.spending, app.state.settings)
             app.state.jobs = Jobs(app.state)
+            app.state.saver = Saver(app.state)
             app.state.pictures.on_ready.append(app.state.jobs.on_photo_ready)
             await app.state.photos.recover()
             await app.state.spending.recover()
@@ -175,9 +177,11 @@ def create_app(
                 log.info("Setup code: %s", app.state.setup.code)
             await app.state.pictures.start()
             await app.state.jobs.start()
+            await app.state.saver.start()
             try:
                 yield
             finally:
+                await app.state.saver.stop()
                 await app.state.jobs.stop()
                 await app.state.pictures.stop()
                 await app.state.photos.close()

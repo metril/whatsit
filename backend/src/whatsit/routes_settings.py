@@ -73,6 +73,7 @@ async def put_settings(
     store = request.app.state.settings
     await store.update(changes)
     request.app.state.jobs.wake()
+    request.app.state.saver.wake()  # a new Homebox address may let a waiting save go on
     return present(store.get())
 
 
