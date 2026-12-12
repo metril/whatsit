@@ -83,13 +83,108 @@ async def test_each_earlier_read_doubles_the_wait_up_to_a_minute(make):
 
 async def test_a_wait_after_a_delete_is_at_least_twelve_seconds(make):
     w = await make()
+    gid = await w.shot(photos=2)  # not read yet: the usual wait is 6 s
+    gone = (await w.db.fetchone("SELECT id FROM photos ORDER BY seq"))["id"]
+    await w.delete(gone)
+    await w.jobs.touch(gid)
+    queued = await w.job(gid, "queued")
+    due = datetime.fromisoformat(queued["run_after"])
+    assert (due - w.clock()).total_seconds() >= 12
+
+
+async def test_a_changed_set_of_photos_is_a_new_version_even_with_the_same_count(make):
+    w = await make()
+    gid = await w.shot(photos=2)
+    await settle(w, 7)
+    assert w.provider.calls == 1
+    gone = (await w.db.fetchone("SELECT id FROM photos ORDER BY seq"))["id"]
+    await w.delete(gone)
+    await w.photo(gid)  # two photos again, but not the same two
+    await w.jobs.touch(gid)
+    assert (await w.states(gid))[-1] == "queued"
+    await settle(w, 13)
+    assert w.provider.calls == 2
+
+
+async def test_restoring_a_photo_after_the_deleted_version_was_read_reads_again(make):
+    w = await make(Fake([found(name="Both", photo=1)], [found(name="Rest", photo=1)]))
     gid = await w.shot(photos=2)
     await settle(w, 7)
     gone = (await w.db.fetchone("SELECT id FROM photos ORDER BY seq"))["id"]
     await w.delete(gone)
     await w.jobs.touch(gid)
-    queued = await w.job(gid, "queued")
-    assert queued["run_after"] >= w.clock.stamp(-12)
+    await settle(w, 30)  # the version without it is read, and replaces the first drafts
+    assert [d.name for d in (await w.drafts(gid))[1]] == ["Rest"]
+    w.provider.plan = [[found(name="Both")]]
+    await w.restore(gone)
+    await w.jobs.touch(gid)
+    group, _ = await w.drafts(gid)
+    assert group.state == "waiting"  # never "done" with nothing
+    await settle(w, 30)
+    group, drafts = await w.drafts(gid)
+    assert group.state == "done" and [d.name for d in drafts] == ["Both"]
+
+
+async def test_a_persons_tap_survives_a_photo_arriving(make):
+    w = await make()
+    old = await w.shot(days_old=10)
+    await w.jobs.ask(old, w.user.id)
+    await w.photo(old)
+    await w.jobs.touch(old)  # a new photo is ready: the tap is not forgotten
+    live = await w.job(old, "queued")
+    assert live is not None and live["asked"] == 1
+    await settle(w, 7)
+    assert w.provider.calls == 1 and (await w.drafts(old))[0].state == "done"
+    young = await w.shot()
+    await w.jobs.ask(young, w.user.id)
+    await w.photo(young)
+    await w.jobs.touch(young)
+    assert (await w.job(young, "queued"))["asked"] == 1
+
+
+async def test_a_job_whose_group_grew_old_is_not_started(make):
+    w = await make(monthly_limit_usd=0)
+    gid = await w.shot()
+    await settle(w, 7)
+    w.cfg.change(monthly_limit_usd=None)
+    w.jobs.wake()
+    w.clock.advance(8 * 86400)
+    await w.jobs.drain()
+    assert w.provider.calls == 0 and await w.states(gid) == ["queued"]
+
+
+async def test_two_workers_cannot_take_one_job(make):
+    from whatsit.jobs import Jobs
+
+    w = await make()
+    await w.shot()
+    other = Jobs(w.state, clock=w.clock, rng=lambda: 0.5)
+    w.clock.advance(7)
+    await asyncio.gather(w.jobs.tick(), other.tick())
+    await w.jobs.drain()
+    await other.drain()
+    assert w.provider.calls == 1
+
+
+async def test_a_job_a_person_made_pointless_is_not_run(make):
+    from whatsit.drafts import add_by_hand
+    from whatsit.sessions import find_group
+
+    w = await make()
+    gid = await w.shot()
+    await add_by_hand(w.db, await find_group(w.db, gid), "Mine", 1)  # no touch told the worker
+    w.jobs._next_sweep = w.clock() + timedelta(days=1)  # nor did a sweep
+    await settle(w, 7)
+    assert w.provider.calls == 0 and await w.states(gid) == ["superseded"]
+
+
+async def test_superseded_jobs_that_never_ran_do_not_pile_up(make):
+    w = await make()
+    gid = await w.group()
+    for _ in range(10):
+        await w.photo(gid)
+        await w.jobs.touch(gid)
+    assert await w.states(gid) == ["queued"]
 
 
 async def test_never_more_than_three_at_once(make):
@@ -267,7 +362,7 @@ async def test_delete_then_undo_reads_nothing_new(make):
     await w.jobs.touch(gid)
     await settle(w, 60)
     assert w.provider.calls == 1
-    assert await w.states(gid) == ["done", "superseded"]
+    assert await w.states(gid) == ["done"]
     group, _ = await w.drafts(gid)
     assert group.state == "done" and not group.stale
 
@@ -327,18 +422,23 @@ async def test_picture_that_went_missing_waits_for_its_turn_again(make):
 
 
 async def test_outage_of_an_hour_fails_nothing(make):
-    w = await make(Fake(AiError("connection")))
+    w = await make(Fake(AiError("connection"), at_once=1))
+    w.provider.clock = w.clock
     gids = [await w.shot() for _ in range(3)]
     await settle(w, 7)
     assert w.jobs.gate().reason == "unreachable"
     assert "Can't reach Anthropic" in w.jobs.gate().message
-    for _ in range(360):
-        await settle(w, 10)
-    assert 1 <= w.provider.calls <= 12  # trials: 30 s, 1, 2, 4, 8 min, then every 15
+    for _ in range(3700):
+        await settle(w, 1)
+    first = w.provider.times[0]
+    # one trial each: 30 s, 1, 2, 4, 8 minutes after the last, then every 15 minutes
+    assert [(t - first).total_seconds() for t in w.provider.times] == [
+        0, 30, 90, 210, 450, 930, 1830, 2730, 3630,
+    ]  # fmt: skip
     assert [await w.states(g) for g in gids] == [["queued"]] * 3
     w.provider.plan = [[found()]]
     await settle(w, 900)
-    assert w.jobs.gate() is None and w.provider.calls >= 3
+    assert w.jobs.gate() is None
     assert [(await w.drafts(g))[0].state for g in gids] == ["done"] * 3
 
 
@@ -526,6 +626,7 @@ async def test_a_job_that_waited_past_seven_days_waits_for_a_tap(make):
     gid = await w.shot()
     await settle(w, 7)
     w.cfg.change(monthly_limit_usd=None)
+    w.jobs.wake()
     await settle(w, 8 * 86400)
     assert w.provider.calls == 0 and (await w.drafts(gid))[0].state == "unread"
 
@@ -608,3 +709,52 @@ async def test_session_id_is_the_one_drafts_are_kept_under(make):
     row = await w.db.fetchone("SELECT session_id, value FROM drafts")
     assert row["session_id"] == SESSION and json.loads(row["value"])["name"] == "Hammer"
     assert gid
+
+
+async def test_a_tap_during_a_busy_spell_is_the_one_trial(make):
+    w = await make(Fake(AiError("rate_limit", retry_after=60), [found()], at_once=1))
+    a, b = await w.shot(), await w.shot()
+    await settle(w, 7)
+    assert w.provider.calls == 1 and w.jobs.gate().reason == "busy"
+    await w.jobs.ask(a, w.user.id)
+    await w.jobs.drain()
+    assert (await w.drafts(a))[0].state == "done"  # the tapped group was the trial
+    assert w.jobs.gate() is None and w.jobs._busy == 0  # it worked, so the spell is over
+    assert (await w.drafts(b))[0].state == "done"
+
+
+async def test_a_tap_during_the_limit_or_no_credit_does_not_open_the_gate(make):
+    w = await make(Fake(AiError("credit"), at_once=1))
+    a, _b = await w.shot(), await w.shot()
+    await settle(w, 7)
+    calls = w.provider.calls
+    assert w.jobs.gate().reason == "no_credit"
+    await w.jobs.ask(a, w.user.id)
+    await w.jobs.drain()
+    assert w.provider.calls == calls + 1 and w.jobs.gate().reason == "no_credit"
+    await w.jobs.drain()
+    assert w.provider.calls == calls + 1  # the failed trial is not repeated at once
+
+
+async def test_an_unrelated_settings_save_does_not_reopen_a_bad_key(make):
+    w = await make(Fake(AiError("auth")))
+    await w.shot()
+    await settle(w, 7)
+    calls = w.provider.calls
+    w.cfg.change(ollama_url="http://other.example.com")  # not the service in use
+    w.jobs.wake()
+    await w.jobs.drain()
+    assert w.jobs.gate().reason == "bad_key" and w.provider.calls == calls
+
+
+async def test_rejections_under_old_settings_do_not_close_the_new(make):
+    class Changing(Fake):
+        async def call(self, *a):
+            w.cfg.change(anthropic_key=f"k{self.calls + 2}")  # changed while it is being read
+            return await super().call(*a)
+
+    w = await make(Changing(AiError("rejected"), at_once=1))
+    for _ in range(3):
+        await w.shot()
+    await settle(w, 7)
+    assert w.provider.calls == 3 and w.jobs.gate() is None

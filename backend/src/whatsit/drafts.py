@@ -89,8 +89,8 @@ async def drafts_view(db: Database, jobs, session: SessionRow) -> DraftsOut:
         mine = job_rows.get(gid, [])
         version = version_of(in_order(ready[gid])) if gid in ready else None
         done = [j for j in mine if j["state"] == "done"]
-        current = next((j for j in reversed(done) if j["version"] == version), None)
-        pick = current or (done[-1] if done else None)
+        pick = done[-1] if done else None  # an older read's drafts were replaced by a later one
+        current = pick if pick is not None and pick["version"] == version else None
         live = next((j for j in reversed(mine) if j["state"] in ("queued", "running")), None)
         failed = next(
             (j for j in reversed(mine) if j["state"] == "failed" and j["version"] == version), None

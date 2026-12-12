@@ -66,6 +66,8 @@ class Fake:
         self.calls = self.active = self.peak = 0
         self.images: list[int] = []
         self.hold: asyncio.Event | None = None
+        self.clock = None  # when set, each call's time is noted
+        self.times: list = []
         self.arrived = asyncio.Condition()
 
     def fit(self, w, h):
@@ -79,6 +81,8 @@ class Fake:
         self.active += 1
         self.peak = max(self.peak, self.active)
         self.images.append(len(images))
+        if self.clock is not None:
+            self.times.append(self.clock())
         async with self.arrived:
             self.arrived.notify_all()
         if self.announce:

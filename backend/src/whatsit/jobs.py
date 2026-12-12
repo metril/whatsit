@@ -109,6 +109,7 @@ class Jobs:
         self._busy = 0
         self._trial: str | None = None  # the one job testing a closed gate
         self._rejected = 0  # in a row
+        self._tried: set[str] = set()  # asked jobs that failed as the trial of this gate
         self._glitches: dict[str, int] = {}
 
     # -- lifecycle ----------------------------------------------------------------------------
@@ -144,7 +145,9 @@ class Jobs:
         """Settings changed: a closed gate may open."""
         g = self._gate
         if g is not None and (
-            g.reason in ("limit", "no_price") or g.until is None or g.fingerprint != self._fp()
+            g.reason in ("limit", "no_price")
+            or (g.reason == "unreachable" and g.until is None)
+            or g.fingerprint != self._fp()
         ):
             self._reset_gate()
         self._wake.set()
@@ -200,6 +203,7 @@ class Jobs:
 
     def _reset_gate(self) -> None:
         self._gate = None
+        self._tried.clear()
         self._busy = 0
         self._trial = None
         self._rejected = 0
@@ -270,16 +274,30 @@ class Jobs:
             return
         version = version_of(shots)
         rows = await self._db.fetchall(
-            "SELECT state, version, attempts FROM jobs WHERE group_id = ? AND kind = 'recognise'",
+            "SELECT state, version, attempts, asked FROM jobs "
+            "WHERE group_id = ? AND kind = 'recognise' ORDER BY created_at, rowid",
             (group_id,),
         )
-        mine = [r for r in rows if r["version"] == version]
-        live_other = any(r["state"] in ("queued", "running") for r in rows if r not in mine)
-        if any(r["state"] in ("queued", "running", "done", "failed") for r in mine):
+        # Read already: failed, queued or running for this version, or the newest read of all.
+        # An older read is not enough: a later one has replaced its drafts.
+        done = [r for r in rows if r["state"] == "done"]
+        newest = done[-1] if done else None
+        mine = [
+            r
+            for r in rows
+            if r["version"] == version
+            and (r["state"] in ("queued", "running", "failed") or r is newest)
+        ]
+        live = [r for r in rows if r["state"] in ("queued", "running")]
+        live_other = any(r not in mine for r in live)
+        if mine:
             if live_other:  # undone: what was waiting was for a version nobody has now
-                await self._db.execute(*self._supersede_other(group_id, version, now))
+                await self._db.execute_atomic(
+                    [self._supersede_other(group_id, version, now), self._prune(group_id)]
+                )
             return
-        if group.created_at < stamp(now - YOUNG):  # only a person's tap reads these
+        asked = any(r["asked"] for r in live)  # a person's tap is not lost to a newer photo
+        if group.created_at < stamp(now - YOUNG) and not asked:  # only a person's tap reads these
             if live_other:
                 await self._db.execute(*self._supersede(group_id, now))
             return
@@ -295,11 +313,25 @@ class Jobs:
             [
                 self._supersede(group_id, now),
                 self._new(
-                    group_id, version, shots[-1].uploaded_by, now, now + timedelta(seconds=wait), 0
+                    group_id,
+                    version,
+                    shots[-1].uploaded_by,
+                    now,
+                    now + timedelta(seconds=wait),
+                    asked,
                 ),
+                self._prune(group_id),
             ]
         )
         self._reset_if_stopped()
+
+    def _prune(self, group_id: str) -> tuple[str, tuple]:
+        """A job that never ran and gave no drafts leaves nothing worth keeping."""
+        return (
+            "DELETE FROM jobs WHERE group_id = ? AND state = 'superseded' AND attempts = 0 "
+            "AND NOT EXISTS (SELECT 1 FROM drafts WHERE job_id = jobs.id)",
+            (group_id,),
+        )
 
     def _supersede_unasked(self, group_id: str, now: datetime) -> tuple[str, tuple]:
         return (
@@ -332,7 +364,12 @@ class Jobs:
                         self._new(group_id, version_of(shots), person_id, now, now, 1),
                     ]
                 )
-                self._reset_gate()
+                g = self._gate
+                if g and (
+                    g.reason in ("bad_key", "unsupported", "no_price")
+                    or (g.reason == "unreachable" and g.until is None)
+                ):
+                    self._reset_gate()  # "Try again"; otherwise the asked job is the one trial
         self._wake.set()
 
     async def _sweep(self) -> None:
@@ -382,11 +419,13 @@ class Jobs:
         g = self._gate
         if g is None:
             return "all"
-        if g.until is None or now < g.until:
+        if g.until is None:
             return None
+        if now < g.until:
+            return "ask" if g.reason in ("busy", "limit", "no_credit", "unreachable") else None
         if g.reason in ("unreachable", "no_credit"):
             return None if self._trial else "trial"
-        self._gate = None  # busy, limit: the time is up
+        self._reset_gate()  # busy, limit: the time is up
         return "all"
 
     async def tick(self) -> None:
@@ -400,13 +439,15 @@ class Jobs:
             return
         mode = self._mode(now)
         room = provider.at_once - len(self._running)
-        if mode == "trial":
+        if mode == "ask" and self._trial is not None:
+            return
+        if mode in ("trial", "ask"):
             room = min(room, 1)
         while room > 0 and mode is not None:
-            job = await self._take(now)
+            job = await self._take(now, asked_only=mode == "ask")
             if job is None:
                 return
-            if mode == "trial":
+            if mode in ("trial", "ask"):
                 self._trial = job["id"]
                 mode = None
             task = asyncio.create_task(self._run(job))
@@ -418,23 +459,28 @@ class Jobs:
         self._running.discard(task)
         self._wake.set()
 
-    async def drain(self) -> None:
-        """For tests and shutdown: tick until nothing is running and nothing more can start."""
-        while True:
+    async def drain(self, *, limit: int = 300) -> None:
+        """For tests: tick until nothing is running and nothing more can start. A worker that
+        never settles fails after `limit` rounds instead of hanging."""
+        for _ in range(limit):
             await self.tick()
             if not self._running:
                 return
             await asyncio.wait(set(self._running), return_when=asyncio.FIRST_COMPLETED)
+        raise AssertionError(f"the worker had not settled after {limit} rounds")
 
-    async def _take(self, now: datetime) -> Any:
+    async def _take(self, now: datetime, *, asked_only: bool = False) -> Any:
         """The oldest due job, taken by one UPDATE that only works while it is still queued."""
+        skip = list(self._tried) if asked_only else []
         for _ in range(5):
             row = await self._db.fetchone(
                 "SELECT j.id FROM jobs j JOIN photo_groups g ON g.id = j.group_id "
                 "WHERE j.state = 'queued' AND j.kind = 'recognise' AND j.attempts < ? "
                 "AND (j.run_after IS NULL OR j.run_after <= ?) "
-                "AND (j.asked = 1 OR g.created_at >= ?) ORDER BY j.created_at, j.id LIMIT 1",
-                (MAX_TRIES, stamp(now), stamp(now - YOUNG)),
+                f"AND (j.asked = 1 OR g.created_at >= ?){' AND j.asked = 1' if asked_only else ''} "
+                f"AND j.id NOT IN ({','.join('?' * len(skip))}) "
+                "ORDER BY j.created_at, j.rowid LIMIT 1",
+                (MAX_TRIES, stamp(now), stamp(now - YOUNG), *skip),
             )
             if row is None:
                 return None
@@ -540,6 +586,7 @@ class Jobs:
         """The service answered, so trouble reaching it or paying it is over."""
         self._rejected = self._rejected + 1 if rejected else 0
         self._busy = 0
+        self._tried.clear()
         if self._gate and self._gate.reason in ("busy", "unreachable", "no_credit"):
             self._gate = None
 
@@ -547,11 +594,15 @@ class Jobs:
         kind, now = exc.kind, self._clock()
         if kind in FAILURES:
             await self._end(job["id"], "failed", FAILURES[kind])
+            if kind == "rejected" and self._fp() != fp:
+                return  # the old settings' rejection says nothing about the new
             self._contact(rejected=kind == "rejected")
             if self._rejected >= 3:
                 self._close("unsupported", None, fp)
             return
         trial = self._trial == job["id"]
+        if trial and job["asked"]:
+            self._tried.add(job["id"])
         if self._fp() != fp:  # the settings changed under this call: nothing is learned
             await self._requeue(job["id"])
             return
@@ -591,6 +642,8 @@ class Jobs:
 
     async def _paused(self, job: Any, stop: Paused, fp: tuple) -> None:
         now = self._clock()
+        if self._trial == job["id"] and job["asked"]:
+            self._tried.add(job["id"])
         if stop.reason == "limit":
             end = datetime(now.year + now.month // 12, now.month % 12 + 1, 1, tzinfo=UTC)
             if self._fp() == fp:

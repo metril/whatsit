@@ -416,6 +416,8 @@ class PauseOut(BaseModel):
 
 
 class AiStatus(BaseModel):
+    """`on` says a service is set up, not that it is working: `paused` says why it is held."""
+
     on: bool
     provider: str | None
     sends: list[str]
