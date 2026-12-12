@@ -3,13 +3,14 @@
 import asyncio
 import gzip
 import json
+import threading
 import time
 
 import httpx
 import pytest
 import respx
 
-from whatsit import oidc
+from whatsit import oidc, services
 from whatsit.services import ai, homebox, labelmaker, paperless
 from whatsit.settings import SettingsValues
 
@@ -369,24 +370,21 @@ async def test_ai_model_lists_may_be_5_mb_but_other_answers_stay_at_1_mb(mock):
     assert "too large" in (await run("openai")).message
 
 
-async def test_parsing_a_5_mb_list_does_not_stall_the_event_loop(mock):
+async def test_parsing_a_5_mb_list_runs_off_the_event_loop_thread(mock, monkeypatch):
+    # Which thread does the work is deterministic; how long it takes is not.
     data = [{"id": f"m-{i:07d}", "x": "y" * 20} for i in range(95_000)]
     big = json.dumps({"data": data}).encode()
     assert 4_000_000 < len(big) < 5_000_000
     mock.get(URLS["openai"]).mock(return_value=httpx.Response(200, content=big))
-    worst = 0.0
+    threads = []
+    real = services._parse
 
-    async def ticker():
-        nonlocal worst
-        last = time.monotonic()
-        while True:
-            await asyncio.sleep(0.005)
-            now = time.monotonic()
-            worst = max(worst, now - last - 0.005)
-            last = now
+    def spy(body):
+        threads.append(threading.get_ident())
+        return real(body)
 
-    task = asyncio.ensure_future(ticker())
+    monkeypatch.setattr(services, "_parse", spy)
     r = await run("openai")
-    task.cancel()
-    assert r.ok
-    assert worst < 0.07, worst  # the loop kept turning while the list was parsed
+    assert r.ok and len(r.models) == 95_000
+    assert threads and threads != [threading.get_ident()]
+    assert threading.get_ident() not in threads
