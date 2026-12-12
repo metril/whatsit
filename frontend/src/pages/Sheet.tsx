@@ -4,16 +4,20 @@ import type { ReactNode } from "react";
 import type { KeyboardEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, ApiError } from "../api/client.ts";
-import { undoWindow, useSession } from "../api/query.ts";
-import type { Group, Photo, User } from "../api/types.ts";
+import { resultsPending, undoWindow, useAiStatus, useDrafts, useSession } from "../api/query.ts";
+import type { Draft, Group, Photo, User } from "../api/types.ts";
 import { loadPrefs, savePrefs } from "../capture/shoot.ts";
+import { AiBanner } from "../components/AiBanner.tsx";
 import { Button } from "../components/Button.tsx";
-import { Frame, Picture } from "../components/Frame.tsx";
+import { Frame } from "../components/Frame.tsx";
+import { BoxedPicture, Details, FrameResult } from "../components/FrameResult.tsx";
+import { HandFill } from "../components/HandFill.tsx";
 import { PhotoViewer } from "../components/PhotoViewer.tsx";
 import type { Shown } from "../components/PhotoViewer.tsx";
 import { Notice } from "../components/Notice.tsx";
 import { PlacePicker } from "../components/PlacePicker.tsx";
 import type { PickedPlace } from "../components/PlacePicker.tsx";
+import { readCount } from "../lib/aiText.ts";
 import { showPath } from "../lib/places.ts";
 
 const WIDE = "(min-width: 900px)";
@@ -61,6 +65,9 @@ export function Sheet({ user }: { user: User }) {
   const { sessionId = "" } = useParams();
   const client = useQueryClient();
   const q = useSession(sessionId);
+  // What the AI found is a request of its own: the photos above never wait for it.
+  const results = useDrafts(sessionId, { finished: q.data?.finished });
+  const status = useAiStatus(!q.data?.finished || resultsPending(results.data));
   const wide = useWide();
   const [picked, setPicked] = useState<string | null>(null); // the selected item's group id
   const [viewingId, setViewingId] = useState<string | null>(null); // the photo, not its place in the list: a poll can add photos before it
@@ -70,6 +77,7 @@ export function Sheet({ user }: { user: User }) {
   const [moving, setMoving] = useState<{ group: Group } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [hand, setHand] = useState<{ group: Group; n: number } | null>(null);
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const list = useRef<HTMLOListElement>(null);
   useEffect(() => {
@@ -86,6 +94,12 @@ export function Sheet({ user }: { user: User }) {
     () => groups.flatMap((g, i) => g.photos.map((photo, k) => ({ photo, item: i + 1, nth: k + 1, of: g.photos.length, place: placeOf(g) }))),
     [groups],
   );
+  const byGroup = useMemo(() => {
+    const all = new Map<string, Draft[]>();
+    for (const d of results.data?.drafts ?? []) all.set(d.group_id, [...(all.get(d.group_id) ?? []), d]);
+    return all;
+  }, [results.data]);
+  const canRead = status.data?.on === true;
   const current = Math.max(0, groups.findIndex((g) => g.id === picked));
   const selected = groups[current];
   const count = shown.length;
@@ -170,6 +184,23 @@ export function Sheet({ user }: { user: User }) {
     }
     void client.invalidateQueries({ queryKey: ["session", sessionId] });
   }
+  const refreshResults = () => {
+    void client.invalidateQueries({ queryKey: ["drafts", sessionId] });
+    void client.invalidateQueries({ queryKey: ["ai-status"] });
+  };
+  async function ask(run: () => Promise<void>) {
+    setNote(null);
+    try {
+      await run();
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : "That didn't work. Try again.");
+    }
+    refreshResults();
+  }
+  async function saveByHand(group: Group, name: string, quantity: number) {
+    await api.handDraft(group.id, { name, quantity });
+    refreshResults();
+  }
   async function finish(finished: boolean) {
     setBusy(true);
     setNote(null);
@@ -194,6 +225,16 @@ export function Sheet({ user }: { user: User }) {
     );
   }
 
+  const ids = groups.map((g) => g.id);
+  const { read, total } = readCount(results.data, ids);
+  const unread = groups.filter((g) => results.data?.groups[g.id]?.state === "unread");
+  const resultOf = (g: Group, n: number) => ({
+    ai: results.data?.groups[g.id],
+    drafts: byGroup.get(g.id) ?? [],
+    canRead,
+    onRead: () => void ask(() => api.recogniseGroup(g.id)),
+    onHand: () => setHand({ group: g, n }),
+  });
   const movingFor = (s: Shown) => groups.find((g) => g.photos.some((p) => p.id === s.photo.id));
   return (
     <div className="page sheet-page">
@@ -212,6 +253,16 @@ export function Sheet({ user }: { user: User }) {
         </div>
       </div>
 
+      <AiBanner
+        status={status.data}
+        read={read}
+        total={total}
+        failed={results.isError && !results.data}
+        admin={user.is_admin}
+        unreadPhotos={unread.reduce((n, g) => n + g.photos.length, 0)}
+        unreadGroups={unread.length}
+        onReadAll={() => void ask(() => api.recogniseSession(sessionId))}
+      />
       {q.isError && <Trouble error={q.error} hasData onRetry={() => void q.refetch()} />}
       {note && <Notice tone="error">{note}</Notice>}
 
@@ -236,6 +287,8 @@ export function Sheet({ user }: { user: User }) {
                 openOnClick={!wide}
                 polled={q.dataUpdatedAt}
                 onOpen={() => setViewing(shown.findIndex((s) => s.photo.id === g.photos[0].id))}
+                describedBy={`result-${g.id}`}
+                result={<FrameResult id={`result-${g.id}`} {...resultOf(g, i + 1)} />}
               />
             ))}
           </ol>
@@ -244,9 +297,10 @@ export function Sheet({ user }: { user: User }) {
               <h2>Item {current + 1}</h2>
               <p className={placeOf(selected) ? "" : "muted"}>{placeOf(selected) ?? "No place yet"}</p>
               <Button onClick={() => setMoving({ group: selected })}>Move to another place</Button>
+              <Details photos={selected.photos.length} {...resultOf(selected, current + 1)} />
               {selected.photos.map((p, k) => (
                 <figure key={p.id} className="sheet-big">
-                  <div className="film"><div className="film-body sheet-picture"><Picture photo={p} polled={q.dataUpdatedAt} size="view" alt={`Item ${current + 1}, photo ${k + 1} of ${selected.photos.length}`} /></div></div>
+                  <div className="film"><div className="film-body sheet-picture"><BoxedPicture photo={p} drafts={byGroup.get(selected.id) ?? []} polled={q.dataUpdatedAt} size="view" alt={`Item ${current + 1}, photo ${k + 1} of ${selected.photos.length}`} /></div></div>
                   <Button variant="danger" onClick={() => void remove(p)} aria-label={`Remove photo ${k + 1} of item ${current + 1}`}>Remove photo</Button>
                 </figure>
               ))}
@@ -271,6 +325,11 @@ export function Sheet({ user }: { user: User }) {
           shown={shown}
           polled={q.dataUpdatedAt}
           index={viewing}
+          drafts={(s) => byGroup.get(movingFor(s)?.id ?? "") ?? []}
+          aside={(s) => {
+            const g = movingFor(s);
+            return g ? <Details photos={g.photos.length} {...resultOf(g, s.item)} /> : null;
+          }}
           onIndex={(i) => {
             setViewing(i);
             const g = groups[shown[i].item - 1];
@@ -285,6 +344,7 @@ export function Sheet({ user }: { user: User }) {
           }}
         />
       )}
+      {hand && <HandFill n={hand.n} onSave={(name, quantity) => saveByHand(hand.group, name, quantity)} onClose={() => setHand(null)} />}
       {moving && <PlacePicker collectionId={session.collection.id} value={moving.group.place_id} onPick={(p) => void move(p)} onClose={() => setMoving(null)} />}
     </div>
   );

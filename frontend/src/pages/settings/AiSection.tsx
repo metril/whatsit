@@ -12,6 +12,7 @@ import type { SecretDraft } from "../../lib/diff.ts";
 import { Model } from "./Model.tsx";
 import { PriceTable } from "./PriceTable.tsx";
 import { UsagePanel } from "./UsagePanel.tsx";
+import { WhatsSent } from "../../components/WhatsSent.tsx";
 import { useTester } from "./useTester.tsx";
 import { addressWarnings, useSaveSettings } from "./save.ts";
 
@@ -144,6 +145,10 @@ export function AiSection({ settings }: { settings: Settings }) {
           </div>
         </div>
       </SaveForm>
+      <div className="stack-s">
+        <h3>What is sent with each photo</h3>
+        <WhatsSent inline />
+      </div>
       <UsagePanel />
       <PriceTable />
     </Section>

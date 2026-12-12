@@ -14,6 +14,10 @@ const PEOPLE: Record<string, { name: string; collection: { id: string; name: str
   [HOMEBOX_TOKEN]: { name: HOMEBOX_ACCOUNT, collection: { id: COLLECTION_HOME, name: "Home" } },
   [HOMEBOX_TOKEN_B]: { name: HOMEBOX_ACCOUNT_B, collection: { id: COLLECTION_SHED, name: "Shed" } },
 };
+/** Tags of the collection; the AI is sent their names and never their ids. */
+export const TAG_NAME = "Fasteners";
+export const TAG_ID = "7a600000-0000-4000-8000-0000000000f1";
+const TAGS = [{ id: TAG_ID, name: TAG_NAME }];
 const LOCATION_TYPE = "11f49f50-6f77-456a-9688-b90c476d2d33";
 
 export interface Seen {
@@ -69,6 +73,7 @@ export async function startHomebox(): Promise<HomeboxStub> {
     if (tenant !== me.collection.id) return json(res, 403, {}); // somebody else's collection
     const tree = trees.get(tenant) ?? [];
     if (url.pathname === "/api/v1/entities/tree" && method === "GET") return json(res, 200, tree);
+    if (url.pathname === "/api/v1/tags" && method === "GET") return json(res, 200, TAGS);
     if (url.pathname === "/api/v1/entity-types" && method === "GET") {
       return json(res, 200, [
         { id: randomUUID(), name: "Item", isLocation: false },

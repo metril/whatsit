@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { ReactNode } from "react";
 import { pictureUrl } from "../api/client.ts";
 import type { Photo } from "../api/types.ts";
 import { Grease } from "./Film.tsx";
@@ -34,10 +35,14 @@ export interface FrameProps {
   openOnClick: boolean;
   /** When the list was last read: a thumbnail that failed to load is tried again after the next read. */
   polled?: number;
+  /** What the AI found, shown under the frame. */
+  result?: ReactNode;
+  /** The id of that text, so a screen reader hears it with the frame. */
+  describedBy?: string;
 }
 
 /** One item on the contact sheet: a black film frame with its number, its place underneath, and "+2" for more photos. */
-export function Frame({ n, photo, extra, place, selected, tabbable, onSelect, onOpen, openOnClick, polled = 0 }: FrameProps) {
+export function Frame({ n, photo, extra, place, selected, tabbable, onSelect, onOpen, openOnClick, polled = 0, result, describedBy }: FrameProps) {
   const where = place ?? "No place yet";
   const [failedAt, setFailedAt] = useState<string | null>(null);
   const mark = `${photo.state}@${polled}`;
@@ -54,6 +59,7 @@ export function Frame({ n, photo, extra, place, selected, tabbable, onSelect, on
         data-frame={n}
         tabIndex={tabbable ? 0 : -1}
         aria-label={name}
+        aria-describedby={describedBy}
         aria-current={selected || undefined}
         onFocus={onSelect}
         onKeyDown={(e) => {
@@ -81,6 +87,7 @@ export function Frame({ n, photo, extra, place, selected, tabbable, onSelect, on
           </>
         )}
       </button>
+      {result}
       <p className={`sheet-place${place ? "" : " muted"}`}>{where}</p>
     </li>
   );

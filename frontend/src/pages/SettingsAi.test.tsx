@@ -337,4 +337,12 @@ describe("Settings: AI use, prices and what is sent", () => {
     expect(errors).not.toHaveBeenCalled();
     errors.mockRestore();
   });
+
+  it("lists what is sent", async () => {
+    const b = fakeBackend();
+    renderApp("/settings");
+    const ai = await section("AI");
+    const list = await ai.findByRole("list", { name: "What is sent" });
+    expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toEqual(b.aiStatus.sends);
+  });
 });

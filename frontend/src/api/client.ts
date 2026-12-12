@@ -1,7 +1,10 @@
 import type {
+  AiStatus,
   CollectionList,
   Connections,
   ConnService,
+  Draft,
+  DraftsOut,
   Group,
   GroupIn,
   Health,
@@ -124,6 +127,7 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Op
     );
   }
   // A proxy sign-in page or similar can answer 200 with something that is not our JSON.
+  if (res.status === 202 && text === "") return undefined as T; // accepted, nothing to say
   if (!parsed || data === undefined) throw new ApiError(res.status, "bad_response", "The server sent something unexpected. Try again.");
   return data as T;
 }
@@ -156,6 +160,11 @@ export const api = {
   moveGroup: (sid: string, gid: string, body: GroupIn) => request<Group>("PATCH", `/sessions/${enc(sid)}/groups/${enc(gid)}`, body),
   removePhoto: (pid: string) => request<void>("DELETE", `/photos/${enc(pid)}`),
   restorePhoto: (pid: string) => request<void>("POST", `/photos/${enc(pid)}/restore`),
+  aiStatus: () => request<AiStatus>("GET", "/ai/status"),
+  drafts: (sid: string) => request<DraftsOut>("GET", `/sessions/${enc(sid)}/drafts`),
+  recogniseGroup: (gid: string) => request<void>("POST", `/groups/${enc(gid)}/recognise`),
+  recogniseSession: (sid: string) => request<void>("POST", `/sessions/${enc(sid)}/recognise`),
+  handDraft: (gid: string, body: { name: string; quantity: number }) => request<Draft>("POST", `/groups/${enc(gid)}/drafts`, body),
 };
 
 /** Where a picture is served: only the re-encoded one, never the original. */

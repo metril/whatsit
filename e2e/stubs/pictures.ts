@@ -8,3 +8,15 @@ const PICTURES = [
 
 /** The bytes of picture `n`, cycling through the few there are. */
 export const picture = (n: number): Buffer => Buffer.from(PICTURES[n % PICTURES.length], "base64");
+
+/** What a camera would leave in a photo's EXIF: a made-up make and a place. Not real. */
+export const EXIF_MARK = "SECRET-CAMERA-MAKE GPS 51.5000N 0.1200W";
+
+/** Picture `n` with an EXIF block holding EXIF_MARK, right after the start of the file. */
+export function pictureWithExif(n: number): Buffer {
+  const jpeg = picture(n);
+  const tiff = Buffer.concat([Buffer.from("MM\0*\0\0\0\b\0\0\0\0\0\0", "latin1"), Buffer.from(EXIF_MARK)]);
+  const payload = Buffer.concat([Buffer.from("Exif\0\0", "latin1"), tiff]);
+  const head = Buffer.from([0xff, 0xe1, (payload.length + 2) >> 8, (payload.length + 2) & 0xff]);
+  return Buffer.concat([jpeg.subarray(0, 2), head, payload, jpeg.subarray(2)]);
+}

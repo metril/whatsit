@@ -1,5 +1,5 @@
 import { http, HttpResponse } from "msw";
-import type { Collection, Connections, Me, Place, PlaceIn, PriceIn, PriceList, Settings, SettingsIn, TestResult, Usage, User } from "../api/types.ts";
+import type { AiStatus, Collection, Connections, Me, Place, PlaceIn, PriceIn, PriceList, Settings, SettingsIn, TestResult, Usage, User } from "../api/types.ts";
 import { server } from "./server.ts";
 
 export const admin: User = { id: 1, name: "Ada Admin", email: "ada@example.com", is_admin: true };
@@ -40,6 +40,13 @@ export function configuredSettings(): Settings {
   return s;
 }
 
+export const SENDS = [
+  "Your photos, made smaller, with no camera or place details.",
+  "The names of your Homebox tags, if you leave that switched on in Settings.",
+  "The instructions for reading them.",
+  "Nothing else: no place names, collection name, names of people in Whatsit, Homebox ids or Homebox keys.",
+];
+
 export interface Call {
   method: string;
   path: string;
@@ -75,6 +82,8 @@ export interface Backend {
   places: Record<string, Place[]>;
   /** When set, creating a place answers with this error. */
   placeError: { status: number; code: string; message: string } | null;
+  /** What /ai/status says. */
+  aiStatus: AiStatus;
 }
 
 const secretKeys: Record<string, (s: Settings) => { set: boolean }> = {
@@ -147,6 +156,7 @@ export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "con
     usage: { month: "2026-12", limit_usd: null, spent_usd: 0, reserved_usd: 0, unpriced_calls: 0, people: [] },
     places: {},
     placeError: null,
+    aiStatus: { on: true, provider: "anthropic", sends: SENDS, paused: null },
   };
   const rec = async (request: Request, path: string) => {
     const text = await request.clone().text();
@@ -190,6 +200,7 @@ export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "con
       apply(b.settings, calls.at(-1)!.body as SettingsIn);
       return HttpResponse.json(b.settings);
     }),
+    http.get(`${base}/ai/status`, () => HttpResponse.json(structuredClone(b.aiStatus))),
     http.get(`${base}/settings/prices`, () => HttpResponse.json(structuredClone(b.prices))),
     http.put(`${base}/settings/prices`, async ({ request }) => {
       await rec(request, "/settings/prices");

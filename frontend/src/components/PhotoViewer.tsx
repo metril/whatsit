@@ -1,9 +1,9 @@
 import { useRef } from "react";
-import type { KeyboardEvent, TouchEvent } from "react";
-import type { Photo } from "../api/types.ts";
+import type { KeyboardEvent, ReactNode, TouchEvent } from "react";
+import type { Draft, Photo } from "../api/types.ts";
 import { Button } from "./Button.tsx";
 import { Dialog } from "./Dialog.tsx";
-import { Picture } from "./Frame.tsx";
+import { BoxedPicture } from "./FrameResult.tsx";
 
 /** A photo in shooting order, with the item it belongs to. */
 export interface Shown {
@@ -27,6 +27,8 @@ export function PhotoViewer({
   onRemove,
   onMove,
   polled,
+  drafts,
+  aside,
 }: {
   shown: Shown[];
   index: number;
@@ -35,6 +37,10 @@ export function PhotoViewer({
   onRemove: (s: Shown) => void;
   onMove: (s: Shown) => void;
   polled?: number;
+  /** What was found in the item this photo belongs to: its boxes are drawn on the photo. */
+  drafts?: (s: Shown) => Draft[];
+  /** What the AI says about the item, shown under the photo. */
+  aside?: (s: Shown) => ReactNode;
 }) {
   const here = shown[index];
   const start = useRef<{ x: number; y: number } | null>(null);
@@ -66,9 +72,10 @@ export function PhotoViewer({
     <Dialog title={label} onClose={onClose} tall>
       <div className="viewer" onKeyDown={onKey}>
         <div className="viewer-stage" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
-          <Picture key={here.photo.id} polled={polled} photo={here.photo} size="view" alt={`${label}${here.place ? `, ${here.place}` : ""}`} />
+          <BoxedPicture key={here.photo.id} polled={polled} photo={here.photo} drafts={drafts?.(here) ?? []} size="view" alt={`${label}${here.place ? `, ${here.place}` : ""}`} />
         </div>
         <p className="viewer-place">{here.place ?? "No place yet"}</p>
+        {aside && <div className="viewer-aside">{aside(here)}</div>}
         <p className="viewer-count muted" aria-live="polite">{index + 1} of {shown.length}</p>
         <div className="viewer-actions">
           <Button onClick={() => step(-1)} unavailable={index === 0} aria-label="Previous photo">←</Button>
