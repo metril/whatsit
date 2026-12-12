@@ -58,6 +58,7 @@ export function fakeUploads(me: number | null = 1) {
     hang: new Set<string>(),
     /** Photos that get one 503, then are taken. */
     failOnce: new Set<string>(),
+    failFor: new Map<string, { status: number; code: string }>(), // always refuses this one photo, whichever request comes first
     /** Calls into these sessions (by id) always get this answer. */
     failSession: new Map<string, { status: number; code: string }>(),
     /** Every photo upload gets this. */
@@ -108,6 +109,8 @@ export function fakeUploads(me: number | null = 1) {
       }
       const bad = await guard(request, "photo");
       if (bad) return bad;
+      const mine = s.failFor.get(String(params.pid));
+      if (mine) return err(mine.status, mine.code);
       if (s.failPhoto) return err(s.failPhoto.status, s.failPhoto.code);
       if (s.failOnce.delete(String(params.pid))) return err(503, "homebox_unavailable");
       const bytes = await request.arrayBuffer();

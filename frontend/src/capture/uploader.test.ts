@@ -155,8 +155,9 @@ describe("uploader", () => {
     const good = [shot(), shot()];
     await o.keep(bad);
     for (const g of good) await o.keep(g);
-    s.fail = [{ status: 413, code: "photo_too_large" }];
+    s.failFor.set(bad.id, { status: 413, code: "photo_too_large" }); // the shared session/group calls would otherwise take the one failure, whichever photo got there first
     begin();
+    await vi.waitFor(() => expect(s.stored).toEqual(expect.arrayContaining(good.map((g) => g.id))));
     await vi.waitFor(async () => expect((await o.meta()).map((m) => m.state)).toEqual(["refused"]));
     const [left] = await o.meta();
     expect(left.id).toBe(bad.id);
