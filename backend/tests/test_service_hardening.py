@@ -259,3 +259,134 @@ async def test_oidc_client_ignores_proxy_variables(serve, monkeypatch):
     client = oidc.build_client(url, "id", "secret")
     meta = await client.load_server_metadata()
     assert meta["issuer"] == "x"
+
+
+# --- fix round 2 -----------------------------------------------------------------------------
+
+SURROGATE = b'"\\ud800"'  # JSON text that decodes to a lone surrogate
+
+
+def _json_with(value: bytes, *, key: bool = False) -> bytes:
+    return b"{" + value + b": 1}" if key else value
+
+
+@pytest.fixture
+async def routes(make_client):
+    """A signed-in admin whose homebox, paperless, ollama and compat servers are all set."""
+    from conftest import login_as
+
+    app, c = await make_client()
+    await app.state.settings.update(
+        {
+            "homebox_url": HB,
+            "paperless_url": PL,
+            "ollama_url": OL,
+            "compat_url": CP,
+            "openai_key": "k",
+        }  # fmt: skip
+    )
+    await login_as(c, admin=True)
+    return app, c
+
+
+def _hb(version=b'"0.27.1"', name=b'"Alex"'):
+    return (
+        b'{"build": {"version": ' + version + b"}}",
+        b'{"item": {"name": ' + name + b"}}",
+    )
+
+
+@pytest.mark.parametrize("where", ["value", "key"])
+async def test_surrogates_from_a_server_are_the_wrong_server_not_a_500(routes, mock, where):
+    app, c = routes
+    bad = SURROGATE if where == "value" else b'"\\udc00x"'
+
+    def body(inner: bytes) -> bytes:
+        return inner if where == "value" else b'{"extra": 1, ' + bad + b": 1, " + inner[1:]
+
+    status, me = _hb(name=bad) if where == "value" else _hb()
+    mock.get(f"{HB}/api/v1/status").mock(return_value=httpx.Response(200, content=body(status)))
+    mock.get(f"{HB}/api/v1/users/self").mock(return_value=httpx.Response(200, content=body(me)))
+    r = await c.put("/api/v1/me/connections/homebox", json={"token": "t"})
+    assert r.status_code == 200 and r.json()["ok"] is False
+    assert (await c.get("/api/v1/me/connections")).json()["homebox"]["connected"] is False
+
+    pl = (
+        b'{"user": {"username": ' + bad + b"}}"
+        if where == "value"
+        else body(b'{"user": {"username": "sam"}}')
+    )
+    mock.get(f"{PL}/api/ui_settings/").mock(return_value=httpx.Response(200, content=pl))
+    r = await c.put("/api/v1/me/connections/paperless", json={"token": "t"})
+    assert r.status_code == 200 and r.json()["ok"] is False
+
+    mock.get(f"{OL}/api/tags").mock(
+        return_value=httpx.Response(200, content=body(b'{"models": [{"name": ' + bad + b"}]}"))
+    )
+    mock.get(f"{CP}/models").mock(
+        return_value=httpx.Response(200, content=body(b'{"data": [{"id": ' + bad + b"}]}"))
+    )
+    for service in ("ollama", "openai_compat"):
+        r = await c.post(f"/api/v1/settings/test/{service}")
+        assert r.status_code == 200 and r.json()["ok"] is False, service
+        assert "did not look like" in r.json()["message"]
+
+
+async def test_compat_accepts_a_bare_array_of_models(mock):
+    mock.get(URLS["openai_compat"]).mock(
+        return_value=httpx.Response(200, json=[{"id": "b"}, {"id": "a", "extra": 1}])
+    )
+    r = await run("openai_compat")
+    assert r.ok and r.models == ["a", "b"]
+    for bad in ([], [1], [{"name": "x"}], [{"id": 3}]):
+        mock.get(URLS["openai_compat"]).mock(return_value=httpx.Response(200, json=bad))
+        assert "did not look like" in (await run("openai_compat")).message, bad
+    mock.get(URLS["openai"]).mock(return_value=httpx.Response(200, json=[{"id": "a"}]))
+    assert not (await run("openai")).ok  # only compat servers may answer with a bare array
+
+
+async def test_gemini_ignores_extra_top_level_keys_but_not_errors(mock):
+    page = {"models": [{"name": "models/g", "supportedGenerationMethods": ["generateContent"]}],
+            "someNewField": 1}  # fmt: skip
+    mock.get(URLS["gemini"]).mock(return_value=httpx.Response(200, json=page))
+    r = await run("gemini")
+    assert r.ok and r.models == ["g"]
+    for bad in ({"error": {"code": 1}}, {"models": [], "error": 1}, {"models": "x"}):
+        mock.get(URLS["gemini"]).mock(return_value=httpx.Response(200, json=bad))
+        assert not (await run("gemini")).ok, bad
+
+
+async def test_ai_model_lists_may_be_5_mb_but_other_answers_stay_at_1_mb(mock):
+    data = [{"id": f"model-{i:06d}"} for i in range(60_000)]
+    big = json.dumps({"data": data}).encode()
+    assert 1_100_000 < len(big) < 5_000_000
+    mock.get(URLS["openai"]).mock(return_value=httpx.Response(200, content=big))
+    r = await run("openai")
+    assert r.ok and len(r.models) == 60_000
+    mock.get(URLS["paperless"]).mock(return_value=httpx.Response(200, content=big))
+    assert "too large" in (await run("paperless")).message
+    mock.get(URLS["openai"]).mock(return_value=httpx.Response(200, content=b" " * 5_100_000))
+    assert "too large" in (await run("openai")).message
+
+
+async def test_parsing_a_5_mb_list_does_not_stall_the_event_loop(mock):
+    data = [{"id": f"m-{i:07d}", "x": "y" * 20} for i in range(95_000)]
+    big = json.dumps({"data": data}).encode()
+    assert 4_000_000 < len(big) < 5_000_000
+    mock.get(URLS["openai"]).mock(return_value=httpx.Response(200, content=big))
+    worst = 0.0
+
+    async def ticker():
+        nonlocal worst
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(0.005)
+            now = time.monotonic()
+            worst = max(worst, now - last - 0.005)
+            last = now
+
+    task = asyncio.ensure_future(ticker())
+    r = await run("openai")
+    task.cancel()
+    assert r.ok
+    assert worst < 0.07, worst  # the loop kept turning while the list was parsed

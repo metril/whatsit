@@ -54,8 +54,24 @@ def _secret_text(value: str | None) -> str | None:
     return value
 
 
+def _oidc_secret_text(value: str | None) -> str | None:
+    """Client secrets may hold spaces and any printable ASCII; only the ends are trimmed."""
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        raise ValueError("must not be blank; send null to clear")
+    if not all(" " <= ch <= "~" for ch in value):
+        raise ValueError("must be printable ASCII text, without control characters")
+    return value
+
+
 # Secret fields: never shown in a repr; only null clears; trimmed and plain ASCII.
 Secret = Annotated[str | None, Field(repr=False), AfterValidator(_secret_text)]
+
+
+# The OIDC client secret is whatever the provider issued, so it is checked less strictly.
+OidcSecret = Annotated[str | None, Field(repr=False), AfterValidator(_oidc_secret_text)]
 
 
 class SettingsIn(BaseModel):
@@ -91,7 +107,7 @@ class InternalSettingsIn(SettingsIn):
 
     oidc_issuer: str | None = None
     oidc_client_id: Text | None = None
-    oidc_client_secret: Secret = None
+    oidc_client_secret: OidcSecret = None
     oidc_admin_group: Text | None = None
     oidc_active: bool | None = None
     session_secret: Secret = None
@@ -126,7 +142,7 @@ class OidcIn(BaseModel):
 
     issuer: str
     client_id: Text = Field(min_length=1)
-    client_secret: Secret = None
+    client_secret: OidcSecret = None
     admin_group: Text = Field(min_length=1)
 
     @field_validator("issuer")

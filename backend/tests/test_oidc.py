@@ -377,3 +377,36 @@ async def test_callback_while_oidc_inactive_redirects_home(make_client):
     _, c = await make_client()
     r = await c.get("/api/v1/auth/callback", params={"code": "x", "state": "y"})
     assert (r.status_code, r.headers["location"]) == (302, "/")
+
+
+async def test_client_secret_may_contain_spaces_and_printable_ascii(make_client, make_idp):
+    import base64
+
+    idp = make_idp()
+    idp.client_secret = "s3 cr:et & ~!x"
+    app, client = await make_client()
+    await app.state.settings.update({"public_url": "https://whatsit.example.com"})
+    r = await client.post("/api/v1/auth/setup", json={"code": app.state.setup.code})
+    assert r.status_code == 200
+    r = await idp.run_test_login(client)
+    assert r.headers["location"] == "/settings?oidc_test=ok"
+    assert app.state.settings.get().oidc_client_secret == idp.client_secret
+    sent = idp.token_route.calls.last.request.headers["authorization"]
+    assert base64.b64decode(sent.removeprefix("Basic ")).decode() == (
+        f"{idp.client_id}:{idp.client_secret}"
+    )
+    row = await app.state.db.fetchone("SELECT value FROM settings WHERE key='oidc_client_secret'")
+    assert "cr:et" not in row["value"]
+    assert "cr:et" not in (await client.get("/api/v1/settings")).text
+
+
+async def test_client_secret_is_trimmed_and_controls_refused(make_client, idp):
+    app, client = await make_client()
+    await app.state.settings.update({"public_url": "https://whatsit.example.com"})
+    await client.post("/api/v1/auth/setup", json={"code": app.state.setup.code})
+    for bad, ok in (("  a b  ", True), ("a\tb", False), ("a\nb", False), ("   ", False),
+                    ("a’b", False)):  # fmt: skip
+        r = await idp.start_test(client, client_secret=bad)
+        assert (r.status_code == 200) is ok, bad
+        if not ok:
+            assert r.status_code == 422 and (not bad.strip() or bad.strip() not in r.text)

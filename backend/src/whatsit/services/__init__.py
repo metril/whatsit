@@ -14,6 +14,7 @@ log = logging.getLogger(__name__)
 
 TIMEOUT_S = 10.0  # one deadline for a whole check, however many requests or pages it makes
 MAX_BYTES = 1_000_000
+MAX_LIST_BYTES = 5_000_000  # model lists: one hosted aggregator's is already 926 KB
 
 
 class Checked(TestResult):
@@ -52,6 +53,36 @@ async def guarded(name: str, work: Callable[[], Awaitable[Checked]]) -> Checked:
         return fail(f"The response from {name} could not be understood.")
 
 
+def _has_lone_surrogate(data: Any) -> bool:
+    """Any string or key that cannot be encoded as UTF-8 (iterative: nesting can be deep)."""
+    stack = [data]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            try:
+                item.encode()
+            except UnicodeEncodeError:
+                return True
+        elif isinstance(item, list):
+            stack.extend(item)
+        elif isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+    return False
+
+
+_BAD = object()
+
+
+def _parse(body: bytes) -> Any:
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        return _BAD
+    # Text that cannot be encoded would fail later, when saved or sent back to the browser.
+    return _BAD if _has_lone_surrogate(data) else data
+
+
 def _key_rejected(body: bytes) -> bool:
     """Google answers an invalid API key with HTTP 400 and this reason, not 401."""
     try:
@@ -68,6 +99,7 @@ async def get_json(
     credential: str,
     headers: dict[str, str] | None = None,
     params: dict[str, str] | None = None,
+    max_bytes: int = MAX_BYTES,
 ) -> Any:
     """GET and parse JSON, or raise CheckFailed with advice.
 
@@ -90,7 +122,7 @@ async def get_json(
                 body = bytearray()
                 async for chunk in resp.aiter_raw():
                     body += chunk
-                    if len(body) > MAX_BYTES:
+                    if len(body) > max_bytes:
                         raise CheckFailed(f"{lead(name)} sent a response that is too large.")
     except httpx.TimeoutException:
         raise CheckFailed(
@@ -121,7 +153,8 @@ async def get_json(
         raise CheckFailed(f"{lead(name)} had a server error (HTTP {status}). Try again later.")
     if status >= 400:
         raise CheckFailed(f"{lead(name)} refused the request (HTTP {status}).")
-    try:
-        return json.loads(bytes(body))
-    except (ValueError, RecursionError):
-        raise wrong_server(name) from None
+    # In a thread: a few MB of JSON takes tens of milliseconds, and the loop has other work.
+    data = await asyncio.to_thread(_parse, bytes(body))
+    if data is _BAD:
+        raise wrong_server(name)
+    return data

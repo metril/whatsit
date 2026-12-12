@@ -1,4 +1,4 @@
-from whatsit.services import Checked, get_json, guarded, wrong_server
+from whatsit.services import MAX_LIST_BYTES, Checked, get_json, guarded, wrong_server
 from whatsit.settings import SettingsValues
 
 NAMES = {
@@ -33,6 +33,7 @@ async def _anthropic(key: str) -> list[str]:
         page = await get_json(
             "https://api.anthropic.com/v1/models",
             name=name, credential="key", headers=headers, params=params,
+            max_bytes=MAX_LIST_BYTES,
         )  # fmt: skip
         ids += _ids(_listed(page, "data", name))
         last = page.get("last_id")
@@ -42,9 +43,17 @@ async def _anthropic(key: str) -> list[str]:
     return ids
 
 
-async def _openai_style(name: str, url: str, key: str | None) -> list[str]:
+async def _openai_style(name: str, url: str, key: str | None, *, bare: bool = False) -> list[str]:
     headers = {"Authorization": f"Bearer {key}"} if key else {}
-    data = await get_json(url, name=name, credential="key", headers=headers)
+    data = await get_json(
+        url, name=name, credential="key", headers=headers, max_bytes=MAX_LIST_BYTES
+    )
+    if bare and isinstance(data, list):
+        # Some compatible servers answer with the array itself; an empty one proves nothing.
+        ids = _ids(data)
+        if not data or len(ids) != len(data):
+            raise wrong_server(name)
+        return ids
     return _ids(_listed(data, "data", name))
 
 
@@ -56,9 +65,10 @@ async def _gemini(key: str) -> list[str]:
         page = await get_json(
             "https://generativelanguage.googleapis.com/v1beta/models",
             name=name, credential="key", headers={"x-goog-api-key": key}, params=params,
+            max_bytes=MAX_LIST_BYTES,
         )  # fmt: skip
-        # Google leaves `models` out of an empty answer, so {} is valid; other keys are not.
-        if not isinstance(page, dict) or not page.keys() <= {"models", "nextPageToken"}:
+        # Google leaves `models` out of an empty answer, so {} is valid; an error object is not.
+        if not isinstance(page, dict) or "error" in page:
             raise wrong_server(name)
         models = page.get("models", [])
         if not isinstance(models, list):
@@ -79,7 +89,7 @@ async def _gemini(key: str) -> list[str]:
 
 async def _ollama(url: str) -> list[str]:
     name = NAMES["ollama"]
-    data = await get_json(f"{url}/api/tags", name=name, credential="key")
+    data = await get_json(f"{url}/api/tags", name=name, credential="key", max_bytes=MAX_LIST_BYTES)
     ids = []
     for m in _listed(data, "models", name):
         if not isinstance(m, dict):
@@ -123,7 +133,7 @@ async def check(service: str, v: SettingsValues) -> Checked:
             case "ollama":
                 ids = await _ollama(v.ollama_url)
             case _:
-                ids = await _openai_style(name, f"{v.compat_url}/models", v.compat_key)
+                ids = await _openai_style(name, f"{v.compat_url}/models", v.compat_key, bare=True)
         models = sorted(set(ids))
         note = "" if models else " It lists no models."
         return Checked(ok=True, message=f"Connected to {name}.{note}", models=models)
