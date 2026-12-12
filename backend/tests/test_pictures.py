@@ -497,3 +497,41 @@ async def test_only_one_large_non_jpeg_is_made_at_a_time(hb, monkeypatch):
     for r in small:
         await pictures_done(hb.app, r.pid)
     assert peak[0] == 2  # small ones still go two at a time
+
+
+# -- scans, the retry timer ----------------------------------------------------------------------
+
+
+def test_a_jpeg_with_hundreds_of_scans_is_refused_before_decoding(tmp_path):
+    ordinary = save(Image.new("RGB", (300, 200), (9, 9, 9)), "JPEG", progressive=True)
+    assert ordinary.count(b"\xff\xda") <= 10
+    assert make(tmp_path, ordinary)[0] == (300, 200)  # a normal progressive file passes
+    assert make(tmp_path, ordinary + b"\xff\xda" * 201)[0] is None
+    assert make(tmp_path, ordinary + b"\xff\xda" * 100)[0] == (300, 200)
+
+
+def test_a_marker_split_between_two_reads_is_still_counted(tmp_path):
+    path = tmp_path / "a.jpg"
+    path.write_bytes(b"\xff\xd8" + b"\xff\xda" * 201)
+    for chunk in (1, 2, 3, 7, 4096):
+        assert pictures._too_many_scans(path, chunk=chunk)
+    path.write_bytes(b"\xff\xd8" + b"\xff\xda" * 200)
+    assert not pictures._too_many_scans(path, chunk=3)
+    path.write_bytes(b"GIF" + b"\xff\xda" * 500)  # only JPEG is counted
+    assert not pictures._too_many_scans(path, chunk=3)
+
+
+async def test_a_failed_photo_is_tried_again_by_itself(hb, monkeypatch):
+    calls = []
+
+    def flaky(orig, view, thumb):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError(errno.EIO, "disk hiccup")
+        return (10, 10)
+
+    monkeypatch.setattr(pictures, "RETRY_FIRST_S", 0.2)
+    monkeypatch.setattr(pictures, "make_pictures", flaky)
+    sid, gid, pid, _ = await shoot_one(hb)
+    assert await pictures_done(hb.app, pid, timeout=10) == "ready"  # nobody woke it
+    assert len(calls) == 2

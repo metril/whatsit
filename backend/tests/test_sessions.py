@@ -397,3 +397,77 @@ async def test_a_group_put_does_not_rebuild_the_session(hb, monkeypatch):
             pid,
             other.pid,
         ]  # one person: shot order, though the clock went back
+
+
+async def test_a_blind_group_answer_gives_back_the_place_that_was_sent(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    await _lose_access(hb)
+    place = new_id()
+    r = await hb.client.put(
+        f"/api/v1/sessions/{sid}/groups/{gid}", json={"place_id": place, "place_path": ["Shed"]}
+    )
+    assert r.json() == {"id": gid, "place_id": place, "place_path": ["Shed"], "photos": []}
+
+
+async def test_uploads_never_wait_for_homebox_to_decide_what_to_show(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    await age_memberships(hb.app, 700)  # saved check is old: a read would ask Homebox again
+    hb.fake.calls.clear()
+    hb.fake.down = True
+    r = await hb.client.put(f"/api/v1/sessions/{sid}", json={"collection_id": hb.collection})
+    assert r.status_code == 200 and r.json()["groups"] == []
+    r = await hb.client.put(
+        f"/api/v1/sessions/{sid}/groups/{gid}", json={"place_id": None, "place_path": []}
+    )
+    assert r.status_code == 200 and r.json()["photos"] == []
+    assert hb.fake.calls == []
+    assert (await put_photo(hb.client, sid, gid, jpeg(), seq=2)).status_code == 201
+    assert hb.fake.calls == []
+
+
+async def _crowd(hb, count=5000):
+    sid = await start(hb.client, hb.collection)
+    gid = await make_group(hb.client, sid)
+    await hb.app.state.db.execute_atomic(
+        [
+            (
+                "INSERT INTO photos (id, session_id, group_id, sha256, bytes, state, seq, "
+                "taken_at, uploaded_at, uploaded_by) VALUES (?, ?, ?, 'x', 1, 'ready', ?, ?, ?, ?)",
+                (new_id(), sid, gid, i, f"2026-12-12T10:{i // 100 % 60:02d}:00.000000Z",
+                 "2026-12-12T10:00:00.000000Z", hb.user.id),
+            )
+            for i in range(count)
+        ]
+    )  # fmt: skip
+    return sid, gid
+
+
+async def test_a_big_session_is_built_off_the_event_loop(hb, monkeypatch):
+    import threading
+
+    from whatsit import sessions
+
+    sid, gid = await _crowd(hb, 50)
+    seen = []
+    real = sessions._assemble
+
+    def spy(*a):
+        seen.append(threading.current_thread())
+        return real(*a)
+
+    monkeypatch.setattr(sessions, "_assemble", spy)
+    from whatsit.schemas import Session
+
+    real_dump = Session.model_dump_json
+
+    def dump(self, *a, **k):
+        seen.append(threading.current_thread())
+        return real_dump(self, *a, **k)
+
+    monkeypatch.setattr(Session, "model_dump_json", dump)
+    for call in (
+        hb.client.get(f"/api/v1/sessions/{sid}"),
+        hb.client.put(f"/api/v1/sessions/{sid}", json={"collection_id": hb.collection}),
+    ):
+        assert (await call).status_code == 200
+    assert len(seen) == 4 and all(t is not threading.main_thread() for t in seen)

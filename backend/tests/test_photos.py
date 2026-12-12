@@ -443,6 +443,8 @@ def _spy_io(monkeypatch, app, fail=None):
             return "root"
         if path.parent == root:
             return "folder"
+        if ".jpg" in path.name:
+            return None  # pictures, made by the worker alongside
         if path.name.endswith((".part", ".orig")):
             return "file"
         return None
@@ -645,30 +647,39 @@ async def test_a_stalled_upload_times_out_and_leaves_nothing(hb, monkeypatch):
     assert files(hb.app) == []
 
 
-async def _server(data_dir):
-    """A real server on a free port, with one user, session and group set up."""
+async def _server(data_dir, script=None, ids=None):
+    """A real server on a free port, with one user, session and group set up (kept if they exist).
+    `script` runs instead of the `whatsit` command: it must end by calling its main()."""
+    from unittest.mock import AsyncMock, patch
+
     from conftest import session_cookie as cookie_for
 
     from whatsit.main import create_app
+    from whatsit.pictures import PictureWorker
     from whatsit.users import LOCAL_ISSUER, upsert_user
 
     app = create_app(data_dir=data_dir, static_dir=None)
-    sid, gid = new_id(), new_id()
-    async with app.router.lifespan_context(app):
-        user = await upsert_user(app.state.db, LOCAL_ISSUER, "term-test", "Tess", None, False)
-        await app.state.db.execute(
-            "INSERT INTO sessions (id, collection_id, collection_name, created_by, created_at) "
-            "VALUES (?, ?, 'Home', ?, '2026-12-12T10:00:00.000000Z')",
-            (sid, new_id(), user.id),
-        )
-        await app.state.db.execute(
-            "INSERT INTO photo_groups (id, session_id, place_id, place_path, created_at) "
-            "VALUES (?, ?, NULL, '[]', '2026-12-12T10:00:00.000000Z')",
-            (gid, sid),
-        )
-        cookie = cookie_for(app, user.id)
+    sid, gid = ids or (new_id(), new_id())
+    # Only the server below may work on the photos, so this setup must not make their pictures.
+    with patch.object(PictureWorker, "start", AsyncMock()):
+        async with app.router.lifespan_context(app):
+            user = await upsert_user(app.state.db, LOCAL_ISSUER, "term-test", "Tess", None, False)
+            await app.state.db.execute(
+                "INSERT OR IGNORE INTO sessions "
+                "(id, collection_id, collection_name, created_by, created_at) "
+                "VALUES (?, ?, 'Home', ?, '2026-12-12T10:00:00.000000Z')",
+                (sid, new_id(), user.id),
+            )
+            await app.state.db.execute(
+                "INSERT OR IGNORE INTO photo_groups "
+                "(id, session_id, place_id, place_path, created_at) "
+                "VALUES (?, ?, NULL, '[]', '2026-12-12T10:00:00.000000Z')",
+                (gid, sid),
+            )
+            cookie = cookie_for(app, user.id)
+    command = ["-m", "whatsit.cli"] if script is None else [str(script)]
     proc = await asyncio.create_subprocess_exec(
-        sys.executable, "-m", "whatsit.cli", "serve", "--data-dir", str(data_dir),
+        sys.executable, *command, "serve", "--data-dir", str(data_dir),
         "--host", "127.0.0.1", "--port", "0",
         stderr=asyncio.subprocess.PIPE,
     )  # fmt: skip
@@ -814,3 +825,131 @@ async def test_a_suspect_photo_is_made_alone_and_a_good_one_is_not_condemned(
     for r in shots:
         assert await pictures_done(app2, r.pid) == "ready"
     assert overlaps == []
+
+
+# -- the picture worker and the process ending ---------------------------------------------------
+
+
+def _state(data_dir, pid):
+    import sqlite3
+
+    with sqlite3.connect(data_dir / "whatsit.db") as db:
+        row = db.execute("SELECT state FROM photos WHERE id = ?", (pid,)).fetchone()
+    return row[0] if row else None
+
+
+async def test_clean_restarts_during_a_decode_do_not_condemn_the_photo(data_dir):
+    import httpx
+
+    ids, pid = (new_id(), new_id()), new_id()
+    for round_ in range(3):  # a deploy, a restart, a restart: each ends while the decode runs
+        proc, port, sid, gid, cookie = await _server(data_dir, HERE / "slow_serve.py", ids)
+        try:
+            if round_ == 0:
+                async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as c:
+                    r = await c.put(
+                        f"/api/v1/sessions/{sid}/photos/{pid}",
+                        params={"group": gid, "taken_at": "2026-12-12T10:00:00Z", "seq": 1},
+                        content=jpeg(),
+                        headers={"cookie": f"whatsit_session={cookie}"},
+                    )
+                    assert r.status_code == 201
+            async with asyncio.timeout(60):
+                while not (data_dir / f"started.{proc.pid}").exists():  # the decode has started
+                    await asyncio.sleep(0.02)
+            assert await _stops_within(proc, 20)
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+    assert _state(data_dir, pid) == "stored"
+    proc, *_ = await _server(data_dir, None, ids)  # now the real decode
+    try:
+        async with asyncio.timeout(90):
+            while _state(data_dir, pid) == "stored":
+                await asyncio.sleep(0.05)
+        assert _state(data_dir, pid) == "ready"
+    finally:
+        await _stops_within(proc, 20)
+
+
+def test_a_clean_stop_puts_the_markers_back_and_a_late_thread_leaves_them_alone(tmp_path):
+    import threading
+
+    from whatsit import pictures
+
+    for before in (None, "1"):
+        orig = tmp_path / f"{before}.orig"
+        orig.write_bytes(b"x")
+        marker = orig.with_suffix(".work")
+        if before:
+            marker.write_text(before)
+        guard = pictures._Guard()
+        inside, release = threading.Event(), threading.Event()
+
+        def slow(*a, inside=inside, release=release):
+            inside.set()
+            release.wait(10)
+            return (1, 1)
+
+        real, pictures.make_pictures = pictures.make_pictures, slow
+        try:
+            work = threading.Thread(
+                target=pictures._make_guarded,
+                args=(orig, tmp_path / "v", tmp_path / "t", marker, before is not None, guard),
+            )
+            work.start()
+            assert inside.wait(5)
+            assert marker.exists()
+            guard.stop()
+            assert (marker.read_text() if marker.exists() else None) == before
+            release.set()
+            work.join(5)
+            assert (marker.read_text() if marker.exists() else None) == before  # not touched
+            late = pictures._make_guarded(
+                orig, tmp_path / "v", tmp_path / "t", marker, before is not None, guard
+            )
+            assert late is pictures._STOPPED
+            assert (marker.read_text() if marker.exists() else None) == before
+        finally:
+            pictures.make_pictures = real
+
+
+def test_the_marker_is_there_before_the_file_is_opened(tmp_path, monkeypatch):
+    from whatsit import pictures
+
+    orig = tmp_path / "a.orig"
+    orig.write_bytes(b"x")
+    marker = orig.with_suffix(".work")
+
+    def opening(path):
+        assert marker.exists()  # a file that kills the process here must leave its mark
+        raise _Died
+
+    monkeypatch.setattr(pictures, "_is_big", opening)
+    with pytest.raises(_Died):
+        pictures._make_guarded(orig, tmp_path / "v", tmp_path / "t", marker, False)
+    assert marker.exists()
+
+
+async def test_a_failure_record_is_cleared_when_the_photo_is_mended(hb, monkeypatch):
+    from whatsit import pictures
+
+    calls = []
+
+    def flaky(orig, view, thumb):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError(errno.EIO, "disk hiccup")
+        return (10, 10)
+
+    monkeypatch.setattr(pictures, "make_pictures", flaky)
+    sid, gid, pid, _ = await shoot_one(hb)
+    async with asyncio.timeout(5):
+        while not calls:
+            await asyncio.sleep(0.01)
+    await asyncio.sleep(0.2)  # now it waits half a minute
+    hb.app.state.photos.path(await _row(hb.app, pid), "orig").unlink()
+    r = await put_photo(hb.client, sid, gid, jpeg(), pid=pid)  # the phone sends it again
+    assert r.status_code == 200
+    assert await pictures_done(hb.app, pid, timeout=5) == "ready"

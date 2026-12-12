@@ -132,6 +132,8 @@ def make_pictures(orig: Path, view: Path, thumb: Path) -> tuple[int, int] | None
     disk is raised, so the photo is not given up on for something that may pass.
     """
     try:
+        if _too_many_scans(orig):  # before decoding: it could take hours
+            return None
         with Image.open(orig, formats=FORMATS) as src:
             limit = MAX_PIXELS_BY_FORMAT.get(src.format or "", 0)
             if src.width < 1 or src.height < 1 or src.width * src.height > limit:
@@ -171,13 +173,71 @@ def _lower_priority() -> None:
 
 
 _MISSING = object()
+_STOPPED = object()
+MAX_SCANS = 200  # a progressive JPEG with more scans than this can take hours to decode
 
 
-def _make_guarded(orig: Path, view: Path, thumb: Path, marker: Path, alone: bool):
+def _too_many_scans(path: Path, limit: int = MAX_SCANS, chunk: int = 1 << 20) -> bool:
+    """Count the start-of-scan markers of a JPEG without decoding it. FF DA cannot occur inside
+    the compressed data (an FF there is always followed by 00), so the count is exact."""
+    count = 0
+    with open(path, "rb") as f:
+        if f.read(2) != b"\xff\xd8":
+            return False
+        tail = b""
+        while data := f.read(chunk):
+            data = tail + data
+            count += data.count(b"\xff\xda")
+            if count > limit:
+                return True
+            tail = data[-1:] if data.endswith(b"\xff") else b""  # a marker split between reads
+    return False
+
+
+class _Guard:
+    """The crash markers of the jobs now running. A clean stop puts each back as it was before
+    that start, since the process is about to end in the middle of the decode and that is not the
+    photo's doing. A job that is still running afterwards leaves its marker alone."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._stopped = False
+        self._active: dict[Path, str | None] = {}
+        self.big = threading.Lock()  # one large picture that is decoded whole at a time
+
+    def begin(self, marker: Path, value: str) -> bool:
+        with self._lock:
+            if self._stopped:
+                return False
+            self._active[marker] = marker.read_text() if marker.exists() else None
+            marker.write_text(value)
+            return True
+
+    def end(self, marker: Path) -> None:
+        with self._lock:
+            if self._active.pop(marker, self) is not self:  # still ours: not stopped meanwhile
+                marker.unlink(missing_ok=True)
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stopped = True
+            for marker, before in self._active.items():
+                if before is None:
+                    marker.unlink(missing_ok=True)
+                else:
+                    marker.write_text(before)
+            self._active.clear()
+
+
+def _make_guarded(
+    orig: Path, view: Path, thumb: Path, marker: Path, alone: bool, guard: _Guard | None = None
+):
     """Runs in a picture thread. A marker file shows a start that never finished. A start beside
     other photos writes "0" and counts for nothing, since any of them might be the deadly one.
     A start with nothing else running adds one, and at CRASH_LIMIT the photo is given up on
-    instead of killing every restart. Only a death, not an error, leaves the marker behind."""
+    instead of killing every restart. Only a death, not an error, leaves the marker behind. The
+    marker is written before the file is opened for any reason, even to see how big it is."""
+    guard = guard or _Guard()
     if not orig.exists():
         return _MISSING
     if alone:
@@ -188,15 +248,21 @@ def _make_guarded(orig: Path, view: Path, thumb: Path, marker: Path, alone: bool
         if deaths >= CRASH_LIMIT:
             marker.unlink(missing_ok=True)
             return None
-        marker.write_text(str(deaths + 1))
-    elif not marker.exists():
-        marker.write_text("0")
+        value = str(deaths + 1)
+    else:
+        value = marker.read_text() if marker.exists() else "0"
+    if not guard.begin(marker, value):
+        return _STOPPED
     try:
-        made = make_pictures(orig, view, thumb)
+        if _is_big(orig):
+            with guard.big:
+                made = make_pictures(orig, view, thumb)
+        else:
+            made = make_pictures(orig, view, thumb)
     except Exception:
-        marker.unlink(missing_ok=True)
+        guard.end(marker)
         raise
-    marker.unlink(missing_ok=True)
+    guard.end(marker)
     return made
 
 
@@ -231,12 +297,12 @@ class PictureWorker:
         self._wake = asyncio.Event()
         self._queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
         self._pending: set[str] = set()  # waiting in the queue or being made
-        self._failed: dict[str, tuple[float, int]] = {}  # not before, failures so far
+        self._failed: dict[str, tuple[float, int, int]] = {}  # not before, failures, generation
+        self._guard = _Guard()
         self._room = asyncio.Condition()
         self._running = 0
         self._alone = False
         self._waiting_alone = 0
-        self._big = asyncio.Lock()
         self._tasks: list[asyncio.Task[None]] = []
         self.on_ready: list[Callable[[str], Awaitable[None]]] = []
 
@@ -250,6 +316,7 @@ class PictureWorker:
         self.wake()
 
     async def stop(self) -> None:
+        self._guard.stop()  # first: the process may end before anything below finishes
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
@@ -270,7 +337,9 @@ class PictureWorker:
 
     def _waiting(self, photo_id: str) -> bool:
         failed = self._failed.get(photo_id)
-        return failed is not None and self._clock() < failed[0]
+        if failed is None or self._store.generation(photo_id) != failed[2]:
+            return False  # a mended photo is a new chance
+        return self._clock() < failed[0]
 
     async def _consume(self) -> None:
         while True:
@@ -312,18 +381,13 @@ class PictureWorker:
             alone = marker.exists()  # the last start did not finish
             await self._enter(alone)
             try:
-                big = await loop.run_in_executor(self._pool, _is_big, paths[0])
-                if big:
-                    async with self._big:
-                        made = await loop.run_in_executor(
-                            self._pool, _make_guarded, *paths, marker, alone
-                        )
-                else:
-                    made = await loop.run_in_executor(
-                        self._pool, _make_guarded, *paths, marker, alone
-                    )
+                made = await loop.run_in_executor(
+                    self._pool, _make_guarded, *paths, marker, alone, self._guard
+                )
             finally:
                 await asyncio.shield(self._leave())
+            if made is _STOPPED:
+                return False
             if self._store.generation(photo_id) != generation:
                 return True  # the original was replaced meanwhile: this was made from the old one
             self._failed.pop(photo_id, None)
@@ -356,9 +420,13 @@ class PictureWorker:
 
     def _retry_later(self, photo_id: str) -> None:
         """Not the file's fault (a read error, memory, a full disk): stay `stored`, try later."""
-        failures = self._failed.get(photo_id, (0.0, 0))[1] + 1
+        failures = self._failed.get(photo_id, (0.0, 0, 0))[1] + 1
         delay = min(RETRY_FIRST_S * 2 ** (failures - 1), RETRY_LAST_S)
-        self._failed[photo_id] = (self._clock() + delay, failures)
+        self._failed[photo_id] = (
+            self._clock() + delay,
+            failures,
+            self._store.generation(photo_id),
+        )
         log.exception("could not make pictures for photo %s; trying again later", photo_id)
         asyncio.get_running_loop().call_later(delay, self.wake)
 

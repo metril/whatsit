@@ -4,6 +4,7 @@ A session belongs to a Homebox collection. Routes load a session only through re
 and a photo only through require_photo, so the access rule cannot be skipped by a later route.
 """
 
+import asyncio
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -183,15 +184,19 @@ async def _shots(db: Database, session_id: str) -> list[Any]:
 
 
 async def _groups(db: Database, session_id: str) -> list[Group]:
-    group_rows = [
-        _group(r)
-        for r in await db.fetchall("SELECT * FROM photo_groups WHERE session_id = ?", (session_id,))
-    ]
+    group_rows = await db.fetchall("SELECT * FROM photo_groups WHERE session_id = ?", (session_id,))
     photo_rows = await db.fetchall(
         "SELECT p.*, u.name AS taken_by FROM photos p JOIN users u ON u.id = p.uploaded_by "
         "WHERE p.session_id = ? AND p.deleted_at IS NULL",
         (session_id,),
     )
+    # A big session is many thousands of rows to sort and wrap: not on the thread that answers
+    # everyone else.
+    return await asyncio.to_thread(_assemble, group_rows, photo_rows)
+
+
+def _assemble(group_rows: list[Any], photo_rows: list[Any]) -> list[Group]:
+    groups = [_group(r) for r in group_rows]
     by_id = {r["id"]: r for r in photo_rows}
     by_group: dict[str, list[Photo]] = {}
     first: dict[str, tuple[datetime, int, str]] = {}
@@ -201,7 +206,7 @@ async def _groups(db: Database, session_id: str) -> list[Group]:
         row = by_id[shot.id]
         by_group.setdefault(row["group_id"], []).append(_shown(row))
         first.setdefault(row["group_id"], (when, shot.seq, shot.id))
-    shown = [g for g in group_rows if g.id in by_group]  # a group with no photos is not shown
+    shown = [g for g in groups if g.id in by_group]  # a group with no photos is not shown
     shown.sort(key=lambda g: first[g.id])
     return [
         Group(id=g.id, place_id=g.place_id, place_path=g.place_path, photos=by_group[g.id])
@@ -244,17 +249,15 @@ async def group_view(db: Database, row: GroupRow) -> Group:
     return Group(id=row.id, place_id=row.place_id, place_path=row.place_path, photos=photos)
 
 
-def blind_group(row: GroupRow) -> Group:
-    """What someone who may not read the session is told about a group they just created."""
-    return Group(id=row.id, place_id=None, place_path=[], photos=[])
+def blind_group(row: GroupRow, place_id: str | None, place_path: list[str]) -> Group:
+    """What someone who may not read the session is told about a group they just created: their
+    own place as they sent it, and no photos."""
+    return Group(id=row.id, place_id=place_id, place_path=place_path, photos=[])
 
 
 async def can_read(request: Request, row: SessionRow, user: CurrentUser) -> bool:
-    try:
-        await _allow(request, row, user, False)
-    except ApiError:
-        return False
-    return True
+    """For answers to uploads, which must not wait for Homebox: only what is already saved."""
+    return await request.app.state.memberships.saved(user, row.collection_id)
 
 
 async def summaries(db: Database, collection_id: str) -> list[SessionSummary]:

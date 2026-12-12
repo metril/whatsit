@@ -70,6 +70,11 @@ TakenAt = Annotated[str, AfterValidator(_taken_at)]
 Seq = Annotated[int, Query(ge=0, le=2**53)]  # what a browser can count exactly
 
 
+async def _json(model: Session) -> Response:
+    """Encoded off the event loop too: a session can be thousands of photos."""
+    return Response(await asyncio.to_thread(model.model_dump_json), media_type="application/json")
+
+
 @router.get("/sessions")
 async def list_sessions(
     collection: Annotated[UUID, Query()], request: Request, user: CurrentUser
@@ -79,7 +84,7 @@ async def list_sessions(
 
 
 @router.put("/sessions/{sid}")
-async def put_session(sid: UUID, body: SessionIn, request: Request, user: CurrentUser) -> Session:
+async def put_session(sid: UUID, body: SessionIn, request: Request, user: CurrentUser) -> Response:
     db = request.app.state.db
     row = await find_session(db, str(sid))
     if row is None:
@@ -96,32 +101,34 @@ async def put_session(sid: UUID, body: SessionIn, request: Request, user: Curren
     if row.collection_id != body.collection_id:
         raise ApiError(409, "session_conflict", "That session belongs to another collection.")
     if not await can_read(request, row, user):
-        return Session(  # the phone is told its session exists, and nothing that is in it
-            id=row.id,
-            collection=Collection(id=row.collection_id, name=row.collection_name),
-            created_by="",
-            created_at=row.created_at,
-            finished=row.finished_at is not None,
-            groups=[],
+        return await _json(
+            Session(  # the phone is told its session exists, and nothing that is in it
+                id=row.id,
+                collection=Collection(id=row.collection_id, name=row.collection_name),
+                created_by="",
+                created_at=row.created_at,
+                finished=row.finished_at is not None,
+                groups=[],
+            )
         )
-    return await session_view(db, row)
+    return await _json(await session_view(db, row))
 
 
 @router.get("/sessions/{sid}")
-async def get_session(sid: UUID, request: Request, user: CurrentUser) -> Session:
+async def get_session(sid: UUID, request: Request, user: CurrentUser) -> Response:
     row = await require_session(request, sid, user)
-    return await session_view(request.app.state.db, row)
+    return await _json(await session_view(request.app.state.db, row))
 
 
 @router.patch("/sessions/{sid}")
-async def patch_session(sid: UUID, body: FinishIn, request: Request, user: CurrentUser) -> Session:
+async def patch_session(sid: UUID, body: FinishIn, request: Request, user: CurrentUser) -> Response:
     row = await require_session(request, sid, user)
     db = request.app.state.db
     if body.finished and row.finished_at is None:
         await db.execute("UPDATE sessions SET finished_at = ? WHERE id = ?", (utcnow(), row.id))
     elif not body.finished:
         await db.execute("UPDATE sessions SET finished_at = NULL WHERE id = ?", (row.id,))
-    return await session_view(db, (await find_session(db, row.id)) or row)
+    return await _json(await session_view(db, (await find_session(db, row.id)) or row))
 
 
 @router.put("/sessions/{sid}/groups/{gid}")
@@ -141,7 +148,7 @@ async def put_group(
     if group is None or group.session_id != row.id:
         raise NOT_FOUND
     if not await can_read(request, row, user):
-        return blind_group(group)
+        return blind_group(group, body.place_id, body.place_path)
     return await group_view(db, group)
 
 

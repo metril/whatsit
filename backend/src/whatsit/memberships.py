@@ -78,6 +78,12 @@ class Memberships:
                 return collection
         raise _NOT_FOUND  # someone else's collection looks like it does not exist
 
+    async def saved(self, user: User, collection_id: str) -> bool:
+        """Is the person in this collection by a confirmation that is recent enough to trust? Never
+        asks Homebox, so it is safe on paths that must not wait for it."""
+        rows, age = await self._rows(user.id)
+        return 0 <= age <= FRESH_S and any(c.id == collection_id for c in rows)
+
     def place_lock(self, collection_id: str) -> asyncio.Lock:
         return self._place_locks.setdefault(collection_id, asyncio.Lock())
 
