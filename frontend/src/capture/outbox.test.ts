@@ -35,6 +35,7 @@ describe("outbox", () => {
     s.offline = true;
     const kept = await o.keep(shot());
     expect(kept.where).toBe("nowhere");
+    await (kept as { rescued: Promise<boolean> }).rescued;
     vi.restoreAllMocks();
     expect(await o.meta()).toEqual([]);
   });
@@ -46,8 +47,22 @@ describe("outbox", () => {
       throw new DOMException("full", "QuotaExceededError");
     });
     const x = shot();
-    expect(await o.keep(x)).toEqual({ where: "server" });
+    const kept = await o.keep(x);
+    expect(kept).toMatchObject({ where: "nowhere", why: "full" });
+    expect(await (kept as { rescued: Promise<boolean> }).rescued).toBe(true);
     expect(s.photos.has(x.id)).toBe(true);
+  });
+
+  it("keep never waits for the server: a hung direct upload does not hold the shutter", async () => {
+    const o = fresh();
+    const s = fakeUploads(1);
+    const x = shot();
+    s.hang.add(x.id);
+    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    const kept = await Promise.race([o.keep(x), new Promise((r) => setTimeout(() => r("waited"), 500))]);
+    expect(kept).toMatchObject({ where: "nowhere", why: "full" });
   });
 
   it("full storage and no signal: says the photo is not safe", async () => {
@@ -56,17 +71,22 @@ describe("outbox", () => {
     vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(() => {
       throw new DOMException("full", "QuotaExceededError");
     });
-    expect(await o.keep(shot())).toEqual({ where: "nowhere", why: "full" });
+    const kept = await o.keep(shot());
+    expect(kept).toMatchObject({ where: "nowhere", why: "full" });
+    expect(await (kept as { rescued: Promise<boolean> }).rescued).toBe(false);
   });
 
   it("works when IndexedDB is missing", async () => {
     const o = createOutbox({ idb: () => undefined });
     const s = fakeUploads(1);
     const x = shot();
-    expect(await o.keep(x)).toEqual({ where: "server" });
+    const kept = await o.keep(x);
+    expect(kept).toMatchObject({ where: "nowhere", why: "unavailable" });
+    expect(await (kept as { rescued: Promise<boolean> }).rescued).toBe(true);
     expect(s.photos.has(x.id)).toBe(true);
     s.offline = true;
-    expect(await o.keep(shot())).toEqual({ where: "nowhere", why: "unavailable" });
+    const lost = await o.keep(shot());
+    expect(await (lost as { rescued: Promise<boolean> }).rescued).toBe(false);
   });
 
   it("lists without bytes, and a lease goes to exactly one claimer", async () => {

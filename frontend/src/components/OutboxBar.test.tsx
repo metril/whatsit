@@ -219,4 +219,14 @@ describe("OutboxBar", () => {
     expect(await screen.findByText("1 photo belongs to Hana. It'll upload when Hana signs in.")).toBeInTheDocument();
     expect(screen.getByText("2 photos belong to Hana. They'll upload when Hana signs in.")).toBeInTheDocument();
   });
+
+  it("says so when Try again can't write", async () => {
+    await outbox.keep(shot({ owner: admin.id, state: "refused", reason: "photo_too_large" }));
+    vi.spyOn(outbox, "retry").mockRejectedValue(new Error("db"));
+    const user = userEvent.setup();
+    bar();
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Couldn't try again. It is still on this phone.")).toBeInTheDocument();
+    vi.restoreAllMocks();
+  });
 });

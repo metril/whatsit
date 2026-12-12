@@ -55,6 +55,14 @@ function Decide({ shots, again = true }: { shots: Meta[]; again?: boolean }) {
       setFailure("Couldn't save it. It is still on this phone.");
     }
   }
+  async function tryAgain() {
+    setFailure(null);
+    try {
+      await outbox.retry(shots.map((m) => m.id));
+    } catch {
+      setFailure("Couldn't try again. It is still on this phone.");
+    }
+  }
   async function remove() {
     try {
       for (const m of shots) await outbox.remove(m.id);
@@ -68,7 +76,7 @@ function Decide({ shots, again = true }: { shots: Meta[]; again?: boolean }) {
     <>
       <span className="outbox-actions">
         <Button variant="quiet" onClick={() => void save()}>Save to phone</Button>
-        {again && <Button variant="quiet" onClick={() => void outbox.retry(shots.map((m) => m.id))}>Try again</Button>}
+        {again && <Button variant="quiet" onClick={() => void tryAgain()}>Try again</Button>}
         <Button variant="quiet" onClick={() => setAsking(true)}>Remove</Button>
       </span>
       {saved && <span className="hint">Check your downloads. {many ? "They are" : "It is"} still here until you remove {many ? "them" : "it"}.</span>}

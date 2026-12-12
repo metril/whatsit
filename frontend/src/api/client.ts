@@ -35,11 +35,16 @@ interface Options {
   as?: number;
   /** Gives up when there is no answer in this long. The caller's own abort still works. */
   timeoutMs?: number;
+  /** Do not follow redirects: a sign-in page somewhere else is a 401 here, not "can't reach the server". */
+  manual?: boolean;
 }
 
 /** How long an upload call may stay silent. A photo gets more time the bigger it is. Tests shorten these. */
 export const limits = { quickMs: 20_000, photoBaseMs: 30_000, bytesPerS: 64 * 1024 };
 const photoMs = (bytes: number) => limits.photoBaseMs + Math.ceil((bytes / limits.bytesPerS) * 1000);
+/** Each photo that timed out gets twice the time on its next try, so a slow link gets there in the end. Forgotten on success. */
+const slow = new Map<string, number>();
+const MAX_GROWTH = 64;
 
 async function request<T>(method: string, path: string, body?: unknown, opts: Options = {}): Promise<T> {
   let res: Response;
@@ -76,14 +81,18 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Op
       headers: Object.keys(headers).length ? headers : undefined,
       body: opts.raw ? opts.raw.bytes : body === undefined ? undefined : JSON.stringify(body),
       signal,
+      redirect: opts.manual ? "manual" : undefined,
     });
+    if (opts.manual && (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400))) {
+      throw new ApiError(401, "redirected", "Sign in again."); // sent to a sign-in page, here or elsewhere
+    }
     if (res.status === 204) return undefined as T;
     text = await res.text(); // the timer covers the answer's body too
   } catch (e) {
-    if (e instanceof DOMException && e.name === "AbortError") {
-      if (timedOut && !opts.signal?.aborted) throw new ApiError(0, "timeout", "The server didn't answer in time.");
-      throw new ApiError(0, "aborted", "Stopped.");
-    }
+    if (e instanceof ApiError) throw e;
+    // Not `instanceof DOMException`: the error can come from another realm (and does, in tests).
+    if (timedOut && !opts.signal?.aborted) throw new ApiError(0, "timeout", "The server didn't answer in time.");
+    if ((e as { name?: string } | null)?.name === "AbortError") throw new ApiError(0, "aborted", "Stopped.");
     throw new ApiError(0, "offline", "The server can't be reached.");
   } finally {
     clearTimeout(timer);
@@ -135,18 +144,28 @@ export const api = {
 
 /** What the phone's uploader sends. A 401 here never closes the camera, and every call says whose photos these are. */
 export const upload = {
-  who: (signal?: AbortSignal) => request<Me>("GET", "/auth/me", undefined, { signal, quiet: true, timeoutMs: limits.quickMs }),
+  who: (signal?: AbortSignal) => request<Me>("GET", "/auth/me", undefined, { signal, quiet: true, manual: true, timeoutMs: limits.quickMs }),
   session: (as: number, sid: string, collectionId: string, signal?: AbortSignal) =>
-    request<unknown>("PUT", `/sessions/${enc(sid)}`, { collection_id: collectionId }, { as, signal, quiet: true, timeoutMs: limits.quickMs }),
+    request<unknown>("PUT", `/sessions/${enc(sid)}`, { collection_id: collectionId }, { as, signal, quiet: true, manual: true, timeoutMs: limits.quickMs }),
   group: (as: number, sid: string, gid: string, body: { place_id: string | null; place_path: string[] }, signal?: AbortSignal) =>
-    request<unknown>("PUT", `/sessions/${enc(sid)}/groups/${enc(gid)}`, body, { as, signal, quiet: true, timeoutMs: limits.quickMs }),
-  photo: (as: number, sid: string, pid: string, q: { group: string; takenAt: string; seq: number }, bytes: ArrayBuffer, type: string, signal?: AbortSignal) =>
-    request<Receipt>(
-      "PUT",
-      `/sessions/${enc(sid)}/photos/${enc(pid)}?group=${enc(q.group)}&taken_at=${enc(q.takenAt)}&seq=${q.seq}`,
-      undefined,
-      { as, signal, quiet: true, timeoutMs: photoMs(bytes.byteLength), raw: { bytes, type } },
-    ),
+    request<unknown>("PUT", `/sessions/${enc(sid)}/groups/${enc(gid)}`, body, { as, signal, quiet: true, manual: true, timeoutMs: limits.quickMs }),
+  photo: async (as: number, sid: string, pid: string, q: { group: string; takenAt: string; seq: number }, bytes: ArrayBuffer, type: string, signal?: AbortSignal) => {
+    const growth = slow.get(pid) ?? 1;
+    try {
+      const receipt = await request<Receipt>(
+        "PUT",
+        `/sessions/${enc(sid)}/photos/${enc(pid)}?group=${enc(q.group)}&taken_at=${enc(q.takenAt)}&seq=${q.seq}`,
+        undefined,
+        { as, signal, quiet: true, manual: true, timeoutMs: photoMs(bytes.byteLength) * growth, raw: { bytes, type } },
+      );
+      slow.delete(pid);
+      return receipt;
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "timeout") slow.set(pid, Math.min(MAX_GROWTH, growth * 2));
+      else if (e instanceof ApiError && e.code !== "aborted") slow.delete(pid);
+      throw e;
+    }
+  },
 };
 
 export function loginUrl(next: string): string {

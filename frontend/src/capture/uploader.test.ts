@@ -224,7 +224,7 @@ describe("uploader", () => {
     const s = fakeUploads(1);
     const x = shot();
     await o.keep(x);
-    expect(await o.claim(x.id, "crashed-tab", 30 * 86_400_000)); // a clock set a month ahead
+    expect(await o.claim(x.id, "crashed-tab", 30 * 86_400_000)).toBe(true); // a clock set a month ahead
     expect(await o.claim(x.id, "other", 45_000)).toBe(true);
     await o.release("other");
     await o.claim(x.id, "crashed-tab", 30 * 86_400_000);
@@ -350,5 +350,121 @@ describe("uploader", () => {
     await vi.waitFor(() => expect(up.status().blocked).toBe("reconnect"));
     await o.remove(x.id);
     await vi.waitFor(() => expect(up.status().blocked).toBeNull());
+  });
+
+  it("a photo too big for the time it was given gets more time on each try", async () => {
+    limits.photoBaseMs = 100;
+    limits.bytesPerS = 1e9;
+    const s = fakeUploads(1);
+    s.delayPhoto = 150; // slower than the first allowance, quicker than twice it
+    const x = shot();
+    await o.keep(x);
+    stop = fast().start(1);
+    await vi.waitFor(async () => expect(await rows()).toBe(0), { timeout: 4000 });
+    expect(s.calls.filter((c) => c === "photo").length).toBeGreaterThan(1);
+  });
+
+  it("a sign-in page on another site reads as signed out, not as no connection", async () => {
+    const s = fakeUploads(1);
+    s.redirect = true;
+    await o.keep(shot());
+    begin();
+    await vi.waitFor(() => expect(up.status().blocked).toBe("signed_out"));
+    expect(await rows()).toBe(1);
+    s.redirect = false;
+    nudge();
+    await vi.waitFor(async () => expect(await rows()).toBe(0));
+  });
+
+  it("a route the server doesn't have (405, or a 404 that isn't ours) is retried, not taken as no access", async () => {
+    const s = fakeUploads(1);
+    await o.keep(shot());
+    s.failPhoto = { status: 405, code: "method_not_allowed" };
+    stop = fast().start(1);
+    await vi.waitFor(() => expect(s.calls.filter((c) => c === "photo").length).toBeGreaterThan(1));
+    expect((await o.meta())[0].state).toBe("waiting");
+    s.failPhoto = null;
+    await vi.waitFor(async () => expect(await rows()).toBe(0), { timeout: 3000 });
+  });
+
+  it("a second check after the receipt: someone else signed in then, so the row stays and nothing is deleted", async () => {
+    const s = fakeUploads(1);
+    const changed = vi.fn();
+    s.afterStored = () => (s.me = 2); // the cookie changes between the send and the delete
+    await o.keep(shot());
+    begin(1, changed);
+    await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+    expect(await rows()).toBe(1);
+    s.afterStored = null;
+    s.me = 1;
+    nudge();
+    await vi.waitFor(async () => expect(await rows()).toBe(0)); // resent for its owner, same receipt
+  });
+
+  it("a second check after the receipt: signed out then, so the row stays", async () => {
+    const s = fakeUploads(1);
+    s.afterStored = () => (s.me = null);
+    await o.keep(shot());
+    begin();
+    await vi.waitFor(() => expect(s.stored).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(await rows()).toBe(1);
+    s.afterStored = null;
+    s.me = 1;
+    nudge();
+    await vi.waitFor(async () => expect(await rows()).toBe(0));
+  });
+
+  it("while the server fails, one photo is tried per wait, not two", async () => {
+    const s = fakeUploads(1);
+    s.failPhoto = { status: 500, code: "error" };
+    for (let i = 0; i < 4; i++) await o.keep(shot());
+    stop = createUploader(o, { retry: () => 200 }).start(1);
+    await vi.waitFor(() => expect(s.calls.filter((c) => c === "photo")).toHaveLength(2)); // the first round, two at once
+    s.failPhoto = null;
+    s.hangAll = true; // later probes hang, so a second one in the same wait would show
+    await vi.waitFor(() => expect(s.calls.filter((c) => c === "photo")).toHaveLength(3));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(s.calls.filter((c) => c === "photo")).toHaveLength(3);
+  });
+
+  it("focus notices that someone else is signed in while a photo is in flight", async () => {
+    const s = fakeUploads(1);
+    let open!: () => void;
+    s.gate = new Promise<void>((r) => (open = r));
+    s.gateAt = "photo";
+    await o.keep(shot());
+    const changed = vi.fn();
+    begin(1, changed);
+    await vi.waitFor(() => expect(s.calls).toContain("photo"));
+    s.me = 2;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(changed).toHaveBeenCalled()); // before the upload has answered
+    open();
+  });
+
+  it("a lease lost to another tab sends nothing, and is not shown as a server problem", async () => {
+    const s = fakeUploads(1);
+    const x = shot();
+    await o.keep(x);
+    const claim = vi.spyOn(o, "claim").mockResolvedValueOnce(false);
+    stop = createUploader(o, { retry: () => 300 }).start(1);
+    await vi.waitFor(() => expect(claim).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 100));
+    expect(s.calls).not.toContain("photo");
+    expect(up.status().blocked).toBeNull();
+    await vi.waitFor(async () => expect(await rows()).toBe(0), { timeout: 3000 });
+  });
+
+  it("a clock set back while the page is open does not stall the photos", async () => {
+    const s = fakeUploads(1);
+    s.failPhoto = { status: 500, code: "error" };
+    await o.keep(shot());
+    stop = createUploader(o, { retry: () => 300 }).start(1);
+    await vi.waitFor(() => expect(s.calls).toContain("photo"));
+    const real = Date.now.bind(Date);
+    vi.spyOn(Date, "now").mockImplementation(() => real() - 3_600_000);
+    s.failPhoto = null;
+    await vi.waitFor(async () => expect(await rows()).toBe(0), { timeout: 3000 });
   });
 });

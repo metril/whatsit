@@ -25,7 +25,15 @@ function whole(m: Meta, row: Shot): Shot {
 /** A shot without its bytes: what is listed and counted, so a thousand photos never sit in memory. */
 export type Meta = Omit<Shot, "bytes"> & { size: number; lease?: { by: string; until: number } };
 
-export type Kept = { where: "phone" } | { where: "server" } | { where: "nowhere"; why: "full" | "unavailable" };
+/**
+ * `phone`: written and committed. `server` is only for a caller that has the server's receipt in hand.
+ * `nowhere`: not on the phone. The photo is held in memory and sent in the background; `rescued` says
+ * later whether the server has it. keep never waits for that, so the shutter never does either.
+ */
+export type Kept =
+  | { where: "phone" }
+  | { where: "server" }
+  | { where: "nowhere"; why: "full" | "unavailable"; rescued: Promise<boolean> };
 
 const DB = "whatsit";
 const SHOTS = "shots"; // the whole shot, bytes included
@@ -191,8 +199,8 @@ export function createOutbox(opts: { idb?: () => IDBFactory | undefined } = {}) 
         return { where: "phone" };
       } catch (e) {
         const why = isFull(e) ? "full" : "unavailable";
-        const sent = await sendShot(shot, { direct: true }).catch(() => null);
-        return sent?.ok ? { where: "server" } : { where: "nowhere", why };
+        const rescued = sendShot(shot, { direct: true }).then((o) => o.ok, () => false);
+        return { where: "nowhere", why, rescued };
       }
     },
 

@@ -23,6 +23,7 @@ export async function whoIs(owner: number, signal?: AbortSignal): Promise<Who> {
     if (me.state !== "signed_in" || !me.user) return "signed_out";
     return me.user.id === owner ? "same" : "other";
   } catch (e) {
+    if (e instanceof ApiError && e.status === 401) return "signed_out"; // sent to a sign-in page
     // No answer, or a proxy with nothing behind it. A timeout is not "offline", but is just as unanswered.
     return e instanceof ApiError && (e.status === 0 || e.status === 502 || e.status === 504) && e.code !== "aborted" ? "offline" : "unknown";
   }

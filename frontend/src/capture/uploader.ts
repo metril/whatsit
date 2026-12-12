@@ -15,6 +15,9 @@ const TIDY_MS = 10;
 /** 1, 2, 4 ... 60 seconds. */
 export const retryDelay = (tries: number) => Math.min(60, 2 ** Math.max(0, tries)) * 1000;
 
+/** For waits: the page's own stopwatch, so a clock set back (or forward) while it is open changes nothing. Leases use the real clock, as other tabs must agree. */
+const mono = () => performance.now();
+
 const tab = newId(); // names this page's leases
 
 interface Status {
@@ -116,7 +119,8 @@ export function createUploader(outbox: Outbox = defaultOutbox, opts: { retry?: (
       }
       const mine = (await outbox.meta()).filter((m) => m.owner === owner && m.state === "waiting");
       if (stopped) return;
-      const now = Date.now();
+      const now = mono();
+      const wall = Date.now();
       // Waits for photos that are gone must not keep showing.
       const ids = new Set(mine.map((m) => m.id));
       const sessions = new Set(mine.map((m) => m.sessionId));
@@ -143,7 +147,7 @@ export function createUploader(outbox: Outbox = defaultOutbox, opts: { retry?: (
         if (inflight.size >= AT_ONCE || (failing && probing)) break; // workers call pump again as they finish
         if (inflight.has(m.id)) continue;
         // A lease that ends further away than a lease lasts came from a clock that was wrong: it holds nothing.
-        const held = m.lease && m.lease.by !== tab && m.lease.until <= now + leaseMs ? m.lease.until : 0;
+        const held = m.lease && m.lease.by !== tab && m.lease.until <= wall + leaseMs ? m.lease.until - wall + now : 0;
         const until = Math.max(tries.get(m.id)?.at ?? 0, problems.get(m.sessionId)?.until ?? 0, hold?.until ?? 0, held);
         if (until > now) {
           next = Math.min(next, until);
@@ -162,7 +166,7 @@ export function createUploader(outbox: Outbox = defaultOutbox, opts: { retry?: (
 
     function failed(m: Meta, offlineNow = false) {
       const n = (tries.get(m.id)?.n ?? 0) + 1;
-      const now = Date.now();
+      const now = mono();
       tries.set(m.id, { n, at: now + retry(n - 1) });
       if (now >= net.until) net = { n: net.n + 1, until: now + retry(net.n) }; // a second failure in the same window counts once
       trouble = offlineNow ? "offline" : "retrying";
@@ -181,13 +185,17 @@ export function createUploader(outbox: Outbox = defaultOutbox, opts: { retry?: (
         if (who === "other") return halt();
         if (who === "signed_out") {
           const n = (hold?.n ?? 0) + 1;
-          hold = { reason: "signed_out", until: Date.now() + retry(n - 1), n };
+          hold = { reason: "signed_out", until: mono() + retry(n - 1), n };
           return show();
         }
         if (who === "offline" || who === "unknown") return failed(m, who === "offline");
         if (hold?.reason === "signed_out") hold = null;
         try {
-          if (!(await outbox.claim(m.id, tab, leaseMs))) return failed(m);
+          if (!(await outbox.claim(m.id, tab, leaseMs))) {
+            // Another tab has it, or it was just moved or refused. Not a problem with the server: look again soon.
+            tries.set(m.id, { n: tries.get(m.id)?.n ?? 0, at: mono() + retry(0) });
+            return;
+          }
           claimed = true;
           renew = setInterval(() => void outbox.claim(m.id, tab, leaseMs).catch(() => {}), leaseMs / 3); // a long upload keeps its lease
         } catch (e) {
@@ -220,13 +228,13 @@ export function createUploader(outbox: Outbox = defaultOutbox, opts: { retry?: (
           case "signed_out":
           case "insecure": {
             const n = (hold?.n ?? 0) + 1;
-            hold = { reason: out.kind, until: Date.now() + retry(out.kind === "insecure" ? 6 : n - 1), n };
+            hold = { reason: out.kind, until: mono() + retry(out.kind === "insecure" ? 6 : n - 1), n };
             return show();
           }
           case "reconnect":
           case "server_full": {
             const n = (problems.get(shot.sessionId)?.n ?? 0) + 1;
-            problems.set(shot.sessionId, { reason: out.kind, until: Date.now() + retry(n - 1), n });
+            problems.set(shot.sessionId, { reason: out.kind, until: mono() + retry(n - 1), n });
             return show();
           }
           case "no_access": {

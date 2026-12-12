@@ -46,6 +46,14 @@ export function fakeUploads(me: number | null = 1) {
     strict: false,
     /** What /auth/me answers with instead of the person, e.g. 502. */
     meStatus: null as number | null,
+    /** Every call is sent to a sign-in page on another site. */
+    redirect: false,
+    /** Every photo upload answers only after this many ms. */
+    delayPhoto: 0,
+    /** Every photo upload hangs. */
+    hangAll: false,
+    /** Runs once the photo is stored, before the answer goes out. */
+    afterStored: null as null | (() => void),
     /** Photos whose upload never gets an answer. */
     hang: new Set<string>(),
     /** Photos that get one 503, then are taken. */
@@ -64,6 +72,7 @@ export function fakeUploads(me: number | null = 1) {
   };
   const guard = async (request: Request, step: string) => {
     s.calls.push(step);
+    if (s.redirect) return new HttpResponse(null, { status: 302, headers: { Location: "https://sso.example.com/login" } });
     if (s.offline) return HttpResponse.error();
     if (s.gate && step === s.gateAt) await s.gate;
     const f = s.fail.shift();
@@ -76,6 +85,7 @@ export function fakeUploads(me: number | null = 1) {
   server.use(
     http.get("/api/v1/auth/me", () => {
       if (s.meStatus !== null) return err(s.meStatus, "");
+      if (s.redirect) return new HttpResponse(null, { status: 302, headers: { Location: "https://sso.example.com/login" } });
       return HttpResponse.json(s.me === null ? { state: "signed_out", user: null } : { state: "signed_in", user: { id: s.me, name: "x", email: null, is_admin: false } });
     }),
     http.put("/api/v1/sessions/:sid", async ({ request, params }) => {
@@ -91,7 +101,8 @@ export function fakeUploads(me: number | null = 1) {
       return bad ?? HttpResponse.json({});
     }),
     http.put("/api/v1/sessions/:sid/photos/:pid", async ({ request, params }) => {
-      if (s.hang.has(String(params.pid))) {
+      if (s.delayPhoto) await new Promise((r) => setTimeout(r, s.delayPhoto));
+      if (s.hangAll || s.hang.has(String(params.pid))) {
         s.calls.push("photo");
         return new Promise<Response>(() => {});
       }
@@ -103,6 +114,7 @@ export function fakeUploads(me: number | null = 1) {
       const id = String(params.pid);
       s.photos.set(id, { sha: sha(bytes), size: bytes.byteLength, session: String(params.sid), by: s.me! });
       s.stored.push(id);
+      s.afterStored?.();
       if (s.dropAnswer > 0) {
         s.dropAnswer--;
         return HttpResponse.error();
