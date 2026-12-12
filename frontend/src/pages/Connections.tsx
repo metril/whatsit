@@ -74,7 +74,7 @@ function Panel({ service, conn, admin, signInPending }: { service: ConnService; 
           {said === "disconnected" && `Disconnected from ${info.name}.`}
         </p>
         {signInPending ? (
-          <p className="muted">Set up sign-in first, then connect your own account. <Link to="/settings">Set it up in Settings</Link></p>
+          <p className="muted">Set up sign-in first, then connect your own account. <Link to="/settings">Open&nbsp;Settings</Link></p>
         ) : !conn.server_configured ? (
           admin ? (
             <p className="muted">The {info.name} address isn't set yet. <Link to="/settings">Set it in Settings</Link>, then connect here.</p>
