@@ -19,41 +19,42 @@ interface Entity {
 
 test("whatsit and the real Homebox agree on collections, places and keys @contract", async ({ page, env, browser, realHomebox: hb }) => {
   test.setTimeout(180_000);
+  const me = await hb.newPerson("Cleo"); // not the worker-shared person: this test deletes her key
   const raw = async (key: string, path: string, tenant?: string, init: RequestInit = {}) =>
     fetch(`${hb.url}/api/v1${path}`, { ...init, headers: { authorization: `Bearer ${key}`, ...(tenant ? { "x-tenant": tenant } : {}), ...init.headers } });
 
   // What Homebox itself says, which whatsit relies on.
-  const groups = (await (await raw(hb.a.key, "/groups/all")).json()) as { id: string; name: string }[];
+  const groups = (await (await raw(me.key, "/groups/all")).json()) as { id: string; name: string }[];
   expect(Array.isArray(groups)).toBe(true); // a bare list
-  expect(groups.map((g) => g.id)).toEqual([hb.a.collectionId]); // only the person's own collection
-  const types = (await (await raw(hb.a.key, "/entity-types", hb.a.collectionId)).json()) as { isLocation: boolean }[];
+  expect(groups.map((g) => g.id)).toEqual([me.collectionId]); // only the person's own collection
+  const types = (await (await raw(me.key, "/entity-types", me.collectionId)).json()) as { isLocation: boolean }[];
   expect(Array.isArray(types) && types.some((t) => t.isLocation)).toBe(true);
-  const tree = (await (await raw(hb.a.key, "/entities/tree", hb.a.collectionId)).json()) as unknown;
+  const tree = (await (await raw(me.key, "/entities/tree", me.collectionId)).json()) as unknown;
   expect(Array.isArray(tree)).toBe(true);
-  expect((await raw(hb.a.key, "/entities/tree", hb.b.collectionId)).status).toBe(403); // someone else's collection
+  expect((await raw(me.key, "/entities/tree", hb.b.collectionId)).status).toBe(403); // someone else's collection
   expect((await raw("hb_not-a-key", "/groups/all")).status).toBe(401);
 
   // whatsit, with the first person's key.
-  await quickStart(page, env, { url: hb.url, key: hb.a.key });
+  await quickStart(page, env, { url: hb.url, key: me.key });
   const api = `${env.url}/api/v1`;
   const collections = (await (await page.request.get(`${api}/collections`)).json()) as { collections: { id: string; name: string }[]; stale: boolean };
-  expect(collections.collections.map((c) => c.id)).toEqual([hb.a.collectionId]);
+  expect(collections.collections.map((c) => c.id)).toEqual([me.collectionId]);
   expect(collections.stale).toBe(false);
-  const places = await page.request.get(`${api}/collections/${hb.a.collectionId}/places`);
+  const places = await page.request.get(`${api}/collections/${me.collectionId}/places`);
   expect(places.status()).toBe(200);
   const before = (await places.json()) as { name: string }[];
   expect(before.length).toBeGreaterThan(0); // Homebox starts with a few rooms
 
   // A new place is made in Homebox, and it is a location.
-  const made = await page.request.post(`${api}/collections/${hb.a.collectionId}/places`, { data: { name: "Shelf from the tests", parent_id: null } });
+  const made = await page.request.post(`${api}/collections/${me.collectionId}/places`, { data: { name: "Shelf from the tests", parent_id: null } });
   expect(made.status()).toBe(201);
   const place = (await made.json()) as { id: string; name: string };
-  const entity = (await (await raw(hb.a.key, `/entities/${place.id}`, hb.a.collectionId)).json()) as Entity;
+  const entity = (await (await raw(me.key, `/entities/${place.id}`, me.collectionId)).json()) as Entity;
   expect(entity.name).toBe("Shelf from the tests");
   expect(entity.entityType?.isLocation).toBe(true);
-  const after = (await (await page.request.get(`${api}/collections/${hb.a.collectionId}/places`)).json()) as { id: string }[];
+  const after = (await (await page.request.get(`${api}/collections/${me.collectionId}/places`)).json()) as { id: string }[];
   expect(after.map((p) => p.id)).toContain(place.id);
-  expect((await page.request.post(`${api}/collections/${hb.a.collectionId}/places`, { data: { name: "shelf  from the TESTS", parent_id: null } })).status()).toBe(409);
+  expect((await page.request.post(`${api}/collections/${me.collectionId}/places`, { data: { name: "shelf  from the TESTS", parent_id: null } })).status()).toBe(409);
 
   // The other person cannot see or use the first person's collection through whatsit.
   const second = await browser.newContext({ reducedMotion: "reduce" });
@@ -62,16 +63,16 @@ test("whatsit and the real Homebox agree on collections, places and keys @contra
     await signInAs(other, env, "bea", hb.b.key);
     const mine = (await (await other.request.get(`${api}/collections`)).json()) as { collections: { id: string }[] };
     expect(mine.collections.map((c) => c.id)).toEqual([hb.b.collectionId]);
-    expect((await other.request.get(`${api}/collections/${hb.a.collectionId}/places`)).status()).toBe(404);
-    expect((await other.request.post(`${api}/collections/${hb.a.collectionId}/places`, { data: { name: "Not hers", parent_id: null } })).status()).toBe(404);
+    expect((await other.request.get(`${api}/collections/${me.collectionId}/places`)).status()).toBe(404);
+    expect((await other.request.post(`${api}/collections/${me.collectionId}/places`, { data: { name: "Not hers", parent_id: null } })).status()).toBe(404);
   } finally {
     await second.close();
   }
 
   // The first person deletes the key in Homebox: whatsit asks for a new one.
-  await hb.deleteKey(hb.a);
-  expect((await raw(hb.a.key, "/groups/all")).status).toBe(401); // Homebox itself
-  const gone = await page.request.get(`${api}/collections/${hb.a.collectionId}/places`);
+  await hb.deleteKey(me);
+  expect((await raw(me.key, "/groups/all")).status).toBe(401); // Homebox itself
+  const gone = await page.request.get(`${api}/collections/${me.collectionId}/places`);
   expect(gone.status()).toBe(409);
   expect(((await gone.json()) as { error: { code: string } }).error.code).toBe("homebox_reconnect");
   await page.goto(`${env.url}/connections`);
@@ -202,7 +203,7 @@ test("Homebox answers what saving assumes @contract", async ({ realHomebox: hb }
   const shelf = async (name: string) => (await call("POST", "/entities", { name, entityTypeId: locationType })).json.id as string;
   const [one, two] = [await shelf("Assumed one"), await shelf("Assumed two")];
   const dropped = new Set(["createdAt", "updatedAt", "attachments", "children", "imageId", "thumbnailId", "location", "parent", "entityType", "tags"]);
-  /** What put_body sends: everything but what is read-only, with the ids PUT wants. */
+  /** What put_body sends: everything but what is read-only, with the ids PUT wants. A hand copy: keep `dropped` in step with `_DROPPED` in homebox_client.py. */
   const putBody = (item: any, changes: object = {}) => ({
     ...Object.fromEntries(Object.entries(item).filter(([k]) => !dropped.has(k))),
     parentId: item.parent?.id,

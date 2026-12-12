@@ -83,7 +83,7 @@ export async function startRealHomebox(): Promise<RealHomebox> {
       await new Promise((r) => setTimeout(r, 300));
     }
     const person = async (who: string): Promise<RealPerson> => {
-      const email = `${who.toLowerCase()}@example.com`;
+      const email = `${who.toLowerCase()}-${randomBytes(3).toString("hex")}@example.com`;
       const password = `Passw0rd-${randomBytes(6).toString("hex")}`;
       await call(url, "POST", "/users/register", { json: { name: who, email, password } });
       const login = (await call(url, "POST", "/users/login", { form: { username: email, password } })) as { token: string };
