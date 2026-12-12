@@ -178,6 +178,7 @@ class Base:
         body: Any = None,
     ) -> dict:
         """One request; the parsed JSON object of a success, or an AiError."""
+        sent = None
         try:
             status, reply_headers, raw = await services.exchange(
                 method,
@@ -189,7 +190,9 @@ class Base:
                 timeout=self.timeout_s,
             )
         except SendFailed as exc:
-            raise AiError("connection", sent=exc.sent) from None
+            sent = exc.sent
+        if sent is not None:  # raised outside the handler: no exception is kept in its chain
+            raise AiError("connection", sent=sent)
         if not 200 <= status < 300:
             err = self.error(status, reply_headers, raw)
             err.status = status

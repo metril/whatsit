@@ -1,3 +1,4 @@
+import asyncio
 import logging
 
 import httpx
@@ -20,7 +21,6 @@ from fake_ai import (
 
 from whatsit import services
 from whatsit.ai import AiError, AiImage, Prompt, provider_for
-from whatsit.ai.providers import forget
 from whatsit.ai.providers.claude import Claude
 from whatsit.settings import SettingsValues
 
@@ -30,13 +30,6 @@ PROMPT = Prompt("Look. {box_rule}", "What is this?")
 SCHEMA = {"type": "object"}
 PIXELS = "Give each box as [left, top, right, bottom] in pixels of the picture you were sent."
 YX = "Give each box as [ymin, xmin, ymax, xmax], each from 0 to 1000 across the picture."
-
-
-@pytest.fixture(autouse=True)
-def fresh():
-    forget()
-    yield
-    forget()
 
 
 @pytest.fixture
@@ -314,7 +307,7 @@ async def test_hang_ends_at_deadline(fake, pid):
     spec.install(fake, HANG)
     provider = spec.provider()
     provider.timeout_s = 0  # the clock is the deadline itself: nothing really waits
-    e = await failure(provider)
+    e = await asyncio.wait_for(failure(provider), 5)  # fails, not hangs, without a deadline
     assert (e.kind, e.sent) == ("connection", True)
 
 
@@ -403,7 +396,7 @@ async def test_ollama_leaves_think_out_when_not_listed(fake):
 async def test_gemini_counts_thoughts(fake):
     spec = SPECS["gemini"]
     body = {
-        "outputs": [{"type": "text", "text": GOOD}],
+        "steps": [{"type": "model_output", "content": [{"type": "text", "text": GOOD}]}],
         "usage": {"total_input_tokens": 100, "total_output_tokens": 30, "total_thought_tokens": 70},
     }
     spec.install(fake, Resp(200, body))
@@ -512,3 +505,65 @@ def test_provider_for():
     ]:
         p = provider_for(values(ai_provider=service, ai_model="m", **extra))
         assert p is not None and (p.name, p.model) == (name, "m")
+
+
+def test_openai_reserves_only_for_listed_models():
+    from whatsit.ai import OpenAI
+
+    def each(model):  # 1024 px is 32 x 32 tiles
+        return OpenAI(model).image_tokens(1024, 1024)
+
+    for listed in ("gpt-5.2", "gpt-5.4", "gpt-5.4-mini", "gpt-5.5", "gpt-5.6-x", "gpt-5-mini"):
+        assert each(listed) == 1229, listed
+    assert each("gpt-5-nano") == 1536
+    for unlisted in ("gpt-5", "gpt-5.1", "gpt-4o", "gpt-7"):
+        assert each(unlisted) == 2560, unlisted
+
+
+def test_claude_limits_for_named_model_lines():
+    for model in ("claude-fable-5", "claude-mythos-5-20261101", "claude-opus-4-8"):
+        assert Claude(model).limits() == (2576, 4784), model
+    assert Claude("claude-haiku-4-5").limits() == (1568, 1568)
+
+
+async def test_claude_effort_needs_the_low_level_too(fake):
+    spec = SPECS["anthropic"]
+    caps = {
+        "image_input": {"supported": True},
+        "structured_outputs": {"supported": True},
+        "effort": {"supported": True, "low": {"supported": False}},
+    }
+    fake.on("GET", spec.pre[0][1], Resp(200, {"capabilities": caps}))
+    fake.on("POST", CLAUDE, spec.ok(GOOD, 5, 5))
+    await ask(spec.provider())
+    assert "effort" not in fake.to("POST", CLAUDE)[0].json["output_config"]
+
+
+async def test_gemini_jailbreak_is_a_refusal(fake):
+    spec = SPECS["gemini"]
+    spec.install(fake, err(400, code="jailbreak"))
+    assert (await failure(spec.provider())).kind == "refusal"
+
+
+async def test_gemini_reads_only_model_output_text(fake):
+    spec = SPECS["gemini"]
+    answer = [{"type": "text", "text": '{"a":'}, {"type": "text", "text": "1}"}]
+    steps = [
+        {"type": "user_input", "content": [{"type": "text", "text": "echo"}]},
+        {"type": "thought", "content": [{"type": "text", "text": "hmm"}]},
+        {"type": "model_output", "content": answer},
+    ]
+    spec.install(fake, Resp(200, {"status": "completed", "steps": steps}))
+    assert (await ask(spec.provider())).text == '{"a":1}'
+
+
+async def test_httpx_error_is_not_kept_in_the_chain():
+    boom = httpx.ConnectError(SECRET, request=httpx.Request("GET", "http://x.example.com"))
+    with respx.mock:
+        respx.post(f"{COMPAT}/chat/completions").mock(side_effect=boom)
+        e = await failure(SPECS["openai_compat"].provider())
+    link, seen = e, []
+    while link is not None:
+        seen.append(link)
+        link = link.__cause__ or link.__context__
+    assert not any(isinstance(x, httpx.HTTPError) for x in seen)

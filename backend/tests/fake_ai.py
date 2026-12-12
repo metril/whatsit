@@ -235,7 +235,10 @@ SPECS = {
             200,
             {
                 "status": "completed",
-                "outputs": [{"type": "thought", "text": "hmm"}, {"type": "text", "text": t}],
+                "steps": [
+                    {"type": "thought", "content": [{"type": "text", "text": "hmm"}]},
+                    {"type": "model_output", "content": [{"type": "text", "text": t}]},
+                ],
                 "usage": {
                     "total_input_tokens": i,
                     "total_output_tokens": o - 5,
@@ -259,7 +262,7 @@ SPECS = {
                 200,
                 {
                     "status": "incomplete",
-                    "outputs": [],
+                    "steps": [],
                     "usage": {
                         "total_input_tokens": 9,
                         "total_output_tokens": 1,

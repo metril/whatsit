@@ -13,7 +13,15 @@ class Gemini(Base):
     box_style = "yx1000"
     credit_codes = frozenset({"quota_exceeded"})
     refusal_codes = frozenset(
-        {"safety", "prohibited_content", "spii", "blocklist", "recitation", "content_blocked"}
+        {
+            "safety",
+            "prohibited_content",
+            "spii",
+            "blocklist",
+            "recitation",
+            "content_blocked",
+            "jailbreak",
+        }
     )
 
     def fit(self, width: int, height: int) -> tuple[int, int]:
@@ -51,11 +59,15 @@ class Gemini(Base):
             raise AiError("refusal" if words(data) & self.refusal_codes else "invalid_response")
         if data.get("status") == "incomplete":
             raise AiError("truncated", tokens=known)
-        outputs = data.get("outputs") if isinstance(data.get("outputs"), list) else []
+        steps = data.get("steps") if isinstance(data.get("steps"), list) else []
         text = "".join(
-            o["text"]
-            for o in outputs
-            if isinstance(o, dict) and o.get("type") == "text" and isinstance(o.get("text"), str)
+            part["text"]
+            for step in steps
+            if isinstance(step, dict) and step.get("type") == "model_output"
+            for part in (step["content"] if isinstance(step.get("content"), list) else [])
+            if isinstance(part, dict)
+            and part.get("type") == "text"
+            and isinstance(part.get("text"), str)
         )
         if not text:
             raise AiError("invalid_response", tokens=known)

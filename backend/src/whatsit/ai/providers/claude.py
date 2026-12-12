@@ -38,9 +38,7 @@ class Claude(Base):
     name = "anthropic"
 
     def limits(self) -> tuple[int, int]:
-        version = version_of(
-            self.model, r"claude-(?:(?:opus|sonnet|haiku)-)?(\d+)(?:-(\d{1,2})(?!\d))?"
-        )
+        version = version_of(self.model, r"claude-(?:[a-z]+-)?(\d+)(?:-(\d{1,2})(?!\d))?")
         return NEW_LIMITS if version and version >= (4, 7) else OLD_LIMITS
 
     def fit(self, width: int, height: int) -> tuple[int, int]:
@@ -68,7 +66,9 @@ class Claude(Base):
                 or _supports(caps, "structured_outputs") is False
             ):
                 raise AiError("unsupported", sent=True)
-            _effort[self.model] = _supports(caps, "effort") is True
+            effort = caps.get("effort") if isinstance(caps, dict) else None
+            low = _supports(effort, "low") is not False  # the level we ask for, if it says
+            _effort[self.model] = _supports(caps, "effort") is True and low
         return _effort[self.model]
 
     async def run(

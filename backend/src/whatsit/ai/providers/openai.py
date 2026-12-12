@@ -16,13 +16,23 @@ from whatsit.ai.types import AiError, AiImage, Prompt, Reply
 URL = "https://api.openai.com/v1/responses"
 LONG_SIDE = 32
 TILE = 32
-LISTED, UNLISTED = 1.2, 2.5  # tokens per tile for models whose size is documented, and others
+# Tokens per 32 px tile, for the models OpenAI documents; every other model is reserved at 2.5.
+PER_TILE = {
+    "gpt-5-nano": 1.5,
+    "gpt-5-mini": 1.2,
+    "gpt-5.2": 1.2,
+    "gpt-5.4": 1.2,
+    "gpt-5.5": 1.2,
+    "gpt-5.6": 1.2,
+    "gpt-6-astra": 1.2,
+}
+UNLISTED = 2.5
 _MODEL = r"gpt-(\d+)(?:\.(\d+))?"
 
 
 def reserve(model: str, width: int, height: int) -> int:
-    version = version_of(model, _MODEL)
-    each = LISTED if version and version[0] >= 5 else UNLISTED
+    name = model.lower()
+    each = next((v for k, v in PER_TILE.items() if name.startswith(k)), UNLISTED)
     return math.ceil(math.ceil(width / TILE) * math.ceil(height / TILE) * each)
 
 

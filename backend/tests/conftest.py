@@ -341,3 +341,12 @@ def pytest_collection_modifyitems(config, items):
     skipped = [item for item in items if item.nodeid not in mine]
     config.hook.pytest_deselected(items=skipped)
     items[:] = [item for item in items if item.nodeid in mine]
+
+
+@pytest.fixture(autouse=True)
+def forget_what_providers_learned():
+    from whatsit.ai.providers import forget
+
+    forget()
+    yield
+    forget()
