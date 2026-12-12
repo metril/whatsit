@@ -28,7 +28,9 @@ export function shot(over: Partial<Shot> = {}): Shot {
 }
 
 export const sha = (b: ArrayBuffer) => createHash("sha256").update(Buffer.from(b)).digest("hex");
-const err = (status: number, code: string) => HttpResponse.json({ error: { code, message: code } }, { status });
+/** An empty code is an answer that is not ours: plain text, as a proxy sends. */
+const err = (status: number, code: string) =>
+  code === "" ? HttpResponse.text("nope", { status }) : HttpResponse.json({ error: { code, message: code } }, { status });
 
 /** A stand-in for the upload routes. `me` is the cookie: who the server thinks is signed in. */
 export function fakeUploads(me: number | null = 1) {
@@ -42,6 +44,16 @@ export function fakeUploads(me: number | null = 1) {
     tamper: null as null | "sha" | "bytes",
     /** Like the server will: refuse a call whose header names someone other than the cookie. */
     strict: false,
+    /** What /auth/me answers with instead of the person, e.g. 502. */
+    meStatus: null as number | null,
+    /** Photos whose upload never gets an answer. */
+    hang: new Set<string>(),
+    /** Photos that get one 503, then are taken. */
+    failOnce: new Set<string>(),
+    /** Calls into these sessions (by id) always get this answer. */
+    failSession: new Map<string, { status: number; code: string }>(),
+    /** Every photo upload gets this. */
+    failPhoto: null as null | { status: number; code: string },
     gate: null as null | Promise<void>,
     /** The call that waits for the gate. */
     gateAt: "session",
@@ -63,11 +75,14 @@ export function fakeUploads(me: number | null = 1) {
   };
   server.use(
     http.get("/api/v1/auth/me", () => {
+      if (s.meStatus !== null) return err(s.meStatus, "");
       return HttpResponse.json(s.me === null ? { state: "signed_out", user: null } : { state: "signed_in", user: { id: s.me, name: "x", email: null, is_admin: false } });
     }),
     http.put("/api/v1/sessions/:sid", async ({ request, params }) => {
       const bad = await guard(request, "session");
       if (bad) return bad;
+      const f = s.failSession.get(String(params.sid));
+      if (f) return err(f.status, f.code);
       s.sessions.add(String(params.sid));
       return HttpResponse.json({ id: params.sid });
     }),
@@ -76,8 +91,14 @@ export function fakeUploads(me: number | null = 1) {
       return bad ?? HttpResponse.json({});
     }),
     http.put("/api/v1/sessions/:sid/photos/:pid", async ({ request, params }) => {
+      if (s.hang.has(String(params.pid))) {
+        s.calls.push("photo");
+        return new Promise<Response>(() => {});
+      }
       const bad = await guard(request, "photo");
       if (bad) return bad;
+      if (s.failPhoto) return err(s.failPhoto.status, s.failPhoto.code);
+      if (s.failOnce.delete(String(params.pid))) return err(503, "homebox_unavailable");
       const bytes = await request.arrayBuffer();
       const id = String(params.pid);
       s.photos.set(id, { sha: sha(bytes), size: bytes.byteLength, session: String(params.sid), by: s.me! });

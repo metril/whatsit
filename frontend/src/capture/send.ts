@@ -23,7 +23,8 @@ export async function whoIs(owner: number, signal?: AbortSignal): Promise<Who> {
     if (me.state !== "signed_in" || !me.user) return "signed_out";
     return me.user.id === owner ? "same" : "other";
   } catch (e) {
-    return e instanceof ApiError && e.status === 0 ? "offline" : "unknown";
+    // No answer, or a proxy with nothing behind it. A timeout is not "offline", but is just as unanswered.
+    return e instanceof ApiError && (e.status === 0 || e.status === 502 || e.status === 504) && e.code !== "aborted" ? "offline" : "unknown";
   }
 }
 
@@ -46,15 +47,16 @@ class Step extends Error {
 function classify(e: unknown, step: "session" | "group" | "photo"): Outcome {
   if (!(e instanceof ApiError)) return { ok: false, kind: "retry" };
   const { status, code } = e;
-  if (code === "aborted") return { ok: false, kind: "retry" };
+  if (code === "aborted" || code === "timeout") return { ok: false, kind: "retry" };
   if (status === 0 || status === 502 || status === 504) return { ok: false, kind: "retry", offline: true }; // no answer, or a proxy with nothing behind it
   if (status === 401) return { ok: false, kind: "signed_out" };
   if (code === "wrong_person") return { ok: false, kind: "person" };
   if (code === "homebox_reconnect") return { ok: false, kind: "reconnect" };
   if (code === "server_full" || status === 507) return { ok: false, kind: "server_full" };
-  if (status === 404 || code === "session_conflict") return { ok: false, kind: "no_access", scope: step === "photo" ? "photo" : "session" };
-  if (code === "photo_conflict" || code === "photo_too_large" || code === "empty_photo" || status === 413 || status === 422) {
-    return { ok: false, kind: "refused", reason: code === "error" ? String(status) : code };
+  // A plain 404, 413 or 422 (code "error": no JSON from us) is a proxy or something in the way, not our server's answer.
+  if (code === "not_found" || code === "session_conflict") return { ok: false, kind: "no_access", scope: step === "photo" ? "photo" : "session" };
+  if (code === "photo_conflict" || code === "photo_too_large" || code === "empty_photo" || ((status === 413 || status === 422) && code !== "error")) {
+    return { ok: false, kind: "refused", reason: code };
   }
   return { ok: false, kind: "retry" }; // 429, 5xx, upload_incomplete, 503 homebox_unavailable, anything unknown
 }

@@ -77,4 +77,29 @@ describe("outbox", () => {
     const wins = await Promise.all([o.claim(x.id, "a", 1000), o.claim(x.id, "b", 1000)]);
     expect(wins.filter(Boolean)).toHaveLength(1);
   });
+
+  it("refusing, moving and trying again never rewrite a photo's bytes", async () => {
+    const o = fresh();
+    const x = shot();
+    await o.keep(x);
+    const put = IDBObjectStore.prototype.put;
+    const wrote: string[] = [];
+    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, ...args) {
+      wrote.push(this.name);
+      return put.apply(this, args);
+    });
+    await o.refuse([x.id], "photo_too_large");
+    expect((await o.take(x.id))?.state).toBe("refused");
+    expect((await o.list(1))[0].reason).toBe("photo_too_large");
+    await o.retry([x.id]);
+    expect((await o.take(x.id))?.state).toBe("waiting");
+    await o.refuse([x.id], "no_access");
+    await o.move([x.id], "5e550000-0000-4000-8000-0000000000dd", "c0000000-0000-4000-8000-000000000002");
+    const back = await o.take(x.id);
+    expect(back).toMatchObject({ state: "waiting", sessionId: "5e550000-0000-4000-8000-0000000000dd", collectionId: "c0000000-0000-4000-8000-000000000002" });
+    expect(back!.reason).toBeUndefined();
+    expect(new Uint8Array(back!.bytes)).toEqual(new Uint8Array(x.bytes));
+    expect(wrote.length).toBeGreaterThan(0);
+    expect(wrote).not.toContain("shots");
+  });
 });

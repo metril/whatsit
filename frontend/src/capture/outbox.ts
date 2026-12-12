@@ -17,6 +17,11 @@ export interface Shot {
   reason?: string;
 }
 
+/** The row's bytes with the current facts from `meta`. After a move or a refusal only `meta` changes, so a big photo is never rewritten. */
+function whole(m: Meta, row: Shot): Shot {
+  return { ...row, owner: m.owner, sessionId: m.sessionId, collectionId: m.collectionId, groupId: m.groupId, state: m.state, reason: m.reason };
+}
+
 /** A shot without its bytes: what is listed and counted, so a thousand photos never sit in memory. */
 export type Meta = Omit<Shot, "bytes"> & { size: number; lease?: { by: string; until: number } };
 
@@ -47,7 +52,7 @@ const ask = <T>(r: IDBRequest<T>) =>
     r.onsuccess = () => resolve(r.result);
     r.onerror = () => reject(r.error);
   });
-const isFull = (e: unknown) => e instanceof DOMException && e.name === "QuotaExceededError";
+export const isFull = (e: unknown) => e instanceof DOMException && e.name === "QuotaExceededError";
 const isClosing = (e: unknown) => e instanceof DOMException && (e.name === "InvalidStateError" || e.name === "TransactionInactiveError");
 
 interface Stores {
@@ -200,26 +205,29 @@ export function createOutbox(opts: { idb?: () => IDBFactory | undefined } = {}) 
     async list(owner: number): Promise<Shot[]> {
       return run("readonly", async ({ shots, meta }) => {
         const mine = ((await ask(meta.getAll() as IDBRequest<Meta[]>)) ?? []).filter((m) => m.owner === owner).sort(order);
-        return Promise.all(mine.map((m) => ask(shots.get(m.id) as IDBRequest<Shot>)));
+        return Promise.all(mine.map(async (m) => whole(m, await ask(shots.get(m.id) as IDBRequest<Shot>))));
       });
     },
 
     /** One shot with its bytes. */
     async take(id: string): Promise<Shot | undefined> {
-      return run("readonly", ({ shots }) => ask(shots.get(id) as IDBRequest<Shot | undefined>));
+      return run("readonly", async ({ shots, meta }) => {
+        const [row, m] = await Promise.all([ask(shots.get(id) as IDBRequest<Shot | undefined>), ask(meta.get(id) as IDBRequest<Meta | undefined>)]);
+        return row && m ? whole(m, row) : undefined;
+      });
     },
 
     /** Another collection for photos that had no access. Their groups get new ids too: a group belongs to one session. */
     async move(shotIds: string[], sessionId: string, collectionId: string): Promise<void> {
-      await run("readwrite", async ({ shots, meta }) => {
+      await run("readwrite", async ({ meta }) => {
         const groups = new Map<string, string>();
         for (const id of shotIds) {
-          const row = await ask(shots.get(id) as IDBRequest<Shot | undefined>);
-          if (!row) continue;
-          if (!groups.has(row.groupId)) groups.set(row.groupId, newId());
-          const next: Shot = { ...row, sessionId, collectionId, groupId: groups.get(row.groupId)!, state: "waiting" };
+          const m = await ask(meta.get(id) as IDBRequest<Meta | undefined>);
+          if (!m) continue;
+          if (!groups.has(m.groupId)) groups.set(m.groupId, newId());
+          const next: Meta = { ...m, sessionId, collectionId, groupId: groups.get(m.groupId)!, state: "waiting", lease: undefined };
           delete next.reason;
-          await Promise.all([ask(shots.put(next)), ask(meta.put(toMeta(next)))]);
+          await ask(meta.put(next)); // only the small row: the photo's bytes stay as they are
         }
       });
       announce();
@@ -227,12 +235,24 @@ export function createOutbox(opts: { idb?: () => IDBFactory | undefined } = {}) 
 
     /** Marks shots the server will not take. They stay until the person decides. */
     async refuse(ids: string[], reason: string): Promise<void> {
-      await run("readwrite", async ({ shots, meta }) => {
+      await run("readwrite", async ({ meta }) => {
         for (const id of ids) {
           const m = await ask(meta.get(id) as IDBRequest<Meta | undefined>);
-          const row = await ask(shots.get(id) as IDBRequest<Shot | undefined>);
-          if (!m || !row) continue;
-          await Promise.all([ask(shots.put({ ...row, state: "refused", reason })), ask(meta.put({ ...m, state: "refused", reason, lease: undefined }))]);
+          if (m) await ask(meta.put({ ...m, state: "refused", reason, lease: undefined }));
+        }
+      });
+      announce();
+    },
+
+    /** The person asked to try these again. */
+    async retry(ids: string[]): Promise<void> {
+      await run("readwrite", async ({ meta }) => {
+        for (const id of ids) {
+          const m = await ask(meta.get(id) as IDBRequest<Meta | undefined>);
+          if (!m || m.state !== "refused") continue;
+          const next: Meta = { ...m, state: "waiting", lease: undefined };
+          delete next.reason;
+          await ask(meta.put(next));
         }
       });
       announce();
@@ -266,7 +286,8 @@ export function createOutbox(opts: { idb?: () => IDBFactory | undefined } = {}) 
       return run("readwrite", async ({ meta }) => {
         const m = await ask(meta.get(id) as IDBRequest<Meta | undefined>);
         if (!m || m.state !== "waiting") return false;
-        if (m.lease && m.lease.until > now && m.lease.by !== by) return false;
+        // A lease further away than any lease lasts came from a clock that was wrong: it holds nothing.
+        if (m.lease && m.lease.until > now && m.lease.until <= now + ms && m.lease.by !== by) return false;
         await ask(meta.put({ ...m, lease: { by, until: now + ms } }));
         return true;
       });

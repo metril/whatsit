@@ -33,7 +33,13 @@ interface Options {
   raw?: { bytes: ArrayBuffer; type: string };
   /** The person these bytes belong to; the server can refuse the call if someone else is signed in. */
   as?: number;
+  /** Gives up when there is no answer in this long. The caller's own abort still works. */
+  timeoutMs?: number;
 }
+
+/** How long an upload call may stay silent. A photo gets more time the bigger it is. Tests shorten these. */
+export const limits = { quickMs: 20_000, photoBaseMs: 30_000, bytesPerS: 64 * 1024 };
+const photoMs = (bytes: number) => limits.photoBaseMs + Math.ceil((bytes / limits.bytesPerS) * 1000);
 
 async function request<T>(method: string, path: string, body?: unknown, opts: Options = {}): Promise<T> {
   let res: Response;
@@ -41,20 +47,48 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Op
   if (opts.raw) headers["Content-Type"] = opts.raw.type || "application/octet-stream";
   else if (body !== undefined) headers["Content-Type"] = "application/json";
   if (opts.as !== undefined) headers["X-Whatsit-User"] = String(opts.as);
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let signal = opts.signal;
+  let unlink = () => {};
+  if (opts.timeoutMs) {
+    const ctl = new AbortController(); // the caller's abort and the timer both end the same fetch
+    signal = ctl.signal;
+    timer = setTimeout(() => {
+      timedOut = true;
+      ctl.abort();
+    }, opts.timeoutMs);
+    const caller = opts.signal;
+    if (caller) {
+      if (caller.aborted) ctl.abort();
+      else {
+        const onAbort = () => ctl.abort();
+        caller.addEventListener("abort", onAbort, { once: true });
+        unlink = () => caller.removeEventListener("abort", onAbort);
+      }
+    }
+  }
+  let text: string;
   try {
     res = await fetch(`/api/v1${path}`, {
       method,
       credentials: "same-origin",
       headers: Object.keys(headers).length ? headers : undefined,
       body: opts.raw ? opts.raw.bytes : body === undefined ? undefined : JSON.stringify(body),
-      signal: opts.signal,
+      signal,
     });
+    if (res.status === 204) return undefined as T;
+    text = await res.text(); // the timer covers the answer's body too
   } catch (e) {
-    if (e instanceof DOMException && e.name === "AbortError") throw new ApiError(0, "aborted", "Stopped.");
+    if (e instanceof DOMException && e.name === "AbortError") {
+      if (timedOut && !opts.signal?.aborted) throw new ApiError(0, "timeout", "The server didn't answer in time.");
+      throw new ApiError(0, "aborted", "Stopped.");
+    }
     throw new ApiError(0, "offline", "The server can't be reached.");
+  } finally {
+    clearTimeout(timer);
+    unlink();
   }
-  if (res.status === 204) return undefined as T;
-  const text = await res.text();
   let data: unknown;
   let parsed = true;
   try {
@@ -101,17 +135,17 @@ export const api = {
 
 /** What the phone's uploader sends. A 401 here never closes the camera, and every call says whose photos these are. */
 export const upload = {
-  who: (signal?: AbortSignal) => request<Me>("GET", "/auth/me", undefined, { signal, quiet: true }),
+  who: (signal?: AbortSignal) => request<Me>("GET", "/auth/me", undefined, { signal, quiet: true, timeoutMs: limits.quickMs }),
   session: (as: number, sid: string, collectionId: string, signal?: AbortSignal) =>
-    request<unknown>("PUT", `/sessions/${enc(sid)}`, { collection_id: collectionId }, { as, signal, quiet: true }),
+    request<unknown>("PUT", `/sessions/${enc(sid)}`, { collection_id: collectionId }, { as, signal, quiet: true, timeoutMs: limits.quickMs }),
   group: (as: number, sid: string, gid: string, body: { place_id: string | null; place_path: string[] }, signal?: AbortSignal) =>
-    request<unknown>("PUT", `/sessions/${enc(sid)}/groups/${enc(gid)}`, body, { as, signal, quiet: true }),
+    request<unknown>("PUT", `/sessions/${enc(sid)}/groups/${enc(gid)}`, body, { as, signal, quiet: true, timeoutMs: limits.quickMs }),
   photo: (as: number, sid: string, pid: string, q: { group: string; takenAt: string; seq: number }, bytes: ArrayBuffer, type: string, signal?: AbortSignal) =>
     request<Receipt>(
       "PUT",
       `/sessions/${enc(sid)}/photos/${enc(pid)}?group=${enc(q.group)}&taken_at=${enc(q.takenAt)}&seq=${q.seq}`,
       undefined,
-      { as, signal, quiet: true, raw: { bytes, type } },
+      { as, signal, quiet: true, timeoutMs: photoMs(bytes.byteLength), raw: { bytes, type } },
     ),
 };
 

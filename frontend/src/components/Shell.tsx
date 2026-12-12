@@ -37,7 +37,7 @@ export function Shell({ user }: { user: User }) {
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [warn, setWarn] = useState(false);
-  const { count } = useOutbox();
+  const { count, unreadable } = useOutbox(user.id);
   useEffect(() => {
     person.remember(user);
     // If the cookie turns out to belong to someone else, the screen reads who is signed in again.
@@ -75,7 +75,7 @@ export function Shell({ user }: { user: User }) {
         </nav>
         <div className="acct">
           <span className="acct-name">{user.name}</span>
-          <Button variant="quiet" busy={busy} onClick={() => (count > 0 ? setWarn(true) : void signOut())}>Sign out</Button>
+          <Button variant="quiet" busy={busy} onClick={() => (count > 0 || unreadable ? setWarn(true) : void signOut())}>Sign out</Button>
         </div>
       </header>
       <main className="main" id="main" tabIndex={-1}>
@@ -84,14 +84,18 @@ export function Shell({ user }: { user: User }) {
             <Notice tone="error">{failure}</Notice>
           </div>
         )}
-        <OutboxBar />
+        <OutboxBar me={user.id} />
         <Outlet />
       </main>
       {warn && (
         <Dialog title="Sign out?" onClose={() => setWarn(false)}>
-          <p>
-            {count} {count === 1 ? "photo hasn't" : "photos haven't"} uploaded. They stay on this phone until you sign in again.
-          </p>
+          {count > 0 ? (
+            <p>
+              {count} {count === 1 ? "photo hasn't" : "photos haven't"} uploaded. They stay on this phone until you sign in again.
+            </p>
+          ) : (
+            <p>This phone's photo storage can't be read, so there may be photos here that haven't uploaded. They stay on this phone until you sign in again.</p>
+          )}
           <div className="outbox-actions">
             <Button variant="danger" onClick={() => void signOut()}>Sign out</Button>
             <Button onClick={() => setWarn(false)}>Stay signed in</Button>
