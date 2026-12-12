@@ -202,7 +202,10 @@ class PhotoStore:
         """Before the first request: drop unfinished `.part` files, and say what looks wrong."""
         rows = await self._db.fetchall("SELECT id, session_id FROM photos WHERE purged_at IS NULL")
         known = {(r["session_id"], r["id"]) for r in rows}
-        await self.finish_purges()
+        try:
+            await self.finish_purges()
+        except OSError:
+            log.warning("could not delete some removed photos' files; trying again later")
         parts, orphans, missing = await self.thread(self._scan, known)
         if parts:
             log.info("removed %d unfinished upload file(s)", parts)
@@ -345,7 +348,8 @@ class PhotoStore:
         for kind in ("view", "thumb"):
             await self.thread(self.path(row, kind).unlink, True)
         await self._db.execute(
-            "UPDATE photos SET state = 'stored', width = NULL, height = NULL WHERE id = ?",
+            "UPDATE photos SET state = 'stored', width = NULL, height = NULL "
+            "WHERE id = ? AND purged_at IS NULL",
             (row.id,),
         )
 

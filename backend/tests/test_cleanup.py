@@ -208,6 +208,22 @@ async def test_start_up_finishes_purges_and_is_quiet(hb, caplog):
     assert "no record" not in caplog.text
 
 
+async def test_start_up_survives_a_file_it_cannot_delete(hb, monkeypatch, caplog):
+    _, _, pid, _ = await saved_session(hb)
+    await hb.app.state.db.execute("UPDATE photos SET purged_at = ?", (utcnow(),))
+    store = hb.app.state.photos
+    real = store.thread
+
+    async def refusing(fn, *a):
+        if getattr(fn, "__name__", "") == "_unlink_all":
+            raise PermissionError("no")
+        return await real(fn, *a)
+
+    monkeypatch.setattr(store, "thread", refusing)
+    await store.recover()
+    assert "could not delete" in caplog.text
+
+
 async def test_retry_of_a_purged_photo_with_other_bytes_is_refused(hb):
     sid, gid, pid, _ = await saved_session(hb)
     await cleaner(hb, 31).sweep()
