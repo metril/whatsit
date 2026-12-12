@@ -395,9 +395,10 @@ class Jobs:
     async def _forever(self) -> None:
         while True:
             self._wake.clear()
+            looked = self._clock()  # what the tick sees, and what the look ahead measures from
             try:
                 await self.tick()
-                delay = await self._delay()
+                delay = await self._delay(looked)
             except Exception as exc:  # never let the worker end
                 log.warning("the reading worker stumbled: %s", type(exc).__name__)
                 delay = IDLE_S
@@ -406,8 +407,9 @@ class Jobs:
             except TimeoutError:
                 pass
 
-    async def _delay(self) -> float:
-        now = self._clock()
+    async def _delay(self, now: datetime) -> float:
+        """How long to sleep: until a job falls due, a gate opens or the sweep. Measured from the
+        moment the tick looked, so a job that fell due since then is tried again at once."""
         times = [self._next_sweep]
         if self._gate and self._gate.until:
             times.append(self._gate.until)

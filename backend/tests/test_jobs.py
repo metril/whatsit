@@ -854,3 +854,14 @@ async def test_a_tap_in_a_later_outage_window_gets_its_trial(make):
     await w.jobs.ask(a, w.user.id)
     await w.jobs.drain()
     assert w.provider.calls == spent + 1
+
+
+async def test_a_job_due_while_the_loop_looks_ahead_is_not_slept_through(make):
+    """The tick looks just before a job falls due and the look ahead comes just after: the loop must
+    try again at once, not sleep the idle minute."""
+    w = await make()
+    await w.shot()
+    w.clock.advance(5.99)
+    looked = w.clock()  # what the tick sees: the job is not due yet
+    w.clock.advance(0.02)  # by the look ahead it is
+    assert await w.jobs._delay(looked) <= 0.1
