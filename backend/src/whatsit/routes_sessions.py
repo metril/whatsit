@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import AfterValidator
 from starlette.requests import ClientDisconnect
 
@@ -23,6 +23,7 @@ from whatsit.schemas import (
     Session,
     SessionIn,
     SessionSummary,
+    User,
 )
 from whatsit.sessions import (
     NOT_FOUND,
@@ -39,6 +40,20 @@ from whatsit.sessions import (
 )
 
 router = APIRouter(prefix="/api/v1")
+
+
+async def sign_in_meant(request: Request, user: CurrentUser) -> User:
+    """The phone names whose photos it is sending. If the cookie now belongs to someone else
+    (another tab signed in), nothing is read or written: the photos stay on the phone."""
+    claimed = request.headers.get("x-whatsit-user")
+    if claimed is not None and not (
+        claimed.isascii() and claimed.isdigit() and int(claimed) == user.id
+    ):
+        raise ApiError(409, "wrong_person", "Someone else is signed in now. Nothing was sent.")
+    return user
+
+
+UploadUser = Annotated[User, Depends(sign_in_meant)]
 
 
 EARLIEST = datetime(1970, 1, 1, tzinfo=UTC)
@@ -84,7 +99,7 @@ async def list_sessions(
 
 
 @router.put("/sessions/{sid}")
-async def put_session(sid: UUID, body: SessionIn, request: Request, user: CurrentUser) -> Response:
+async def put_session(sid: UUID, body: SessionIn, request: Request, user: UploadUser) -> Response:
     db = request.app.state.db
     row = await find_session(db, str(sid))
     if row is None:
@@ -133,7 +148,7 @@ async def patch_session(sid: UUID, body: FinishIn, request: Request, user: Curre
 
 @router.put("/sessions/{sid}/groups/{gid}")
 async def put_group(
-    sid: UUID, gid: UUID, body: GroupIn, request: Request, user: CurrentUser
+    sid: UUID, gid: UUID, body: GroupIn, request: Request, user: UploadUser
 ) -> Group:
     """Creates the group. One that exists is left as it is, so a late retry from the phone cannot
     undo a move made on the desktop."""
@@ -199,7 +214,7 @@ async def put_photo(
     seq: Seq,
     request: Request,
     response: Response,
-    user: CurrentUser,
+    user: UploadUser,
 ) -> Receipt:
     row = await require_session(request, sid, user, upload=True)
     db = request.app.state.db

@@ -43,6 +43,8 @@ export function fakeUploads(me: number | null = 1) {
     /** Like the server will: refuse a call whose header names someone other than the cookie. */
     strict: false,
     gate: null as null | Promise<void>,
+    /** The call that waits for the gate. */
+    gateAt: "session",
     photos: new Map<string, { sha: string; size: number; session: string; by: number }>(),
     stored: [] as string[],
     sessions: new Set<string>(),
@@ -51,7 +53,7 @@ export function fakeUploads(me: number | null = 1) {
   const guard = async (request: Request, step: string) => {
     s.calls.push(step);
     if (s.offline) return HttpResponse.error();
-    if (s.gate && step === "session") await s.gate;
+    if (s.gate && step === s.gateAt) await s.gate;
     const f = s.fail.shift();
     if (f) return err(f.status, f.code);
     if (s.me === null) return err(401, "auth_required");

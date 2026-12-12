@@ -471,3 +471,69 @@ async def test_a_big_session_is_built_off_the_event_loop(hb, monkeypatch):
     ):
         assert (await call).status_code == 200
     assert len(seen) == 4 and all(t is not threading.main_thread() for t in seen)
+
+
+WHO = "x-whatsit-user"
+
+
+async def _untouched(hb):
+    db = hb.app.state.db
+    assert (await db.fetchone("SELECT count(*) AS n FROM photos"))["n"] == 0
+    from shoot import files
+
+    assert files(hb.app) == []
+
+
+@pytest.mark.parametrize("wrong", ["999999", "abc", "", "1.0", "-1", " "])
+async def test_upload_meant_for_another_sign_in_is_refused(hb, wrong):
+    sid = await start(hb.client, hb.collection)
+    gid = await make_group(hb.client, sid)
+    hdr = {WHO: wrong}
+    # The photo, the group and the session: each answers 409 and writes nothing.
+    r = await put_photo(hb.client, sid, gid, jpeg(), headers=hdr)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "wrong_person"
+    r = await hb.client.put(
+        f"/api/v1/sessions/{sid}/groups/{new_id()}",
+        json={"place_id": None, "place_path": []},
+        headers=hdr,
+    )
+    assert r.status_code == 409 and r.json()["error"]["code"] == "wrong_person"
+    fresh = new_id()
+    r = await hb.client.put(
+        f"/api/v1/sessions/{fresh}", json={"collection_id": hb.collection}, headers=hdr
+    )
+    assert r.status_code == 409 and r.json()["error"]["code"] == "wrong_person"
+    assert await hb.app.state.db.fetchone("SELECT id FROM sessions WHERE id = ?", (fresh,)) is None
+    assert (await hb.app.state.db.fetchone("SELECT count(*) AS n FROM photo_groups"))["n"] == 1
+    from shoot import parts
+
+    assert parts(hb.app) == []
+    await _untouched(hb)
+
+
+async def test_upload_for_this_sign_in_or_with_no_claim_works_as_before(hb):
+    mine = {WHO: str(hb.user.id)}
+    sid = new_id()
+    r = await hb.client.put(
+        f"/api/v1/sessions/{sid}", json={"collection_id": hb.collection}, headers=mine
+    )
+    assert r.status_code == 200
+    gid = new_id()
+    r = await hb.client.put(
+        f"/api/v1/sessions/{sid}/groups/{gid}",
+        json={"place_id": None, "place_path": []},
+        headers=mine,
+    )
+    assert r.status_code == 200
+    assert (await put_photo(hb.client, sid, gid, jpeg(), headers=mine)).status_code == 201
+    assert (await put_photo(hb.client, sid, gid, jpeg())).status_code == 201
+
+
+async def test_the_sign_in_check_comes_before_the_session_is_looked_up(hb):
+    r = await hb.client.put(
+        f"/api/v1/sessions/{new_id()}/photos/{new_id()}",
+        params={"group": new_id(), "taken_at": TAKEN, "seq": 1},
+        content=jpeg(),
+        headers={WHO: "999999"},
+    )
+    assert r.status_code == 409

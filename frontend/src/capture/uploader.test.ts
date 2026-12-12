@@ -123,6 +123,26 @@ describe("uploader", () => {
     await vi.waitFor(async () => expect(await rows()).toBe(0));
   });
 
+  it("the cookie changing between the last check and the photo's send leaves the photo on the phone for its owner", async () => {
+    const s = fakeUploads(1);
+    s.strict = true;
+    s.gateAt = "photo"; // the session and group went through as the owner; the photo is about to go
+    let open!: () => void;
+    s.gate = new Promise<void>((r) => (open = r));
+    const x = shot();
+    await o.keep(x);
+    const changed = vi.fn();
+    begin(1, changed);
+    await vi.waitFor(() => expect(s.calls).toContain("photo"));
+    s.me = 2;
+    open();
+    await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+    expect(s.stored).toEqual([]);
+    const [kept] = await o.list(1);
+    expect(kept.id).toBe(x.id);
+    expect(kept.state).toBe("waiting");
+  });
+
   it("a refused photo stays until the person decides and does not hold up the rest", async () => {
     const s = fakeUploads(1);
     const bad = shot();
