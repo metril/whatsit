@@ -308,7 +308,7 @@ export async function aiScreens(page: Page, env: Env, onScreen: OnScreen): Promi
   // The details of one item, with its box on the photo, from the keyboard.
   await frames.nth(1).focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("dialog").getByRole("list", { name: "Items found" })).toBeVisible();
+  await expect(page.getByRole("dialog").getByRole("group", { name: "Photo and size" }).first()).toBeVisible(); // the editor: the items found are fields now
   await expect(page.getByRole("dialog").getByRole("button", { name: "Read again" })).toBeVisible();
   await onScreen("sheet-item-details");
   await page.keyboard.press("Escape");

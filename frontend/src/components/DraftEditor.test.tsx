@@ -1,0 +1,157 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { createQueryClient, useDrafts } from "../api/query.ts";
+import { draft, fakeDrafts, groupAi } from "../test/drafts.ts";
+import { photo, SID } from "../test/sessions.ts";
+import { DraftEditor } from "./DraftEditor.tsx";
+
+const G = "g1";
+const photos = [photo(1), photo(2)];
+
+function Editors({ recent = [] as string[] }) {
+  const q = useDrafts(SID);
+  return <>{q.data?.drafts.map((d) => <DraftEditor key={d.id} draft={d} photos={photos} sessionId={SID} recent={recent} />)}</>;
+}
+function setup(over: Parameters<typeof draft>[2] = {}, recent: string[] = []) {
+  const s = fakeDrafts();
+  s.groups = { [G]: groupAi("done") };
+  s.drafts = [draft(G, "Wood screws", { photo_id: photos[0].id, ...over })];
+  s.tags = [{ id: "t1", name: "Hardware" }, { id: "t2", name: "Garden" }];
+  const view = render(
+    <QueryClientProvider client={createQueryClient()}>
+      <Editors recent={recent} />
+    </QueryClientProvider>,
+  );
+  return { s, ...view };
+}
+const patches = (s: ReturnType<typeof fakeDrafts>) => s.calls.filter((c) => c.path.startsWith("patch"));
+
+describe("the editor", () => {
+  it("size sits beside the photo before approve", async () => {
+    setup({ checks: ["size_needed"] });
+    const region = await screen.findByRole("group", { name: "Photo and size" });
+    expect(within(region).getByRole("group", { name: /Crop/ })).toBeInTheDocument();
+    expect(within(region).getByLabelText("Size")).toBeInTheDocument();
+    expect(within(region).getByRole("button", { name: "It has no size" })).toBeInTheDocument();
+    const approve = screen.getByRole("button", { name: "Approve" });
+    expect(region.compareDocumentPosition(approve) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(region.contains(approve)).toBe(false);
+  });
+
+  it("edits save on blur and only touched fields", async () => {
+    const { s } = setup({ manufacturer: "Acme" });
+    const user = userEvent.setup();
+    const name = await screen.findByLabelText("Name");
+    await user.clear(name);
+    await user.type(name, "Brass hinge");
+    expect(patches(s)).toHaveLength(0); // typing alone sends nothing
+    await user.tab();
+    await waitFor(() => expect(patches(s)).toHaveLength(1));
+    expect(patches(s)[0].body).toEqual({ revision: 1, name: "Brass hinge" });
+    await user.click(screen.getByLabelText("Description"));
+    await user.tab(); // touched nothing
+    expect(patches(s)).toHaveLength(1);
+    const qty = screen.getByLabelText("How many");
+    await user.clear(qty);
+    await user.type(qty, "4");
+    await user.tab();
+    await waitFor(() => expect(patches(s)).toHaveLength(2));
+    expect(patches(s)[1].body).toEqual({ revision: 2, quantity: 4 }); // the new revision, and nothing but what changed
+    expect(await screen.findByDisplayValue("Brass hinge")).toBeInTheDocument();
+  });
+
+  it("someone else's change reloads the editor", async () => {
+    const { s } = setup();
+    const user = userEvent.setup();
+    const name = await screen.findByLabelText("Name");
+    s.conflict = true;
+    s.drafts[0].name = "Their name";
+    await user.clear(name);
+    await user.type(name, "Mine");
+    await user.tab();
+    expect(await screen.findByText("Someone else changed this. Showing their version.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText("Name")).toHaveValue("Their name"));
+  });
+
+  it("size buttons offer no-size, confirm and recent sizes", async () => {
+    const { s, unmount } = setup({ checks: ["size_needed"] }, ["M3 x 8", "M4"]);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "M4" }));
+    await waitFor(() => expect(patches(s)).toHaveLength(1));
+    expect(patches(s)[0].body).toEqual({ revision: 1, size: "M4" });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "It has no size" })).not.toBeInTheDocument()); // the size is known now
+    unmount();
+
+    const again = setup({ checks: ["size_needed"] });
+    await user.click(await screen.findByRole("button", { name: "It has no size" }));
+    await waitFor(() => expect(patches(again.s)).toHaveLength(1));
+    expect(patches(again.s)[0].body).toEqual({ revision: 1, size_action: "no_size" });
+    again.unmount();
+
+    const third = setup({ size: "M3 x 8", checks: ["size_unconfirmed"] });
+    expect(await screen.findByRole("button", { name: "Confirm M3 x 8" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "It has no size" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Confirm M3 x 8" }));
+    await waitFor(() => expect(patches(third.s)[0].body).toEqual({ revision: 1, size_action: "confirm" }));
+  });
+
+  it("only eight recent sizes are offered", async () => {
+    setup({ checks: ["size_needed"] }, ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]);
+    const region = await screen.findByRole("group", { name: "Photo and size" });
+    expect(within(region).getByRole("group", { name: "Sizes used here" }).querySelectorAll("button")).toHaveLength(8);
+  });
+
+  it("approve shows why it was refused", async () => {
+    const { s } = setup({ checks: ["size_needed"] });
+    const user = userEvent.setup();
+    s.refuse = { status: 422, code: "needs_size", message: 'Choose a size, or tap "It has no size".' };
+    await user.click(await screen.findByRole("button", { name: "Approve" }));
+    const region = screen.getByRole("group", { name: "Photo and size" });
+    expect(await within(region).findByText('Choose a size, or tap "It has no size".')).toBeInTheDocument(); // beside the size, where it is fixed
+    expect(within(region).getByLabelText("Size")).toHaveAccessibleDescription(/Choose a size/);
+  });
+
+  it("approve sends the newest revision after a pending edit", async () => {
+    const { s } = setup();
+    const user = userEvent.setup();
+    const name = await screen.findByLabelText("Name");
+    await user.type(name, " 2");
+    await user.click(screen.getByRole("button", { name: "Approve" })); // the blur and the click arrive together
+    await waitFor(() => expect(s.calls.map((c) => c.path.split(" ")[0])).toEqual(["patch", "approve"]));
+    expect(s.calls[1].body).toEqual({ revision: 2 });
+    expect(await screen.findByRole("button", { name: "Reopen" })).toBeInTheDocument();
+  });
+
+  it("skip and reopen", async () => {
+    const { s } = setup();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Skip" }));
+    await user.click(await screen.findByRole("button", { name: "Reopen" }));
+    expect(await screen.findByRole("button", { name: "Approve" })).toBeInTheDocument();
+    expect(s.calls.map((c) => c.path.split(" ")[0])).toEqual(["skip", "reopen"]);
+  });
+
+  it("picks tags from the collection", async () => {
+    const { s } = setup({ tags: [{ id: "t1", name: "Hardware" }] });
+    const user = userEvent.setup();
+    const tags = await screen.findByRole("group", { name: "Tags" });
+    expect(await within(tags).findByRole("checkbox", { name: "Hardware" })).toBeChecked();
+    await user.click(await within(tags).findByRole("checkbox", { name: "Garden" }));
+    await waitFor(() => expect(patches(s)[0].body).toEqual({ revision: 1, tags: ["t1", "t2"] }));
+  });
+
+  it("a save that failed says why and can be reopened", async () => {
+    setup({ state: "save_failed", problem: "Homebox is not reachable." });
+    expect(await screen.findByText("Homebox is not reachable.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reopen" })).toBeInTheDocument();
+  });
+
+  it("hostile names are plain text", async () => {
+    const { container } = setup({ name: '<img src=x onerror="alert(1)">', tags: [{ id: "t9", name: "<b>x</b>" }] });
+    expect(await screen.findByDisplayValue('<img src=x onerror="alert(1)">')).toBeInTheDocument();
+    expect(await screen.findByRole("checkbox", { name: "<b>x</b>" })).toBeInTheDocument();
+    expect(container.querySelector("img[src=x], b")).toBeNull();
+  });
+});

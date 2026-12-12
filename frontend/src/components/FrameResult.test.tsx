@@ -62,3 +62,31 @@ describe("under a frame", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 });
+
+describe("what the frame says about each item", () => {
+  it("marks show each draft state", () => {
+    const cases: [Parameters<typeof draft>[2], string, string[]][] = [
+      [{ state: "approved" }, "Approved", []],
+      [{ state: "saving" }, "Saving…", []],
+      [{ state: "saved", homebox_url: "https://homebox.example.com/item/1" }, "Saved", ["Open in Homebox"]],
+      [{ state: "skipped" }, "Skipped", []],
+      [{ state: "save_failed", problem: "Homebox said no." }, "Didn't save", ["Homebox said no."]],
+    ];
+    for (const [over, mark, extra] of cases) {
+      const { unmount, container } = render(<FrameResult ai={groupAi("done")} drafts={[draft(G, "Ladder", over)]} canRead onRead={() => {}} onHand={() => {}} />);
+      expect(screen.getByText(mark)).toBeInTheDocument();
+      for (const t of extra) expect(screen.getByText(t)).toBeInTheDocument();
+      if (mark === "Skipped") expect(container.querySelector("[data-skipped]")).not.toBeNull();
+      unmount();
+    }
+    render(<FrameResult ai={groupAi("done")} drafts={[draft(G, "Ladder", { state: "saved", homebox_url: "https://homebox.example.com/item/1" })]} canRead onRead={() => {}} onHand={() => {}} />);
+    const link = screen.getByRole("link", { name: "Open in Homebox" });
+    expect(link).toHaveAttribute("href", "https://homebox.example.com/item/1");
+    expect(link).toHaveAttribute("rel", expect.stringContaining("noopener"));
+  });
+
+  it("an item still to decide has no state mark", () => {
+    render(<FrameResult ai={groupAi("done")} drafts={[draft(G, "Ladder")]} canRead onRead={() => {}} onHand={() => {}} />);
+    expect(screen.queryByLabelText("Where it stands")).not.toBeInTheDocument();
+  });
+});
