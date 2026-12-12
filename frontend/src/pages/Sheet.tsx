@@ -10,6 +10,7 @@ import { loadPrefs, savePrefs } from "../capture/shoot.ts";
 import { AiBanner } from "../components/AiBanner.tsx";
 import { DraftEditor } from "../components/DraftEditor.tsx";
 import { SaveBar } from "../components/SaveBar.tsx";
+import { SureBar } from "../components/SureBar.tsx";
 import { Button } from "../components/Button.tsx";
 import { Frame } from "../components/Frame.tsx";
 import { BoxedPicture, Details, FrameResult } from "../components/FrameResult.tsx";
@@ -224,6 +225,13 @@ export function Sheet({ user }: { user: User }) {
     await api.saveSession(sessionId);
     refreshResults();
   }
+  async function approveSure() {
+    try {
+      return await api.approveSure(sessionId);
+    } finally {
+      refreshResults(); // the server decided which were sure: show what it did
+    }
+  }
   async function finish(finished: boolean) {
     setBusy(true);
     setNote(null);
@@ -398,7 +406,10 @@ export function Sheet({ user }: { user: User }) {
           }}
         />
       )}
-      <SaveBar drafts={all} onSave={saveAll} />
+      <div className="bottom-bars">
+        <SureBar drafts={all} onApprove={approveSure} />
+        <SaveBar drafts={all} onSave={saveAll} />
+      </div>
       {hand && <HandFill n={hand.n} onSave={(name, quantity) => saveByHand(hand.group, name, quantity)} onClose={closeHand} />}
       {moving && <PlacePicker collectionId={session.collection.id} value={moving.group.place_id} onPick={(p) => void move(p)} onClose={() => setMoving(null)} />}
     </div>

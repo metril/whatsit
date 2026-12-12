@@ -3,10 +3,13 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { api, ApiError } from "../api/client.ts";
 import { putDraft, useSessionTags } from "../api/query.ts";
-import type { Box, Draft, DraftEdit, Photo } from "../api/types.ts";
+import type { Box, Draft, DraftEdit, ItemHit, Photo } from "../api/types.ts";
 import { useDrafts as useTouched } from "../lib/drafts.ts";
+import { rememberItem } from "../lib/targets.ts";
 import { Button } from "./Button.tsx";
 import { CropBox } from "./CropBox.tsx";
+import { DuplicateNotice } from "./DuplicateNotice.tsx";
+import { ItemPicker } from "./ItemPicker.tsx";
 import { Field } from "./Field.tsx";
 import { Marks } from "./FrameResult.tsx";
 import { Notice } from "./Notice.tsx";
@@ -18,6 +21,7 @@ type Text = "name" | "description" | "manufacturer" | "model_number" | "serial_n
 interface Touched extends Partial<Record<Text, string>> {
   quantity?: string;
   tags?: string[];
+  new_tags?: string[];
   crop?: Box | null;
   photo_id?: string;
 }
@@ -77,6 +81,7 @@ export function DraftEditor({
   const [problem, setProblem] = useState<{ size: boolean; text: string } | null>(null);
   const [qtyError, setQtyError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [picker, setPicker] = useState<{ suggested?: ItemHit } | null>(null);
   const sizeInput = useRef<HTMLInputElement>(null);
   const sendRef = useRef<() => Promise<boolean>>(async () => true);
   const lostRef = useRef(onLost);
@@ -144,6 +149,7 @@ export function DraftEditor({
       }
       setQtyError(null);
       if (all.tags && !same(all.tags, now.tags.map((t) => t.id))) body.tags = all.tags;
+      if (all.new_tags && !same(all.new_tags, now.new_tags)) body.new_tags = all.new_tags;
       if ("crop" in all && !same(all.crop, now.crop)) body.crop = all.crop ?? null;
       if (all.photo_id && all.photo_id !== now.photo_id) body.photo_id = all.photo_id;
       if (Object.keys(body).length === 0) {
@@ -211,6 +217,46 @@ export function DraftEditor({
       }
     });
   }
+  /** "It's different": typed text goes first, then the server drops the warning. */
+  async function different() {
+    setBusy(true);
+    if (await send()) {
+      await run(async () => {
+        try {
+          took(await api.editDraft(latest.current.draft.id, { revision: revision.current, dup_action: "different" }));
+          setProblem(null);
+        } catch (e) {
+          setProblem({ size: false, text: e instanceof Error ? e.message : "That didn't work. Try again." });
+        }
+      });
+    }
+    setBusy(false);
+  }
+  /** Aim at an item in Homebox, or (null) back at a new one. A refusal is thrown with the server's words. */
+  async function aim(item: ItemHit | null, addQuantity: boolean) {
+    if (!(await send())) throw new Error("Fix what is marked above first.");
+    await run(async () => {
+      try {
+        took(await api.setTarget(latest.current.draft.id, { revision: revision.current, item_id: item?.id ?? null, add_quantity: addQuantity }));
+        if (item) rememberItem(item.id, item.name);
+        setNote(null);
+        setProblem(null);
+        setPicker(null);
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "draft_changed") refresh();
+        throw e;
+      }
+    });
+  }
+  async function aimNew() {
+    setBusy(true);
+    try {
+      await aim(null, false);
+    } catch (e) {
+      setProblem({ size: false, text: e instanceof Error ? e.message : "That didn't work. Try again." });
+    }
+    setBusy(false);
+  }
   const cropChanged = (c: Box | null) => {
     set("crop", c);
     clearTimeout(timer.current);
@@ -263,7 +309,14 @@ export function DraftEditor({
         {text("serial_number", "Serial number", { maxLength: 255 })}
         {area("description", "Description", 1000)}
         {area("notes", "Notes", 1000)}
-        <TagPicker chosen={draft.tags} all={tags.data} readOnly={locked} onChange={(ids) => void send({ tags: ids })} />
+        <TagPicker
+          chosen={draft.tags}
+          all={tags.data}
+          readOnly={locked}
+          newTags={draft.new_tags}
+          onChange={(ids) => void send({ tags: ids })}
+          onRemoveNew={(name) => void send({ new_tags: draft.new_tags.filter((n) => n !== name) })}
+        />
       </div>
 
       <div className="de-actions">
@@ -272,6 +325,17 @@ export function DraftEditor({
         {problem?.size && <p className="field-error">Needs a size. See Size above.</p>}
         {state === "save_failed" && draft.problem && <Notice tone="error">{draft.problem}</Notice>}
         {state === "saving" && draft.problem && <Notice tone="info">{draft.problem}</Notice>}
+        {!locked && !draft.target_id && <DuplicateNotice duplicates={draft.duplicates} busy={busy} onDifferent={() => void different()} onAddPhotos={(m) => setPicker({ suggested: { id: m.id, name: m.name, place: "", url: m.url } })} />}
+        {!locked && draft.target_id && (
+          <div className="row">
+            <Button busy={busy} onClick={() => setPicker({})}>Choose another item</Button>
+            <Button busy={busy} onClick={() => void aimNew()}>Add it as a new item instead</Button>
+          </div>
+        )}
+        {!locked && !draft.target_id && state === "ready" && !picker && <Button onClick={() => setPicker({})}>Add to an item in Homebox</Button>}
+        {!locked && picker && (
+          <ItemPicker sessionId={sessionId} quantity={draft.quantity} suggested={picker.suggested} onPick={(item, add) => aim(item, add)} onClose={() => setPicker(null)} />
+        )}
         {state === "saved" && draft.homebox_url && (
           <a className="btn" href={draft.homebox_url} target="_blank" rel="noopener noreferrer">Open in Homebox</a>
         )}

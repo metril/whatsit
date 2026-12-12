@@ -685,3 +685,52 @@ describe("reviewing and saving", () => {
     expect(s.ai.reads).toBe(reads);
   });
 });
+
+describe("sure drafts", () => {
+  const ready = (n: number, name: string, over: Parameters<typeof draft>[2] = {}) => draft(gid(n), name, { photo_id: group(n, [n]).photos[0].id, ...over });
+  function three() {
+    const s = fakeSessions([group(1, [1], ["Garage"]), group(2, [2], ["Garage"]), group(3, [3], ["Garage"])]);
+    s.ai.groups = { [gid(1)]: groupAi("done"), [gid(2)]: groupAi("done"), [gid(3)]: groupAi("done") };
+    s.ai.drafts = [ready(1, "Claw hammer", { sure: true }), ready(2, "Spirit level", { sure: true }), ready(3, "Odd bracket", { checks: ["ai_unsure", "unchecked"] })];
+    return s;
+  }
+
+  it("sure mark only on sure drafts", async () => {
+    three();
+    open();
+    await screen.findByText("Claw hammer");
+    const frame = (n: number) => frames()[n - 1].closest("li")!;
+    expect(within(frame(1)).getByText("Sure")).toBeInTheDocument();
+    expect(within(frame(2)).getByText("Sure")).toBeInTheDocument();
+    expect(within(frame(3)).queryByText("Sure")).not.toBeInTheDocument();
+    expect(within(frame(3)).getByText("Not checked for duplicates yet")).toBeInTheDocument();
+  });
+
+  it("nothing is approved until approve sure is pressed", async () => {
+    const s = three();
+    const user = userEvent.setup();
+    open();
+    const press = await screen.findByRole("button", { name: "Approve 2 sure" });
+    expect(screen.getByText("1 needs a look")).toBeInTheDocument();
+    await settle();
+    expect(s.ai.calls.filter((c) => c.path === "approve-sure" || c.path.startsWith("approve "))).toHaveLength(0);
+    await user.click(press);
+    await waitFor(() => expect(s.ai.calls.filter((c) => c.path === "approve-sure")).toHaveLength(1));
+    expect(await screen.findByRole("button", { name: "Save 2 to Homebox" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Approve \d+ sure/ })).not.toBeInTheDocument();
+    expect(s.ai.calls.filter((c) => c.path === "save")).toHaveLength(0);
+  });
+
+  it("the note shows on saved frames and the mark says where photos go", async () => {
+    const s = three();
+    s.ai.drafts = [
+      ready(1, "Claw hammer", { state: "saved", note: "The quantity could not be raised. Photos were added." }),
+      ready(2, "Spirit level", { target_id: "i9" }),
+      ready(3, "Odd bracket"),
+    ];
+    open();
+    expect(await screen.findByText("The quantity could not be raised. Photos were added.")).toBeInTheDocument();
+    expect(screen.getByText("Adds photos to an item in Homebox")).toBeInTheDocument();
+  });
+});
+

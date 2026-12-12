@@ -222,3 +222,64 @@ describe("the editor", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("It is being saved.");
   });
 });
+
+describe("duplicates, new tags and existing items", () => {
+  const dup = { kind: "homebox" as const, id: "i1", name: "Claw hammer", why: "serial" as const, url: null };
+  const hit = { id: "i1", name: "Claw hammer", place: "Garage", url: null };
+  const targets = (s: ReturnType<typeof fakeDrafts>) => s.calls.filter((c) => c.path.startsWith("target"));
+
+  it("it's different clears the notice", async () => {
+    const { s } = setup({ duplicates: [dup], checks: ["duplicate"] });
+    const user = userEvent.setup();
+    const notice = await screen.findByText(/Might already be in Homebox:/);
+    const approve = screen.getByRole("button", { name: "Approve" });
+    expect(notice.compareDocumentPosition(approve) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // above Approve
+    await user.click(screen.getByRole("button", { name: "It's different" }));
+    await waitFor(() => expect(screen.queryByText(/Might already be in Homebox:/)).not.toBeInTheDocument());
+    expect(patches(s)[0].body).toEqual({ revision: 1, dup_action: "different" });
+  });
+
+  it("add photos to it opens the picker with the match", async () => {
+    const { s } = setup({ duplicates: [dup], checks: ["duplicate"], quantity: 3 });
+    s.items = [hit];
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Add photos to it" }));
+    const picker = screen.getByRole("group", { name: "Add to an item in Homebox" });
+    expect(within(picker).getByRole("searchbox", { name: "Search Homebox" })).toHaveValue("Claw hammer");
+    await user.click(within(picker).getByRole("button", { name: /Claw hammer/ })); // the match is there before any search answers
+    await waitFor(() => expect(targets(s)).toHaveLength(1));
+    expect(targets(s)[0].body).toEqual({ revision: 1, item_id: "i1", add_quantity: false });
+    expect(await screen.findByText("Adds photos to Claw hammer")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Add to an item in Homebox" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Might already be in Homebox:/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Add it as a new item instead" }));
+    await waitFor(() => expect(targets(s)).toHaveLength(2));
+    expect(targets(s)[1].body).toEqual({ revision: 2, item_id: null, add_quantity: false });
+    await waitFor(() => expect(screen.queryByText(/Adds photos to/)).not.toBeInTheDocument());
+  });
+
+  it("says plainly that saving has begun when the target is refused", async () => {
+    const { s } = setup({ duplicates: [dup], checks: ["duplicate"] });
+    s.items = [hit];
+    s.refuseTarget = { status: 409, code: "draft_locked", message: "Saving this item has started. Finish saving, then change it there." };
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Add photos to it" }));
+    await user.click(screen.getByRole("button", { name: /Claw hammer/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Saving this item has started. Finish saving, then change it there.");
+    expect(screen.queryByText(/Adds photos to/)).not.toBeInTheDocument();
+  });
+
+  it("new tags show as new and can be removed", async () => {
+    const { s } = setup({ new_tags: ["Seasonal", "Fragile"], checks: ["new_tag"] });
+    const user = userEvent.setup();
+    const list = await screen.findByRole("list", { name: "New tags" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(list).getByText("Seasonal")).toBeInTheDocument();
+    expect(within(list).getAllByText("new")).toHaveLength(2);
+    await user.click(within(list).getByRole("button", { name: "Remove new tag Seasonal" }));
+    await waitFor(() => expect(patches(s)).toHaveLength(1));
+    expect(patches(s)[0].body).toEqual({ revision: 1, new_tags: ["Fragile"] });
+    await waitFor(() => expect(within(screen.getByRole("list", { name: "New tags" })).queryByText("Seasonal")).not.toBeInTheDocument());
+  });
+});
+
