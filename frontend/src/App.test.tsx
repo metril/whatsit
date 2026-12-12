@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { renderApp, where } from "./test/utils.tsx";
+import { renderApp, settle, where } from "./test/utils.tsx";
 import { fakeBackend } from "./test/backend.ts";
 import { server } from "./test/server.ts";
 
@@ -137,5 +137,45 @@ describe("sign-in return path", () => {
     renderApp("/connections?x=1&sign_in_error=failed");
     const link = await screen.findByRole("link", { name: "Sign in" });
     expect(link).toHaveAttribute("href", "/api/v1/auth/login?next=%2Fconnections%3Fx%3D1");
+  });
+});
+
+describe("a 401 from the state read itself", () => {
+  const unauthorised = (calls: { n: number }) =>
+    http.get("/api/v1/auth/me", () => {
+      calls.n += 1;
+      return HttpResponse.json({ error: { code: "auth_required", message: "Sign in required" } }, { status: 401 });
+    });
+
+  it("on first load makes one call and shows Retry, with no loop", async () => {
+    const calls = { n: 0 };
+    server.use(unauthorised(calls));
+    renderApp();
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
+    await settle();
+    expect(calls.n).toBe(1);
+  });
+
+  it("after sign-out makes one more call and shows Retry, with no loop", async () => {
+    fakeBackend();
+    renderApp();
+    const button = (await screen.findAllByRole("button", { name: "Sign out" }))[0];
+    const calls = { n: 0 };
+    server.use(unauthorised(calls));
+    await userEvent.click(button);
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
+    await settle();
+    expect(calls.n).toBe(1);
+  });
+
+  it("on a refetch after data has loaded makes one call and does not loop", async () => {
+    fakeBackend();
+    const { client } = renderApp();
+    await screen.findByRole("heading", { name: /Hello/ });
+    const calls = { n: 0 };
+    server.use(unauthorised(calls));
+    await act(async () => { await client.refetchQueries({ queryKey: ["me"] }); });
+    await settle();
+    expect(calls.n).toBe(1);
   });
 });

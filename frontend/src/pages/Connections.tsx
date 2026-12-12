@@ -53,6 +53,7 @@ function Panel({ service, conn, admin }: { service: ConnService; conn: Conn; adm
     }
   }
   async function remove() {
+    if (disconnect.state.status === "busy") return;
     setConfirming(false);
     const done = await disconnect.run(() => api.disconnect(service));
     if (!done) return;
@@ -80,7 +81,7 @@ function Panel({ service, conn, admin }: { service: ConnService; conn: Conn; adm
           )
         ) : conn.connected ? (
           <div>
-            <Button variant="danger" onClick={() => setConfirming(true)}>Disconnect</Button>
+            <Button variant="danger" busy={disconnect.state.status === "busy"} onClick={() => setConfirming(true)}>Disconnect</Button>
             {disconnect.state.status === "error" && <Notice tone="error">{disconnect.state.message}</Notice>}
           </div>
         ) : (

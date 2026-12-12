@@ -42,7 +42,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   } catch {
     parsed = false;
   }
-  if (res.status === 401 && path !== "/auth/setup") hooks.onUnauthorized();
+  // A wrong setup code is a 401 too, and so is the state read itself: reacting to that one by reading
+  // the state again would loop forever (for example behind a proxy whose sign-in has expired).
+  if (res.status === 401 && path !== "/auth/setup" && path !== "/auth/me") hooks.onUnauthorized();
   if (!res.ok) {
     const err = (data as { error?: { code?: string; message?: string } } | undefined)?.error;
     throw new ApiError(
@@ -77,5 +79,5 @@ export function loginUrl(next: string): string {
   return `/api/v1/auth/login?next=${enc(next)}`;
 }
 
-/** Set by the app: called on any 401 except a wrong setup code, so every screen reacts the same way. */
+/** Set by the app: called on a 401 from any call except the setup code and the state read, so every screen reacts the same way. */
 export const hooks = { onUnauthorized: () => {} };

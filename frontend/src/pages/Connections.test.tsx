@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { renderApp } from "../test/utils.tsx";
+import { isOff, renderApp, settle } from "../test/utils.tsx";
 import { fakeBackend, member } from "../test/backend.ts";
 import { server } from "../test/server.ts";
 
@@ -150,5 +150,26 @@ describe("Connections: focus is not stolen", () => {
     release();
     await within(homebox).findByText("ada");
     expect(other).toHaveFocus();
+  });
+});
+
+describe("Connections: disconnect runs once", () => {
+  it("shows busy while disconnecting and can't be confirmed a second time", async () => {
+    const b = fakeBackend();
+    b.connections.homebox = { server_configured: true, connected: true, account: "ada" };
+    const release = b.hold("DELETE /me/connections/homebox");
+    renderApp("/connections");
+    const user = userEvent.setup();
+    const homebox = await screen.findByRole("region", { name: "Homebox" });
+    const trigger = within(homebox).getByRole("button", { name: "Disconnect" });
+    await user.click(trigger);
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(isOff(trigger)).toBe(true));
+    await user.click(trigger);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    release();
+    await within(homebox).findByText("Not connected", { selector: ".pending-tag" });
+    await settle();
+    expect(b.count("DELETE", "/me/connections/homebox")).toHaveLength(1);
   });
 });

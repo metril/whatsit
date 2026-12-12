@@ -183,6 +183,7 @@ export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "con
     http.delete(`${base}/me/connections/:service`, async ({ request, params }) => {
       const service = params.service as "homebox" | "paperless";
       await rec(request, `/me/connections/${service}`);
+      await wait(`DELETE /me/connections/${service}`);
       b.connections[service] = { server_configured: true, connected: false, account: null };
       return new HttpResponse(null, { status: 204 });
     }),
