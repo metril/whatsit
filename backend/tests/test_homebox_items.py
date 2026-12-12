@@ -18,7 +18,10 @@ from whatsit.homebox_client import (
 from whatsit.services import send
 
 KEY = "key-secret-123"
-CURRENT = json.loads((Path(__file__).parent / "homebox_item_0271.json").read_text())
+# A real GET /v1/entities/{id} from the pinned 0.27.1 image (fake values only). It has no
+# `locationId`: Homebox sends `parent` and `location`. Tests that need one add it below.
+REAL = json.loads((Path(__file__).parent / "homebox_item_0271.json").read_text())
+CURRENT = {**REAL, "locationId": REAL["parent"]["id"]}
 DROPPED = {
     "createdAt", "updatedAt", "attachments", "children", "imageId", "thumbnailId",
     "location", "parent", "entityType", "tags",
@@ -46,7 +49,9 @@ def test_put_sends_everything_back():
         if key not in DROPPED:
             assert body[key] == value
     assert body["locationId"] == CURRENT["locationId"]
-    assert body["assetId"] == "000-042" and body["soldTime"] and body["warrantyExpires"]
+    assert body["assetId"] == "000-002" and body["soldDate"] == "2026-02-03"
+    assert body["purchaseDate"] == "2024-05-01" and body["warrantyExpires"] == "2030-05-01"
+    assert body["syncChildEntityLocations"] is False
     assert body["fields"] == CURRENT["fields"]
     assert not DROPPED & body.keys()
     assert body["parentId"] == CURRENT["parent"]["id"]
@@ -57,7 +62,8 @@ def test_put_sends_everything_back():
 
 
 def test_put_without_location_sends_none():
-    current = {k: v for k, v in CURRENT.items() if k != "locationId"}
+    current = REAL
+    assert "locationId" not in current
     assert "locationId" not in put_body(current, {})
     assert "locationId" not in put_body({**current, "locationId": None}, {})
 
@@ -65,7 +71,7 @@ def test_put_without_location_sends_none():
 async def test_create_body_shape(fake):
     cid, client, parent = setup(fake)
     item_id = await client.create_item(new(parent))
-    kind = next(t["id"] for t in fake.types[cid] if not t["isLocation"])
+    assert not [c for c in fake.calls if c[1] == "/v1/entity-types"]
     assert fake.posts == [
         {
             "name": "Drill",
@@ -75,7 +81,6 @@ async def test_create_body_shape(fake):
             "manufacturer": "Example Tools",
             "modelNumber": "DX-18",
             "tagIds": ["t1"],
-            "entityTypeId": kind,
         }  # fmt: skip
     ]
     assert item_id in fake.items[cid]
@@ -147,6 +152,9 @@ async def test_send_still_returns_status_and_body(fake):
         files={"file": ("a.jpg", b"x", "image/jpeg")}, data={"a": "b"},
     )  # fmt: skip
     assert status in (401, 404)
+    sent = fake.requests[-1]
+    assert sent.headers["content-type"].startswith("multipart/form-data")
+    assert b'filename="a.jpg"' in sent.content and b"image/jpeg" in sent.content
 
 
 async def test_key_never_in_errors_or_logs(fake, caplog):
@@ -162,3 +170,17 @@ async def test_key_never_in_errors_or_logs(fake, caplog):
         await client.attach_photo(item_id, "a.jpg", b"xx", primary=False)
     for text in (str(exc.value), str(exc2.value), repr(client), caplog.text):
         assert KEY not in text
+
+
+async def test_update_then_read_shows_the_change(fake):
+    cid, client, parent = setup(fake)
+    item_id = await client.create_item(new(parent))
+    await client.update_item(item_id, await client.item(item_id), {"name": "Renamed"})
+    assert (await client.item(item_id))["name"] == "Renamed"
+
+
+async def test_newest_order_holds_past_a_hundred_items(fake):
+    cid, client, parent = setup(fake)
+    ids = [await client.create_item(new(parent)) for _ in range(105)]
+    rows = await client.newest_items(limit=3)
+    assert [r["id"] for r in rows] == ids[:-4:-1]

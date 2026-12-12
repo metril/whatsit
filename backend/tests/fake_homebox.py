@@ -5,12 +5,14 @@ import itertools
 import json
 import re
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import respx
 
 HB = "https://homebox.example.com"
 _ids = itertools.count(1)
+_clock = itertools.count(1)
 
 
 def new_id() -> str:
@@ -22,6 +24,7 @@ class FakeHomebox:
         self.keys: dict[str, list[dict]] = {}  # key -> [{"id", "name"}]
         self.trees: dict[str, list[dict]] = {}  # collection id -> [{"id","name","children"}]
         self.types: dict[str, list[dict]] = {}  # collection id -> entity types
+        self.requests: list[httpx.Request] = []
         self.calls: list[tuple[str, str, str, str | None]] = []  # method, path, key, tenant
         self.posts: list[dict] = []
         self.down = False
@@ -81,6 +84,7 @@ class FakeHomebox:
         key = auth.removeprefix("Bearer ")
         path = request.url.path.removeprefix("/api")
         tenant = request.headers.get("x-tenant")
+        self.requests.append(request)
         self.calls.append((request.method, path, key, tenant))
         if path == "/v1/status" and self.forced is None and not self.down:
             return httpx.Response(200, json={"build": {"version": "0.27.1"}})
@@ -124,7 +128,10 @@ class FakeHomebox:
             if len(rest) == 1 and request.method == "GET":
                 return httpx.Response(200, json=item)
             if len(rest) == 1 and request.method == "PUT":
-                self.puts.append(json.loads(request.content))
+                sent = json.loads(request.content)
+                self.puts.append(sent)
+                skip = {"id", "attachments", "createdAt", "locationId", "parentId", "tagIds"}
+                item.update({k: v for k, v in sent.items() if k not in skip})
                 return self._after_write(httpx.Response(200, json=item))
             if rest[1:] == ["attachments"] and request.method == "POST":
                 return self._attach(item, request)
@@ -137,7 +144,7 @@ class FakeHomebox:
             if self.drop_create:
                 raise httpx.ReadTimeout("slow")
             kinds = {t["id"]: t["isLocation"] for t in self.types[tenant]}
-            if kinds.get(body.get("entityTypeId")) is False:
+            if kinds.get(body.get("entityTypeId"), False) is False:  # no type: the item type
                 made = {
                     "id": new_id(),
                     "name": body["name"],
@@ -145,7 +152,9 @@ class FakeHomebox:
                     "parent": {"id": body.get("parentId")},
                     "attachments": [],
                     "archived": False,
-                    "createdAt": f"2026-01-01T00:00:{len(self.items.get(tenant, {})):02d}Z",
+                    "createdAt": (
+                        datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=next(_clock))
+                    ).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 }
                 self.items.setdefault(tenant, {})[made["id"]] = made
                 return self._after_write(httpx.Response(201, json={"id": made["id"]}))

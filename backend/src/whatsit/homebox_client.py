@@ -121,6 +121,8 @@ def put_body(current: dict, changes: dict) -> dict:
 
 
 def attachment_names(item: dict) -> set[str]:
+    """Titles on the item. Homebox keeps the name after cleaning it (no `/`, `\\` or `..`), so
+    compare only names that cleaning leaves alone."""
     rows = item.get("attachments")
     if not isinstance(rows, list):
         return set()
@@ -381,19 +383,7 @@ class HomeboxClient:
 
     async def create_item(self, item: NewItem) -> str:
         """Create an item. A lost answer is maybe_done: the caller looks before trying again."""
-        types = _rows(await self.request("GET", "/v1/entity-types"))
-        kind = next(
-            (
-                t["id"]
-                for t in types
-                if isinstance(t, dict)
-                and t.get("isLocation") is False
-                and isinstance(t.get("id"), str)
-            ),
-            None,
-        )
-        if kind is None:
-            raise _odd()
+        # No entityTypeId: Homebox then uses its own default item type.
         payload: dict[str, Any] = {
             "name": item.name,
             "description": item.description,
@@ -402,7 +392,6 @@ class HomeboxClient:
             "manufacturer": item.manufacturer,
             "modelNumber": item.model_number,
             "tagIds": item.tag_ids,
-            "entityTypeId": kind,
         }
         made = await self.request("POST", "/v1/entities", json=payload)
         try:
