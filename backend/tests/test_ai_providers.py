@@ -448,7 +448,7 @@ def test_openai_details_and_reservations():
     assert OpenAI("gpt-5.4").fit(4000, 3000) == (2048, 1536)
     assert OpenAI("gpt-5.4").fit(800, 600) == (800, 600)
     assert OpenAI("gpt-5.4").image_tokens(2048, 1152) == 2765  # 64 * 36 * 1.2, rounded up
-    assert OpenAI("gpt-4o").image_tokens(2048, 1152) == 5760  # 64 * 36 * 2.5
+    assert OpenAI("gpt-4o").image_tokens(2048, 1152) == 85 + 170 * 6
 
 
 async def test_openai_older_models_get_high_detail_and_no_reasoning(fake):
@@ -510,14 +510,50 @@ def test_provider_for():
 def test_openai_reserves_only_for_listed_models():
     from whatsit.ai import OpenAI
 
-    def each(model):  # 1024 px is 32 x 32 tiles
+    def each(model):  # 1024 px is 32 x 32 patches
         return OpenAI(model).image_tokens(1024, 1024)
 
-    for listed in ("gpt-5.2", "gpt-5.4", "gpt-5.4-mini", "gpt-5.5", "gpt-5.6-x", "gpt-5-mini"):
+    for listed in ("gpt-5.2", "gpt-5.4", "gpt-5.4-mini", "gpt-5.5", "gpt-5-mini"):
         assert each(listed) == 1229, listed
+    assert each("gpt-5.2-2026-01-02") == 1229 and each("gpt-5.4-mini-20261201") == 1229
     assert each("gpt-5-nano") == 1536
-    for unlisted in ("gpt-5", "gpt-5.1", "gpt-4o", "gpt-7"):
-        assert each(unlisted) == 2560, unlisted
+    for unlisted in ("gpt-5.4-pro", "gpt-5.2-codex", "gpt-5.5-chat-latest", "gpt-5.6-x"):
+        assert each(unlisted) >= 2560, unlisted
+
+
+# Documented cost of a square picture (after OpenAI's own resize), per model.
+DOCUMENTED = {
+    "gpt-4o": lambda t: 85 + 170 * t,
+    "gpt-4.1": lambda t: 85 + 170 * t,
+    "gpt-5": lambda t: 70 + 140 * t,
+    "gpt-5.1": lambda t: 70 + 140 * t,
+    "gpt-4o-mini": lambda t: 2833 + 5667 * t,
+    "o1": lambda t: 75 + 150 * t,
+    "o3": lambda t: 75 + 150 * t,
+}
+
+
+@pytest.mark.parametrize("side", [512, 1024, 2048])
+def test_openai_reserve_is_never_below_documented_cost(side):
+    from whatsit.ai import OpenAI
+    from whatsit.ai.providers.openai import PER_PATCH
+
+    tile_count = {512: 1, 1024: 4, 2048: 4}[side]  # the short side is brought to 768 first
+    patches = -((-side // 32) ** 2)
+    for model, cost in DOCUMENTED.items():
+        assert OpenAI(model).image_tokens(side, side) >= cost(tile_count), model
+    for model, per in PER_PATCH.items():
+        assert OpenAI(model).image_tokens(side, side) >= patches * per, model
+    for unknown in ("gpt-7", "gpt-4o-2025-01-01x", "mystery"):
+        assert OpenAI(unknown).image_tokens(side, side) >= DOCUMENTED["gpt-4o-mini"](tile_count)
+
+
+def test_openai_reserve_covers_wide_pictures():
+    from whatsit.ai import OpenAI
+
+    # 2048 x 1152 becomes 1365 x 768: 3 x 2 tiles
+    assert OpenAI("gpt-4o-mini").image_tokens(2048, 1152) == 2833 + 5667 * 6
+    assert OpenAI("brand-new").image_tokens(2048, 1152) >= 2833 + 5667 * 6
 
 
 def test_claude_limits_for_named_model_lines():
