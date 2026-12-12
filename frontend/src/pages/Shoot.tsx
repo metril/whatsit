@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
-import { api, loginUrl } from "../api/client.ts";
+import { api, ApiError, loginUrl } from "../api/client.ts";
 import { chooseCamera, chosenCamera } from "../capture/camera.ts";
 import type { Camera } from "../capture/camera.ts";
 import { newId, outbox } from "../capture/outbox.ts";
@@ -98,6 +98,12 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
   const here = prefs.collectionId === collectionId; // a place belongs to its collection
   const placeId = here ? prefs.placeId : null;
   const placePath = here ? prefs.placePath : [];
+  // With one collection and none kept, keep it now: the next start then needs no signal.
+  const onlyId = list?.length === 1 ? list[0].id : null;
+  useEffect(() => {
+    if (onlyId && !prefs.collectionId) remember({ collectionId: onlyId, placeId: null, placePath: [] });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onlyId, prefs.collectionId]);
   const [picking, setPicking] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const exposedRef = useRef(false);
@@ -136,10 +142,13 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
     setPicking(false);
   }
   function pickCollection(id: string) {
-    if (exposedRef.current) return setAfter(() => () => leave(() => pickCollection(id))); // photos only in memory: wait, or save them
-    setChoosing(false);
-    savePrefs(who.id, { collectionId: id, placeId: null, placePath: [] });
-    navigate(`/shoot/${newId()}`, { replace: true }); // a session is one collection
+    if (exposedRef.current) return setAfter(() => () => pickCollection(id)); // photos only in memory: wait, or save them
+    // Through leave: a guard entry still being taken off must finish before the address changes.
+    leave(() => {
+      setChoosing(false);
+      savePrefs(who.id, { collectionId: id, placeId: null, placePath: [] });
+      navigate(`/shoot/${newId()}`, { replace: true }); // a session is one collection
+    });
   }
 
   // What was taken
@@ -378,6 +387,16 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
     return () => window.removeEventListener("popstate", onPop);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [navigate]);
+  useEffect(
+    () => () => {
+      // The screen ended some other way (a redirect to sign-in, a sign-out): its guard entry goes too.
+      if (guard.current) {
+        guard.current = false;
+        window.history.back();
+      }
+    },
+    [],
+  );
   useEffect(() => {
     if (after && !exposed) {
       setAfter(null);
@@ -394,7 +413,7 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
   const off = (v: boolean) => (v ? true : undefined);
 
   return (
-    <div className="shoot">
+    <main className="shoot">
       <div className="shoot-stage">
         {live ? (
           <video ref={cam.videoRef} className="shoot-video" playsInline muted autoPlay aria-label="Camera" />
@@ -441,13 +460,15 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
         {lost && lostShown && <Notice tone="error">That photo didn't arrive. Take it again.</Notice>}
         {collections.isError && !collectionId && (
           <Notice tone="error">
-            Your collections can't be read, so there is nowhere to put photos yet. Connect once to choose.{" "}
+            {collections.error instanceof ApiError && collections.error.status === 0
+              ? "There is no signal. Choosing a collection needs signal once; after that, shooting works without it."
+              : "Your collections can't be read, so there is nowhere to put photos yet. Connect once to choose."}{" "}
             <button type="button" className="linklike" onClick={() => void collections.refetch()}>Try again</button>
           </Notice>
         )}
         {!collectionId && !list && !collections.isError && (
           <Notice tone="info">
-            {who.sign === "in" ? "Loading your collections." : "Connect once to choose a collection. After that, shooting works without signal."}
+            {who.sign === "in" ? "Loading your collections." : "Choosing a collection needs signal once; after that, shooting works without it. Connect, then choose."}
           </Notice>
         )}
         {list?.length === 0 && <Notice tone="error">There is no collection in Homebox yet. Make one there first.</Notice>}
@@ -521,6 +542,6 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
           </div>
         </Dialog>
       )}
-    </div>
+    </main>
   );
 }

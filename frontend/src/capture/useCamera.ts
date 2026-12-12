@@ -36,6 +36,7 @@ export function useCamera(on: boolean): {
     if (!on || !visible) return;
     let dead = false;
     let mine: MediaStream | null = null;
+    let waiting = () => {};
     const video = videoRef.current; // the same element for the whole run
     void (async () => {
       let got: MediaStream;
@@ -64,10 +65,17 @@ export function useCamera(on: boolean): {
         video.srcObject = got;
         void Promise.resolve(video.play?.()).catch(() => {}); // autoplay refused: the first tap starts it
       }
-      setResult({ run, state: "live" });
+      // Live only once the screen has a picture: before that the shutter would find nothing to take.
+      const live = () => !dead && setResult({ run, state: "live" });
+      if (!video || video.readyState >= 2) live();
+      else {
+        video.addEventListener("loadeddata", live, { once: true });
+        waiting = () => video.removeEventListener("loadeddata", live);
+      }
     })();
     return () => {
       dead = true;
+      waiting();
       mine?.getTracks().forEach((t) => t.stop());
       if (stream.current === mine) stream.current = null;
       if (video && video.srcObject === mine) video.srcObject = null;

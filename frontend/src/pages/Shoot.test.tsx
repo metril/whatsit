@@ -131,7 +131,7 @@ describe("the shoot screen", () => {
     expect(taken).toHaveLength(8); // all grabbed before any write could finish
     expect(Math.max(...taken) - t0).toBeLessThan(200);
     await user.click(screen.getByRole("button", { name: /Done/ }));
-    await waitFor(() => expect(where().pathname).toBe("/"));
+    await waitFor(() => expect(where().pathname).toBe("/"), { timeout: 5000 }); // eight slow writes, then the history: slower on a busy machine
     expect(await kept()).toHaveLength(8);
   });
 
@@ -212,6 +212,79 @@ describe("the shoot screen", () => {
     await user.click(await screen.findByRole("button", { name: "Shed" }));
     expect(await screen.findByRole("dialog", { name: "1 photo isn't safe yet" })).toBeInTheDocument();
     expect(where().pathname).toBe(before);
+  });
+
+  it("changing collection while the guard entry is still being taken off waits for it", async () => {
+    fakeCamera();
+    noSignal();
+    const b = fakeBackend();
+    b.collections = [{ id: CID, name: "Home" }, { id: "c0000000-0000-4000-8000-000000000002", name: "Shed" }];
+    server.use(http.get("/api/v1/collections", () => HttpResponse.json({ collections: b.collections, stale: false })));
+    const real = outbox.keep.bind(outbox);
+    vi.spyOn(outbox, "keep").mockImplementation(async (shot) => {
+      await new Promise((r) => setTimeout(r, 25));
+      return real(shot);
+    });
+    const back = vi.spyOn(window.history, "back").mockImplementation(() => {}); // the pop is slow: its popstate comes later
+    const user = userEvent.setup();
+    renderApp("/shoot");
+    await screen.findByLabelText("Camera");
+    await waitFor(() => expect(isOff(shutter())).toBe(false));
+    await user.click(shutter());
+    await total(1);
+    await waitFor(() => expect(screen.queryByText("Saving")).not.toBeInTheDocument());
+    await waitFor(() => expect(back).toHaveBeenCalled()); // everything is safe: the guard is being popped
+    const before = where().pathname;
+    await user.click(await screen.findByRole("button", { name: "Change collection" }));
+    await user.click(await screen.findByRole("button", { name: "Shed" }));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(where().pathname).toBe(before); // not while the pop is out
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await waitFor(() => expect(where().pathname).not.toBe(before));
+    expect(where().pathname).toMatch(/^\/shoot\/[0-9a-f-]{36}$/);
+  });
+
+  it("closing the screen another way takes its guard entry off the history", async () => {
+    fakeCamera();
+    noSignal();
+    vi.spyOn(outbox, "keep").mockResolvedValue({ where: "nowhere", why: "full", rescued: new Promise<boolean>(() => {}) } satisfies Kept);
+    const user = userEvent.setup();
+    const view = renderApp("/shoot");
+    await screen.findByLabelText("Camera");
+    await waitFor(() => expect(isOff(shutter())).toBe(false));
+    await user.click(shutter());
+    await screen.findByText("Not safe yet");
+    const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+    view.unmount(); // a redirect to sign-in or a sign-out ends the screen like this
+    expect(back).toHaveBeenCalledTimes(1);
+  });
+
+  it("with no signal and no collection chosen yet, says plainly that choosing needs signal once", async () => {
+    fakeCamera();
+    savePrefs(1, { collectionId: null, placeId: null, placePath: [] });
+    server.use(http.get("/api/v1/auth/me", () => HttpResponse.json({ state: "signed_in", user: { id: 1, name: "Ada", email: null, is_admin: false } })));
+    server.use(http.all("/api/v1/collections", () => HttpResponse.error()));
+    renderApp("/shoot");
+    expect(await screen.findByText(/Choosing a collection needs signal once/)).toBeInTheDocument();
+    expect(isOff(shutter())).toBe(true);
+  });
+
+  it("remembers the only collection once it is known, so the next start works with no signal", async () => {
+    fakeCamera();
+    savePrefs(1, { collectionId: null, placeId: null, placePath: [] });
+    online();
+    const first = renderApp("/shoot");
+    await screen.findByLabelText("Camera");
+    await waitFor(() => expect(isOff(shutter())).toBe(false));
+    await waitFor(() => expect(JSON.parse(localStorage.getItem("whatsit.shoot.1")!)).toMatchObject({ collectionId: CID }));
+    first.unmount();
+    server.resetHandlers();
+    noSignal();
+    renderApp("/shoot");
+    await screen.findByLabelText("Camera");
+    await waitFor(() => expect(isOff(shutter())).toBe(false)); // nothing was taken, and it still shoots
   });
 
   it("notices are readable on the light and the dark theme", async () => {

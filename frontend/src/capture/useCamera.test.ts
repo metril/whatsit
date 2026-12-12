@@ -78,14 +78,20 @@ describe("useCamera", () => {
     await expect(result.current.takeStill()).rejects.toThrow();
   });
 
-  it("takes no picture before the video has one", async () => {
-    fakeCamera();
+  it("is not live, so the shutter stays off, until the video has a picture", async () => {
+    const cam = fakeCamera();
     Object.defineProperty(HTMLMediaElement.prototype, "readyState", { configurable: true, get: () => 1 });
     const draw = vi.spyOn(still, "drawStill").mockResolvedValue(new Blob(["x"]));
-    const { result } = open();
-    await waitFor(() => expect(result.current.state).toBe("live"));
+    const { result, video } = open();
+    await waitFor(() => expect(cam.asked).toHaveBeenCalled());
+    await act(async () => void (await new Promise((r) => setTimeout(r, 30))));
+    expect(result.current.state).toBe("starting");
     await expect(result.current.takeStill()).rejects.toThrow();
     expect(draw).not.toHaveBeenCalled();
+    Object.defineProperty(HTMLMediaElement.prototype, "readyState", { configurable: true, get: () => 4 });
+    act(() => void video.dispatchEvent(new Event("loadeddata")));
+    expect(result.current.state).toBe("live");
+    await expect(result.current.takeStill()).resolves.toBeInstanceOf(Blob);
   });
 
   it.each([
