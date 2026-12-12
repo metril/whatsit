@@ -5,7 +5,18 @@ import { createPortal } from "react-dom";
 const FOCUSABLE = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 /** Modal: keeps Tab inside, closes on Escape, and gives focus back to what opened it. */
-export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Dialog({
+  title,
+  onClose,
+  children,
+  tall,
+}: {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+  /** A sheet that fills most of a phone's height and becomes a dialog only from 900px. */
+  tall?: boolean;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const close = useRef(onClose);
@@ -53,8 +64,8 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
   }, []);
 
   return createPortal(
-    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && close.current()}>
-      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} ref={box}>
+    <div className={tall ? "scrim scrim-tall" : "scrim"} onMouseDown={(e) => e.target === e.currentTarget && close.current()}>
+      <div className={tall ? "dialog dialog-tall" : "dialog"} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} ref={box}>
         <h2 id={titleId}>{title}</h2>
         {children}
       </div>

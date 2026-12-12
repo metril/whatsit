@@ -1,5 +1,6 @@
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
@@ -211,8 +212,59 @@ class Conn(BaseModel):
     server_configured: bool
     connected: bool
     account: str | None
+    needs_reconnect: bool = False
 
 
 class Connections(BaseModel):
     homebox: Conn
     paperless: Conn
+
+
+class Collection(BaseModel):
+    id: str
+    name: str
+
+
+class Collections(BaseModel):
+    collections: list[Collection]
+    stale: bool
+
+
+class Place(BaseModel):
+    id: str
+    name: str
+    children: list["Place"]
+
+
+def normal_name(value: str) -> str:
+    """How two place names are compared: trimmed, case and repeated spaces ignored."""
+    return " ".join(value.split()).casefold()
+
+
+class PlaceIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    name: Text
+    parent_id: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        value = value.strip()
+        if not value or len(value) > 255:
+            raise ValueError("must be 1 to 255 characters")
+        if not value.isprintable():
+            raise ValueError("must not contain control characters")
+        return value
+
+    @field_validator("parent_id")
+    @classmethod
+    def _parent(cls, value: str | None) -> str | None:
+        return None if value is None else uuid_text(value)
+
+
+def uuid_text(value: str) -> str:
+    try:
+        return str(UUID(value))
+    except ValueError:
+        raise ValueError("must be an id") from None

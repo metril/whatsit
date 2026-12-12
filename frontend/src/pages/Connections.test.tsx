@@ -41,7 +41,7 @@ describe("Connections", () => {
 
   it("disconnect asks first", async () => {
     const b = fakeBackend();
-    b.connections.homebox = { server_configured: true, connected: true, account: "ada" };
+    b.connections.homebox = { server_configured: true, connected: true, account: "ada", needs_reconnect: false };
     renderApp("/connections");
     const user = userEvent.setup();
     const homebox = await screen.findByRole("region", { name: "Homebox" });
@@ -98,7 +98,7 @@ describe("Connections: focus, announcements, failures", () => {
 
   it("after disconnecting, focus lands on the panel heading and it is announced", async () => {
     const b = fakeBackend();
-    b.connections.homebox = { server_configured: true, connected: true, account: "ada" };
+    b.connections.homebox = { server_configured: true, connected: true, account: "ada", needs_reconnect: false };
     renderApp("/connections");
     const user = userEvent.setup();
     const homebox = await screen.findByRole("region", { name: "Homebox" });
@@ -171,7 +171,7 @@ describe("Connections: focus is not stolen", () => {
 describe("Connections: disconnect runs once", () => {
   it("shows busy while disconnecting and can't be confirmed a second time", async () => {
     const b = fakeBackend();
-    b.connections.homebox = { server_configured: true, connected: true, account: "ada" };
+    b.connections.homebox = { server_configured: true, connected: true, account: "ada", needs_reconnect: false };
     const release = b.hold("DELETE /me/connections/homebox");
     renderApp("/connections");
     const user = userEvent.setup();
@@ -186,5 +186,30 @@ describe("Connections: disconnect runs once", () => {
     await within(homebox).findByText("Not connected", { selector: ".pending-tag" });
     await settle();
     expect(b.count("DELETE", "/me/connections/homebox")).toHaveLength(1);
+  });
+});
+
+describe("Connections: a key Homebox turned down", () => {
+  it("shows reconnect on Connections", async () => {
+    const b = fakeBackend();
+    b.connections.homebox = { server_configured: true, connected: true, account: "ada", needs_reconnect: true };
+    renderApp("/connections");
+    const homebox = await screen.findByRole("region", { name: "Homebox" });
+    expect(within(homebox).getByText("Homebox no longer accepts this key. It may have expired. Create a new one and paste it here.")).toBeInTheDocument();
+    expect(within(homebox).getByText("Needs a new key")).toBeInTheDocument();
+    expect(within(homebox).getByText(/If you set no expiry, Homebox ends the key after 30 days\./)).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.type(within(homebox).getByLabelText("API key"), "fresh-key");
+    b.connections.homebox.needs_reconnect = false;
+    await user.click(within(homebox).getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(within(panel("Homebox")).queryByText(/no longer accepts/)).not.toBeInTheDocument());
+    expect(b.count("PUT", "/me/connections/homebox")[0].body).toEqual({ token: "fresh-key" });
+  });
+
+  it("does not ask Paperless-only people to reconnect", async () => {
+    fakeBackend();
+    renderApp("/connections");
+    await screen.findByRole("region", { name: "Paperless" });
+    expect(screen.queryByText(/no longer accepts/)).not.toBeInTheDocument();
   });
 });

@@ -152,6 +152,10 @@ class SettingsStore:
                         (),
                     )
                 )
+                if service == "homebox":
+                    # Nobody's key was made for the new server, so nobody's access carries over.
+                    statements.append(("UPDATE users SET homebox_rejected_at = NULL", ()))
+                    statements.append(("DELETE FROM memberships", ()))
         for url_key, secret_key in ADMIN_SECRETS.items():
             before = getattr(old, url_key)
             # A key saved before any address existed was never sent anywhere: keep it.

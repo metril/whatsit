@@ -43,7 +43,12 @@ async def test_connections_require_sign_in(make_client):
 async def test_connections_default_and_server_configured(make_client):
     app, c = await make_client()
     await login_as(c, admin=False)
-    empty = {"server_configured": False, "connected": False, "account": None}
+    empty = {
+        "server_configured": False,
+        "connected": False,
+        "account": None,
+        "needs_reconnect": False,
+    }
     assert (await c.get("/api/v1/me/connections")).json() == {"homebox": empty, "paperless": empty}
     await app.state.settings.update({"homebox_url": HB})
     body = (await c.get("/api/v1/me/connections")).json()
@@ -62,7 +67,11 @@ async def test_connection_saved_only_when_valid(setup):
         assert app.state.box.decrypt(row["homebox_token"]) == "good-tok"
         assert "good-tok" not in (await c.get("/api/v1/me/connections")).text
         assert (await c.get("/api/v1/me/connections")).json()["homebox"] == {
-            "server_configured": True, "connected": True, "account": "Alex"}  # fmt: skip
+            "server_configured": True,
+            "connected": True,
+            "account": "Alex",
+            "needs_reconnect": False,
+        }
         # A failing check returns 200 ok=false and leaves the working connection alone.
         mock.get(f"{HB}/api/v1/users/self").mock(return_value=httpx.Response(401, json={}))
         r = await c.put("/api/v1/me/connections/homebox", json={"token": "bad-tok"})
@@ -108,7 +117,11 @@ async def test_connections_are_per_user(setup):
         assert user_b.id != user_a.id
         # Never shown: B starts unconnected and sees nothing of A's account.
         assert (await b.get("/api/v1/me/connections")).json()["homebox"] == {
-            "server_configured": True, "connected": False, "account": None}  # fmt: skip
+            "server_configured": True,
+            "connected": False,
+            "account": None,
+            "needs_reconnect": False,
+        }
         with respx.mock() as mock:
             route = hb_ok(mock, name="Bea")
             await b.put("/api/v1/me/connections/homebox", json={"token": "tok-of-b"})

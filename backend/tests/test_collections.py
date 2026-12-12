@@ -1,0 +1,107 @@
+import httpx
+import pytest
+from conftest import age_memberships, connect_other
+
+
+async def _places(hb):
+    r = await hb.client.get(f"/api/v1/collections/{hb.collection}/places")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _url(hb):
+    return f"/api/v1/collections/{hb.collection}/places"
+
+
+async def test_routes_need_sign_in(make_client):
+    _, c = await make_client()
+    assert (await c.get("/api/v1/collections")).status_code == 401
+    cid = "00000000-0000-0000-0000-000000000001"
+    assert (await c.get(f"/api/v1/collections/{cid}/places")).status_code == 401
+    assert (
+        await c.post(f"/api/v1/collections/{cid}/places", json={"name": "x"})
+    ).status_code == 401
+
+
+async def test_places_come_back_as_a_tree(hb):
+    hb.fake.trees[hb.collection].extend([hb.fake.place("Garage", [hb.fake.place("Shelf B")])])
+    tree = await _places(hb)
+    assert [p["name"] for p in tree] == ["Garage"]
+    assert tree[0]["children"][0]["name"] == "Shelf B" and tree[0]["children"][0]["children"] == []
+    assert set(tree[0]) == {"id", "name", "children"}
+
+
+async def test_ids_must_be_uuids(hb):
+    assert (await hb.client.get("/api/v1/collections/nope/places")).status_code == 422
+    r = await hb.client.post(_url(hb), json={"name": "x", "parent_id": "../x"})
+    assert r.status_code == 422 and "../x" not in r.text
+
+
+async def test_create_a_place(hb):
+    r = await hb.client.post(_url(hb), json={"name": "  Garage ", "parent_id": None})
+    assert r.status_code == 201
+    made = r.json()
+    assert made["name"] == "Garage" and made["children"] == []
+    r = await hb.client.post(_url(hb), json={"name": "Shelf B", "parent_id": made["id"]})
+    assert r.status_code == 201
+    tree = await _places(hb)
+    assert [c["name"] for c in tree[0]["children"]] == ["Shelf B"]
+
+
+async def test_same_name_same_parent_is_409(hb):
+    hb.fake.trees[hb.collection].append(hb.fake.place("Garage"))
+    r = await hb.client.post(_url(hb), json={"name": "garage"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "place_exists"
+    assert "Garage" in r.json()["error"]["message"]
+    assert hb.fake.posts == []
+
+
+async def test_unknown_parent_is_404(hb):
+    r = await hb.client.post(_url(hb), json={"name": "x", "parent_id": hb.collection})
+    assert r.status_code == 404 and hb.fake.posts == []
+
+
+async def test_no_place_type_is_409(hb):
+    other, _ = await connect_other(hb, "bea-key-0002")
+    cid = hb.fake.collection("bea-key-0002", "NoRooms", types=False)
+    r = await other.post(f"/api/v1/collections/{cid}/places", json={"name": "x"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "no_place_type"
+    assert r.json()["error"]["message"] == (
+        "Homebox has no location type in this collection. Add one there first."
+    )
+    await other.aclose()
+
+
+async def test_lost_create_answer_returns_the_place_once(hb):
+    hb.fake.lose_answer = True
+    r = await hb.client.post(_url(hb), json={"name": "Attic"})
+    assert r.status_code == 201 and r.json()["name"] == "Attic"
+    assert len(hb.fake.posts) == 1
+    hb.fake.lose_answer = False
+    assert [p["name"] for p in await _places(hb)] == ["Attic"]
+
+
+async def test_create_that_never_arrived_says_it_may_have_been_made(hb):
+    hb.fake.drop_create = True
+    r = await hb.client.post(_url(hb), json={"name": "Attic"})
+    assert r.status_code == 503 and r.json()["error"]["code"] == "homebox_unavailable"
+    assert "may have been made" in r.json()["error"]["message"]
+
+
+@pytest.mark.parametrize("name", ["", "   ", "x" * 256, "a\nb", None, 5])
+async def test_place_name_limits(hb, name):
+    r = await hb.client.post(_url(hb), json={"name": name})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "validation_error"
+    assert hb.fake.posts == []
+
+
+async def test_place_name_of_255_is_fine(hb):
+    r = await hb.client.post(_url(hb), json={"name": "x" * 255})
+    assert r.status_code == 201
+
+
+async def test_nothing_from_homebox_reaches_an_error(hb):
+    hb.fake.forced = httpx.Response(500, text="secret internal detail alex-key-0001")
+    await age_memberships(hb.app, 99999)
+    r = await hb.client.get(_url(hb))
+    assert "secret" not in r.text and "alex-key" not in r.text

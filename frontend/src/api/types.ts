@@ -69,6 +69,8 @@ export interface Conn {
   server_configured: boolean;
   connected: boolean;
   account: string | null;
+  /** Homebox turned the key down (for example it expired): paste a new one. */
+  needs_reconnect: boolean;
 }
 export interface Connections {
   homebox: Conn;
@@ -79,4 +81,22 @@ export type TestService = "anthropic" | "openai" | "gemini" | "ollama" | "openai
 export interface Health {
   status: "ok";
   version: string;
+}
+export interface Collection {
+  id: string;
+  name: string;
+}
+export interface CollectionList {
+  collections: Collection[];
+  /** Homebox couldn't be asked, so an earlier answer (under 12 hours old) is shown. */
+  stale: boolean;
+}
+export interface Place {
+  id: string;
+  name: string;
+  children: Place[];
+}
+export interface PlaceIn {
+  name: string;
+  parent_id: string | null;
 }

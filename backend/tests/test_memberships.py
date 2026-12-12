@@ -1,0 +1,229 @@
+import asyncio
+
+import pytest
+from conftest import age_memberships, connect_other
+from fake_homebox import HB
+
+from whatsit.homebox_client import HomeboxClient, HomeboxUnauthorized
+from whatsit.memberships import FRESH_S, STALE_S
+
+
+async def _rows(app, user_id):
+    return await app.state.db.fetchall(
+        "SELECT collection_id FROM memberships WHERE user_id = ?", (user_id,)
+    )
+
+
+async def test_connecting_does_not_check_until_asked(hb):
+    assert await _rows(hb.app, hb.user.id) == []
+    r = await hb.client.get("/api/v1/collections")
+    assert r.json() == {"collections": [{"id": hb.collection, "name": "Home"}], "stale": False}
+    assert len(await _rows(hb.app, hb.user.id)) == 1
+
+
+async def test_a_fresh_confirmation_is_trusted(hb):
+    await hb.client.get("/api/v1/collections")
+    hb.fake.calls.clear()
+    await hb.client.get("/api/v1/collections")
+    await hb.client.get(f"/api/v1/collections/{hb.collection}/places")
+    assert [c[1] for c in hb.fake.calls] == ["/v1/entities/tree"]  # no new check
+    await age_memberships(hb.app, FRESH_S + 5)
+    hb.fake.calls.clear()
+    await hb.client.get(f"/api/v1/collections/{hb.collection}/places")
+    assert [c[1] for c in hb.fake.calls][:1] == ["/v1/groups/all"]
+
+
+async def test_membership_is_per_person(hb):
+    other, _ = await connect_other(hb, "bea-key-0002", "Bea's")
+    bea_collection = hb.fake.keys["bea-key-0002"][0]["id"]
+    await hb.client.get("/api/v1/collections")
+    hb.fake.calls.clear()
+    # B asks for A's collection: reads and writes are both 404, and A's collection is never
+    # sent to Homebox with B's key.
+    r = await other.get(f"/api/v1/collections/{hb.collection}/places")
+    assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
+    r = await other.post(f"/api/v1/collections/{hb.collection}/places", json={"name": "Shed"})
+    assert r.status_code == 404
+    assert not [c for c in hb.fake.calls_with("bea-key-0002") if c[3] == hb.collection]
+    assert hb.fake.posts == []
+    # and each sees only their own list
+    assert [c["name"] for c in (await other.get("/api/v1/collections")).json()["collections"]] == [
+        "Bea's"
+    ]
+    assert (await other.get(f"/api/v1/collections/{bea_collection}/places")).status_code == 200
+    assert (await hb.client.get(f"/api/v1/collections/{bea_collection}/places")).status_code == 404
+    await other.aclose()
+
+
+async def test_lost_access_ends_at_next_check(hb):
+    await hb.client.get("/api/v1/collections")
+    hb.fake.keys[hb.key] = []  # Homebox no longer lists it
+    # within ten minutes the last answer is trusted
+    assert len((await hb.client.get("/api/v1/collections")).json()["collections"]) == 1
+    await age_memberships(hb.app, FRESH_S + 5)
+    r = await hb.client.get(f"/api/v1/collections/{hb.collection}/places")
+    assert r.status_code == 404
+    assert await _rows(hb.app, hb.user.id) == []
+    assert (await hb.client.get("/api/v1/collections")).json()["collections"] == []
+
+
+async def test_a_403_from_homebox_ends_access_at_once(hb):
+    await hb.client.get("/api/v1/collections")
+    hb.fake.keys[hb.key] = []  # Homebox refuses the tenant, before the next check is due
+    r = await hb.client.get(f"/api/v1/collections/{hb.collection}/places")
+    assert r.status_code == 404
+    assert await _rows(hb.app, hb.user.id) == []
+
+
+async def test_stale_membership_used_when_homebox_down(hb):
+    await hb.client.get("/api/v1/collections")
+    await age_memberships(hb.app, FRESH_S + STALE_S / 2)
+    hb.fake.down = True
+    r = await hb.client.get("/api/v1/collections")
+    assert r.status_code == 200 and r.json()["stale"] is True
+    assert r.json()["collections"] == [{"id": hb.collection, "name": "Home"}]
+    # the answer is only for who may look; the data itself still needs Homebox
+    r = await hb.client.get(f"/api/v1/collections/{hb.collection}/places")
+    assert r.status_code == 503 and r.json()["error"]["code"] == "homebox_unavailable"
+    hb.fake.down = False
+    r = await hb.client.get("/api/v1/collections")
+    assert r.json()["stale"] is False
+
+
+async def test_stale_membership_expires_after_12_hours(hb):
+    await hb.client.get("/api/v1/collections")
+    await age_memberships(hb.app, STALE_S + 60)
+    hb.fake.down = True
+    r = await hb.client.get("/api/v1/collections")
+    assert r.status_code == 503 and r.json()["error"]["code"] == "homebox_unavailable"
+    r = await hb.client.get(f"/api/v1/collections/{hb.collection}/places")
+    assert r.status_code == 503
+
+
+async def test_expired_key_keeps_membership_but_asks_to_reconnect(hb):
+    await hb.client.get("/api/v1/collections")
+    await age_memberships(hb.app, FRESH_S + 5)
+    del hb.fake.keys[hb.key]  # Homebox ended the key
+    r = await hb.client.get("/api/v1/collections")
+    assert r.status_code == 200 and r.json()["stale"] is True
+    conn = (await hb.client.get("/api/v1/me/connections")).json()["homebox"]
+    assert conn["needs_reconnect"] is True and conn["connected"] is True
+    hb.fake.calls.clear()
+    r = await hb.client.get(f"/api/v1/collections/{hb.collection}/places")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "homebox_reconnect"
+    assert hb.fake.calls == []  # a key Homebox refused is not sent again
+    assert len(await _rows(hb.app, hb.user.id)) == 1
+    # a new key clears it
+    hb.fake.keys["new-key-0003"] = [{"id": hb.collection, "name": "Home"}]
+    r = await hb.client.put("/api/v1/me/connections/homebox", json={"token": "new-key-0003"})
+    assert r.json()["ok"] is True
+    conn = (await hb.client.get("/api/v1/me/connections")).json()["homebox"]
+    assert conn["needs_reconnect"] is False
+    assert (await hb.client.get(f"/api/v1/collections/{hb.collection}/places")).status_code == 200
+
+
+async def test_old_request_cannot_mark_new_key_rejected(hb):
+    old = await hb.app.state.memberships.client(hb.user, hb.collection)
+    hb.fake.keys["new-key-0003"] = [{"id": hb.collection, "name": "Home"}]
+    del hb.fake.keys[hb.key]
+    r = await hb.client.put("/api/v1/me/connections/homebox", json={"token": "new-key-0003"})
+    assert r.json()["ok"] is True
+    with pytest.raises(HomeboxUnauthorized):  # the old key is refused, after the new one is saved
+        await old.places()
+    conn = (await hb.client.get("/api/v1/me/connections")).json()["homebox"]
+    assert conn["needs_reconnect"] is False
+    # while the key that is stored does get marked
+    current = await hb.app.state.memberships.client(hb.user, hb.collection)
+    del hb.fake.keys["new-key-0003"]
+    with pytest.raises(HomeboxUnauthorized):
+        await current.places()
+    assert (await hb.client.get("/api/v1/me/connections")).json()["homebox"]["needs_reconnect"]
+
+
+def _gate_collections(monkeypatch):
+    """Make the collections check pause after Homebox answered, until released."""
+    started, release = asyncio.Event(), asyncio.Event()
+    real = HomeboxClient.collections
+
+    async def slow(self):
+        result = await real(self)
+        started.set()
+        await release.wait()
+        return result
+
+    monkeypatch.setattr(HomeboxClient, "collections", slow)
+    return started, release
+
+
+async def test_slow_check_with_old_key_cannot_overwrite_a_new_key(hb, monkeypatch):
+    started, release = _gate_collections(monkeypatch)
+    task = asyncio.ensure_future(hb.client.get("/api/v1/collections"))
+    await started.wait()
+    # while it waits: the person swaps keys, and the new key sees a different collection
+    hb.fake.keys["new-key-0003"] = []
+    newer = hb.fake.collection("new-key-0003", "Newer")
+    await hb.client.delete("/api/v1/me/connections/homebox")
+    r = await hb.client.put("/api/v1/me/connections/homebox", json={"token": "new-key-0003"})
+    assert r.json()["ok"] is True
+    release.set()
+    r = await task
+    ids = [c["id"] for c in r.json()["collections"]]
+    assert ids == [c["id"] for c in hb.fake.keys["new-key-0003"]] and newer in ids
+    assert hb.collection not in ids
+    assert {row["collection_id"] for row in await _rows(hb.app, hb.user.id)} == set(ids)
+
+
+async def test_slow_check_cannot_survive_a_server_change(hb, monkeypatch):
+    started, release = _gate_collections(monkeypatch)
+    task = asyncio.ensure_future(hb.client.get("/api/v1/collections"))
+    await started.wait()
+    await hb.app.state.settings.update({"homebox_url": "https://other.example.com"})
+    release.set()
+    r = await task
+    assert r.status_code == 409
+    assert await _rows(hb.app, hb.user.id) == []
+
+
+async def test_one_check_at_a_time_per_person(hb):
+    results = await asyncio.gather(*(hb.client.get("/api/v1/collections") for _ in range(4)))
+    assert all(r.status_code == 200 for r in results)
+    assert len([c for c in hb.fake.calls if c[1] == "/v1/groups/all"]) == 1
+
+
+async def test_disconnect_and_server_change_forget_memberships(hb):
+    other, other_user = await connect_other(hb, "bea-key-0002", "Bea's")
+    await hb.client.get("/api/v1/collections")
+    await other.get("/api/v1/collections")
+    assert await _rows(hb.app, hb.user.id) and await _rows(hb.app, other_user.id)
+    assert (await hb.client.delete("/api/v1/me/connections/homebox")).status_code == 204
+    assert await _rows(hb.app, hb.user.id) == []
+    assert await _rows(hb.app, other_user.id)  # nobody else's
+    await hb.app.state.settings.update({"homebox_url": "https://other.example.com"})
+    assert await _rows(hb.app, other_user.id) == []
+    # same server written another way is not a change
+    await other.aclose()
+
+
+async def test_same_server_written_another_way_keeps_memberships(hb):
+    await hb.client.get("/api/v1/collections")
+    await hb.app.state.settings.update({"homebox_url": HB.upper().replace("HTTPS", "https") + "/"})
+    assert len(await _rows(hb.app, hb.user.id)) == 1
+
+
+async def test_not_connected_and_no_server(make_client):
+    from conftest import login_as, set_oidc_active
+
+    app, c = await make_client()
+    await set_oidc_active(app)
+    await login_as(c, admin=False)
+    r = await c.get("/api/v1/collections")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "server_not_configured"
+    await app.state.settings.update({"homebox_url": HB})
+    r = await c.get("/api/v1/collections")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "homebox_reconnect"
+
+
+async def test_memberships_follow_the_user_when_deleted(hb):
+    await hb.client.get("/api/v1/collections")
+    await hb.app.state.db.execute("DELETE FROM users WHERE id = ?", (hb.user.id,))
+    assert await _rows(hb.app, hb.user.id) == []

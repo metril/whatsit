@@ -1,9 +1,12 @@
 import type {
+  CollectionList,
   Connections,
   ConnService,
   Health,
   Me,
   OidcIn,
+  Place,
+  PlaceIn,
   Settings,
   SettingsIn,
   TestResult,
@@ -73,6 +76,10 @@ export const api = {
   connect: (service: ConnService, token: string) =>
     request<TestResult>("PUT", `/me/connections/${enc(service)}`, { token }),
   disconnect: (service: ConnService) => request<void>("DELETE", `/me/connections/${enc(service)}`),
+  collections: () => request<CollectionList>("GET", "/collections"),
+  places: (collectionId: string) => request<Place[]>("GET", `/collections/${enc(collectionId)}/places`),
+  createPlace: (collectionId: string, body: PlaceIn) =>
+    request<Place>("POST", `/collections/${enc(collectionId)}/places`, body),
 };
 
 export function loginUrl(next: string): string {

@@ -12,8 +12,8 @@ describe("Home", () => {
     b.settings = configuredSettings();
     b.settings.paperless_url = null;
     b.connections = {
-      homebox: { server_configured: true, connected: true, account: "ada" },
-      paperless: { server_configured: false, connected: false, account: null },
+      homebox: { server_configured: true, connected: true, account: "ada", needs_reconnect: false },
+      paperless: { server_configured: false, connected: false, account: null, needs_reconnect: false },
     };
     renderApp();
     const list = await screen.findByRole("list", { name: "Still to do" });
@@ -39,8 +39,8 @@ describe("Home", () => {
   it("says shooting arrives next release when everything is connected", async () => {
     const b = fakeBackend();
     b.connections = {
-      homebox: { server_configured: true, connected: true, account: "ada" },
-      paperless: { server_configured: true, connected: true, account: "ada" },
+      homebox: { server_configured: true, connected: true, account: "ada", needs_reconnect: false },
+      paperless: { server_configured: true, connected: true, account: "ada", needs_reconnect: false },
     };
     renderApp();
     expect(await screen.findByText(/Shooting arrives in the next release/)).toBeInTheDocument();
@@ -82,8 +82,8 @@ describe("Home before sign-in is set up", () => {
     b.settings = configuredSettings();
     b.settings.oidc.active = false;
     b.connections = {
-      homebox: { server_configured: true, connected: true, account: "ada" },
-      paperless: { server_configured: true, connected: true, account: "ada" },
+      homebox: { server_configured: true, connected: true, account: "ada", needs_reconnect: false },
+      paperless: { server_configured: true, connected: true, account: "ada", needs_reconnect: false },
     };
     renderApp();
     const list = await screen.findByRole("list", { name: "Still to do" });

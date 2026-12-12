@@ -24,12 +24,22 @@ def _service(name: str) -> tuple[str, Any]:
     return SERVICES[name]
 
 
+def _forget(service: str, user_id: int) -> list[tuple[str, tuple[Any, ...]]]:
+    """What a new key or none at all ends: the old key's refusal and what it vouched for."""
+    if service != "homebox":
+        return []
+    return [
+        ("UPDATE users SET homebox_rejected_at = NULL WHERE id = ?", (user_id,)),
+        ("DELETE FROM memberships WHERE user_id = ?", (user_id,)),
+    ]
+
+
 @router.get("")
 async def list_connections(request: Request, user: CurrentUser) -> Connections:
     values = request.app.state.settings.get()
     row = await request.app.state.db.fetchone(
-        "SELECT homebox_token, homebox_account, paperless_token, paperless_account "
-        "FROM users WHERE id = ?",
+        "SELECT homebox_token, homebox_account, homebox_rejected_at, "
+        "paperless_token, paperless_account FROM users WHERE id = ?",
         (user.id,),
     )
 
@@ -41,6 +51,10 @@ async def list_connections(request: Request, user: CurrentUser) -> Connections:
             server_configured=bool(getattr(values, url_field)),
             connected=token is not None,
             account=row[f"{service}_account"] if token is not None and row else None,
+            # Paperless gets the same in phase 3.
+            needs_reconnect=service == "homebox"
+            and token is not None
+            and row["homebox_rejected_at"] is not None,
         )
 
     return Connections(homebox=conn("homebox"), paperless=conn("paperless"))
@@ -67,9 +81,14 @@ async def connect(service: str, body: TokenIn, request: Request, user: CurrentUs
         # against a different server, so it must not be saved for this one.
         if not same_server(getattr(store.get(), url_field), url):
             return False
-        await request.app.state.db.execute(
-            f"UPDATE users SET {service}_token = ?, {service}_account = ? WHERE id = ?",
-            (request.app.state.box.encrypt(body.token), result.account, user.id),
+        await request.app.state.db.execute_atomic(
+            [
+                (
+                    f"UPDATE users SET {service}_token = ?, {service}_account = ? WHERE id = ?",
+                    (request.app.state.box.encrypt(body.token), result.account, user.id),
+                ),
+                *_forget(service, user.id),
+            ]
         )
         return True
 
@@ -81,8 +100,19 @@ async def connect(service: str, body: TokenIn, request: Request, user: CurrentUs
 @router.delete("/{service}", status_code=204)
 async def disconnect(service: str, request: Request, user: CurrentUser) -> Response:
     _service(service)
-    await request.app.state.db.execute(
-        f"UPDATE users SET {service}_token = NULL, {service}_account = NULL WHERE id = ?",
-        (user.id,),
-    )
+
+    async def forget() -> None:
+        await request.app.state.db.execute_atomic(
+            [
+                (
+                    f"UPDATE users SET {service}_token = NULL, {service}_account = NULL "
+                    "WHERE id = ?",
+                    (user.id,),
+                ),
+                *_forget(service, user.id),
+            ]
+        )
+
+    # Under the settings lock, so a check that is still running sees the change before it saves.
+    await request.app.state.settings.run_exclusive(forget)
     return Response(status_code=204)
