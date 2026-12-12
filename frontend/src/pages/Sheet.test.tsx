@@ -454,6 +454,40 @@ describe("results on the contact sheet", () => {
     expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
   });
 
+  it("the viewer will not close on a quantity that is not a number", async () => {
+    const s = fakeSessions([group(1, [1])]);
+    s.ai.groups = { [gid(1)]: groupAi("done") };
+    s.ai.drafts = [draft(gid(1), "Pliers", { photo_id: group(1, [1]).photos[0].id })];
+    const user = userEvent.setup();
+    open();
+    await user.click((await screen.findAllByRole("button", { name: /^Item 1/ }))[0]);
+    await screen.findByRole("dialog", { name: "Item 1, photo 1 of 1" });
+    const qty = await screen.findByLabelText("How many");
+    await user.clear(qty);
+    await user.type(qty, "0");
+    await user.keyboard("{Escape}");
+    expect(await screen.findByText("Enter a whole number from 1 to 100000.")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Item 1, photo 1 of 1" })).toBeInTheDocument();
+    await user.clear(qty);
+    await user.type(qty, "2");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("a change that could not be sent when the editor closed is said on the page", async () => {
+    const s = fakeSessions([group(1, [1])]);
+    s.ai.groups = { [gid(1)]: groupAi("done") };
+    s.ai.drafts = [draft(gid(1), "Pliers", { photo_id: group(1, [1]).photos[0].id })];
+    const user = userEvent.setup();
+    open();
+    await user.click((await screen.findAllByRole("button", { name: /^Item 1/ }))[0]);
+    await screen.findByRole("dialog", { name: "Item 1, photo 1 of 1" });
+    await user.type(await screen.findByLabelText("Name"), "x");
+    s.ai.conflict = true;
+    await user.keyboard("{Escape}");
+    expect(await screen.findByText("Your change to Pliers wasn't saved.")).toBeInTheDocument();
+  });
+
   it("nothing found offers both ways on", async () => {
     const s = fakeSessions([group(1, [1])]);
     s.ai.groups = { [gid(1)]: groupAi("done") };

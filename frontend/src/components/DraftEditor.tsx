@@ -24,6 +24,8 @@ interface Touched extends Partial<Record<Text, string>> {
 const TEXT: Text[] = ["name", "description", "manufacturer", "model_number", "serial_number", "size", "notes"];
 const CROP_WAIT_MS = 350; // arrow keys come quickly: one change is sent when they stop
 const QTY_MAX = 100_000;
+const badQuantity = (text: string) => !/^\d+$/.test(text.trim()) || Number(text) < 1 || Number(text) > QTY_MAX;
+const QTY_TEXT = `Enter a whole number from 1 to ${QTY_MAX}.`;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 function Area({ label, ...p }: { label: string } & React.ComponentProps<"textarea">) {
@@ -43,7 +45,27 @@ const SIZE_CODES = new Set(["needs_size", "check_size"]);
  * One item found in a photo, to check and change. The crop and the size are side by side, before
  * Approve. Fields save when they lose focus; only what was touched is sent, with the revision seen.
  */
-export function DraftEditor({ draft, photos, sessionId, recent, stale, followId }: { draft: Draft; photos: Photo[]; sessionId: string; recent: string[]; stale?: boolean; followId?: string }) {
+export function DraftEditor({
+  draft,
+  photos,
+  sessionId,
+  recent,
+  stale,
+  followId,
+  onLost,
+  guard,
+}: {
+  draft: Draft;
+  photos: Photo[];
+  sessionId: string;
+  recent: string[];
+  stale?: boolean;
+  followId?: string;
+  /** Called when what was waiting could not be sent as the editor closed: the editor is gone, so the page says it. */
+  onLost?: (message: string) => void;
+  /** Lets the page ask, before it closes, whether a quantity still needs fixing (and shows it); null takes the check away. */
+  guard?: (id: string, check: (() => boolean) | null) => void;
+}) {
   const client = useQueryClient();
   const tags = useSessionTags(sessionId, true);
   const { draft: touched, set, settle } = useTouched<Touched>();
@@ -57,6 +79,8 @@ export function DraftEditor({ draft, photos, sessionId, recent, stale, followId 
   const [busy, setBusy] = useState(false);
   const sizeInput = useRef<HTMLInputElement>(null);
   const sendRef = useRef<() => Promise<boolean>>(async () => true);
+  const lostRef = useRef(onLost);
+  lostRef.current = onLost;
   useEffect(() => {
     latest.current = { touched, draft };
     revision.current = Math.max(revision.current, draft.revision);
@@ -66,10 +90,25 @@ export function DraftEditor({ draft, photos, sessionId, recent, stale, followId 
     () => () => {
       clearTimeout(timer.current);
       const mine = latest.current.touched;
-      if (Object.keys(mine).length > 0) void sendRef.current();
+      if (Object.keys(mine).length === 0) return;
+      const name = latest.current.draft.name || "this item";
+      void sendRef.current().then((ok) => {
+        if (!ok) lostRef.current?.(`Your change to ${name} wasn't saved.`);
+      });
     },
     [],
   );
+  useEffect(() => {
+    if (!guard) return;
+    const id = draft.id;
+    guard(id, () => {
+      const q = latest.current.touched.quantity;
+      if (q === undefined || q === String(latest.current.draft.quantity) || !badQuantity(q)) return false;
+      setQtyError(QTY_TEXT);
+      return true;
+    });
+    return () => guard(id, null);
+  }, [guard, draft.id]);
 
   const locked = draft.state === "saving" || draft.state === "saved" || draft.state === "skipped";
   const value = (k: Text) => touched[k] ?? draft[k];
@@ -97,12 +136,11 @@ export function DraftEditor({ draft, photos, sessionId, recent, stale, followId 
       const body: Omit<DraftEdit, "revision"> = {};
       for (const k of TEXT) if (all[k] !== undefined && all[k] !== now[k]) body[k] = all[k];
       if (all.quantity !== undefined && all.quantity !== String(now.quantity)) {
-        const n = Number(all.quantity);
-        if (!/^\d+$/.test(all.quantity.trim()) || n < 1 || n > QTY_MAX) {
-          setQtyError(`Enter a whole number from 1 to ${QTY_MAX}.`);
+        if (badQuantity(all.quantity)) {
+          setQtyError(QTY_TEXT);
           return false;
         }
-        body.quantity = n;
+        body.quantity = Number(all.quantity);
       }
       setQtyError(null);
       if (all.tags && !same(all.tags, now.tags.map((t) => t.id))) body.tags = all.tags;
@@ -233,6 +271,7 @@ export function DraftEditor({ draft, photos, sessionId, recent, stale, followId 
         {note && <Notice tone="info">{note}</Notice>}
         {problem?.size && <p className="field-error">Needs a size. See Size above.</p>}
         {state === "save_failed" && draft.problem && <Notice tone="error">{draft.problem}</Notice>}
+        {state === "saving" && draft.problem && <Notice tone="info">{draft.problem}</Notice>}
         {state === "saved" && draft.homebox_url && (
           <a className="btn" href={draft.homebox_url} target="_blank" rel="noopener noreferrer">Open in Homebox</a>
         )}
@@ -243,7 +282,7 @@ export function DraftEditor({ draft, photos, sessionId, recent, stale, followId 
               <Button busy={busy} onClick={() => void act("skip")}>Skip</Button>
             </>
           )}
-          {(state === "approved" || state === "skipped" || state === "save_failed") && <Button busy={busy} onClick={() => void act("reopen")}>Reopen</Button>}
+          {(state === "approved" || state === "skipped" || state === "save_failed" || state === "saving") && <Button busy={busy} onClick={() => void act("reopen")}>Reopen</Button>}
         </div>
         {otherProblem && <p className="field-error" role="alert">{otherProblem}</p>}
       </div>

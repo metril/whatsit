@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { KeyboardEvent } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -78,6 +78,13 @@ export function Sheet({ user }: { user: User }) {
   const [undoFailed, setUndoFailed] = useState<Set<string>>(new Set());
   const [moving, setMoving] = useState<{ group: Group } | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [lost, setLost] = useState<string[]>([]); // changes an editor could not send as it closed: said here, where they outlive it
+  const guards = useRef(new Map<string, () => boolean>());
+  const guard = useCallback((id: string, check: (() => boolean) | null) => {
+    if (check) guards.current.set(id, check);
+    else guards.current.delete(id);
+  }, []);
+  const onLost = useCallback((m: string) => setLost((l) => (l.includes(m) ? l : [...l, m])), []);
   const [busy, setBusy] = useState(false);
   const [hand, setHand] = useState<{ group: Group; n: number } | null>(null);
   const openAfterHand = useRef<{ groupId: string; photoId: string } | null>(null); // "Fill in by hand" ends in the editor
@@ -259,7 +266,7 @@ export function Sheet({ user }: { user: User }) {
     return (
       <div className="editors">
         {mine.map((d) => (
-          <DraftEditor key={d.id} draft={d} photos={g.photos.filter((p) => p.state === "ready" || p.id === d.photo_id)} sessionId={sessionId} recent={recentSizes(all, d.id)} stale={stale} followId={followId} />
+          <DraftEditor key={d.id} draft={d} photos={g.photos.filter((p) => p.state === "ready" || p.id === d.photo_id)} sessionId={sessionId} recent={recentSizes(all, d.id)} stale={stale} followId={followId} onLost={onLost} guard={guard} />
         ))}
       </div>
     );
@@ -294,6 +301,11 @@ export function Sheet({ user }: { user: User }) {
       />
       {q.isError && <Trouble error={q.error} hasData onRetry={() => void q.refetch()} />}
       {note && <Notice tone="error">{note}</Notice>}
+      {lost.length > 0 && (
+        <Notice tone="error">
+          {lost.join(" ")} <Button variant="quiet" onClick={() => setLost([])}>Dismiss</Button>
+        </Notice>
+      )}
 
       {groups.length === 0 ? (
         <div className="stack-s sheet-empty">
@@ -374,7 +386,10 @@ export function Sheet({ user }: { user: User }) {
             const g = groups[shown[i].item - 1];
             if (g) setPicked(g.id);
           }}
-          onClose={() => setViewing(null)}
+          onClose={() => {
+            if ([...guards.current.values()].map((check) => check()).some(Boolean)) return; // a quantity still needs fixing
+            setViewing(null);
+          }}
           onRemove={(s) => void remove(s.photo)}
           onMove={(s) => {
             const group = movingFor(s);

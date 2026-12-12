@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
@@ -11,17 +11,19 @@ import { DraftEditor } from "./DraftEditor.tsx";
 const G = "g1";
 const photos = [photo(1), photo(2)];
 
+let lost: string[] = [];
 function Editors({ recent = [] as string[], stale = false }) {
   const q = useDrafts(SID);
   const [shown, setShown] = useState(true);
   return (
     <>
       <button type="button" onClick={() => setShown(false)}>close editor</button>
-      {shown && q.data?.drafts.map((d) => <DraftEditor key={d.id} draft={d} photos={photos} sessionId={SID} recent={recent} stale={stale} />)}
+      {shown && q.data?.drafts.map((d) => <DraftEditor key={d.id} draft={d} photos={photos} sessionId={SID} recent={recent} stale={stale} onLost={(m) => lost.push(m)} />)}
     </>
   );
 }
 function setup(over: Parameters<typeof draft>[2] = {}, recent: string[] = [], stale = false) {
+  lost = [];
   const s = fakeDrafts();
   s.groups = { [G]: groupAi("done") };
   s.drafts = [draft(G, "Wood screws", { photo_id: photos[0].id, ...over })];
@@ -189,5 +191,34 @@ describe("the editor", () => {
   it("an item being read again says so", async () => {
     setup({}, [], true);
     expect(await screen.findByText(/being read again/i)).toBeInTheDocument();
+  });
+
+  it("a change that could not be sent when the editor closed is reported, not dropped", async () => {
+    const { s } = setup({ state: "approved" });
+    const user = userEvent.setup();
+    const name = await screen.findByLabelText("Name");
+    await user.type(name, "x");
+    s.conflict = true;
+    fireEvent.click(screen.getByRole("button", { name: "close editor" })); // Escape: the field is not blurred first
+    await waitFor(() => expect(lost).toEqual(["Your change to Wood screws wasn't saved."]));
+  });
+
+  it("a quantity that is not a number is reported when the editor closes", async () => {
+    setup();
+    const user = userEvent.setup();
+    const qty = await screen.findByLabelText("How many");
+    await user.clear(qty);
+    await user.type(qty, "0");
+    fireEvent.click(screen.getByRole("button", { name: "close editor" }));
+    await waitFor(() => expect(lost).toHaveLength(1));
+  });
+
+  it("a draft that is saving shows why it waits, and can be reopened", async () => {
+    const { s } = setup({ state: "saving", problem: "Reconnect Homebox." });
+    const user = userEvent.setup();
+    expect(await screen.findByRole("status", { name: "" })).toHaveTextContent("Reconnect Homebox.");
+    s.refuse = { status: 409, code: "draft_locked", message: "It is being saved." };
+    await user.click(screen.getByRole("button", { name: "Reopen" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("It is being saved.");
   });
 });
