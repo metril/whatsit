@@ -26,6 +26,8 @@ class FakeHomebox:
         self.no_default: set[str] = set()  # keys whose default collection is gone
         self.tenant_retry_down = False  # /groups/all with a tenant answers 503
         self.forced: httpx.Response | Exception | None = None  # answers everything
+        self.post_waiting = asyncio.Event()  # set when a create is held at the gate
+        self.post_gate: asyncio.Event | None = None  # creates wait here before being made
         self.override = None  # a function(request) that replaces the handler
         self.drop_create = False  # time out on a create without making the place
         self.lose_answer = False  # create the place, then time out
@@ -63,10 +65,11 @@ class FakeHomebox:
     async def _handle(self, request: httpx.Request) -> httpx.Response:
         await asyncio.sleep(0.005)  # a network hop: other requests get to run meanwhile
         if self.override is not None:
-            return self.override(request)
-        return self._answer(request)
+            out = self.override(request)
+            return await out if asyncio.iscoroutine(out) else out
+        return await self._answer(request)
 
-    def _answer(self, request: httpx.Request) -> httpx.Response:
+    async def _answer(self, request: httpx.Request) -> httpx.Response:
         auth = request.headers.get("authorization", "")
         key = auth.removeprefix("Bearer ")
         path = request.url.path.removeprefix("/api")
@@ -84,6 +87,8 @@ class FakeHomebox:
             return httpx.Response(401, json={"error": "unauthorized"})
         mine = {g["id"] for g in self.keys[key]}
         if path == "/v1/users/self":
+            if key in self.no_default:  # no default collection left: Homebox refuses even this
+                return httpx.Response(403, json={"error": "forbidden"})
             return httpx.Response(200, json={"item": {"name": "name-of-" + key[:6]}})
         if path == "/v1/groups/all":
             # Like Homebox: the list is asked for inside a collection (the default one when no
@@ -106,6 +111,9 @@ class FakeHomebox:
             import json
 
             body = json.loads(request.content)
+            if self.post_gate is not None:
+                self.post_waiting.set()
+                await self.post_gate.wait()
             self.posts.append(body)
             if self.drop_create:
                 raise httpx.ReadTimeout("slow")

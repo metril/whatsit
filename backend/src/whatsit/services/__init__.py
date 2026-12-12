@@ -179,8 +179,9 @@ async def get_json(
     headers: dict[str, str] | None = None,
     params: dict[str, str] | None = None,
     max_bytes: int = MAX_BYTES,
+    forbidden: str | None = None,
 ) -> Any:
-    """GET and parse JSON, or raise CheckFailed with advice."""
+    """GET and parse JSON, or raise CheckFailed with advice. `forbidden` explains a 403."""
     try:
         status, body = await send(
             "GET",
@@ -197,6 +198,8 @@ async def get_json(
         raise CheckFailed(
             f"{lead(name)} redirected the request. Use the final address, without the redirect."
         )
+    if status == 403 and forbidden:
+        raise CheckFailed(forbidden)
     if status in (401, 403) or (status == 400 and _key_rejected(body)):
         raise CheckFailed(f"{lead(name)} rejected the {credential}. Check it and try again.")
     if status == 404:

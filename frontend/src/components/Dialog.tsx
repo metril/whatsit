@@ -10,12 +10,15 @@ export function Dialog({
   onClose,
   children,
   tall,
+  focusSelf,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   /** A sheet that fills most of a phone's height and becomes a dialog only from 900px. */
   tall?: boolean;
+  /** Start with focus on the dialog itself, for content that decides where focus goes. */
+  focusSelf?: boolean;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const titleId = useId();
@@ -27,7 +30,7 @@ export function Dialog({
     // In page order (a selector list does not promise it everywhere).
     const items = () =>
       [...(box.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
-    const target = box.current?.querySelector<HTMLElement>("[data-autofocus]") ?? items()[0];
+    const target = focusSelf ? box.current : (box.current?.querySelector<HTMLElement>("[data-autofocus]") ?? items()[0]);
     (target ?? box.current)?.focus();
 
     // On the document, not the box: focus can end up on the page body, and Escape and Tab must still work.
@@ -63,7 +66,7 @@ export function Dialog({
       document.removeEventListener("focusin", onFocusIn);
       opener?.focus();
     };
-  }, []);
+  }, [focusSelf]);
 
   return createPortal(
     <div className={tall ? "scrim scrim-tall" : "scrim"} onMouseDown={(e) => e.target === e.currentTarget && close.current()}>

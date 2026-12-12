@@ -148,7 +148,10 @@ export function PlacePicker({ collectionId, value, onPick, onClose }: Props) {
   // Focus follows the arrow keys; nothing else moves it.
   useEffect(() => {
     if (focusAfter.current) {
-      document.getElementById(domId(focusAfter.current))?.focus();
+      // Not the browser's own scroll: the item includes everything folded open below it.
+      const item = document.getElementById(domId(focusAfter.current));
+      item?.focus({ preventScroll: true });
+      item?.querySelector(":scope > .picker-row")?.scrollIntoView?.({ block: "nearest" });
       focusAfter.current = null;
     }
   });
@@ -166,7 +169,7 @@ export function PlacePicker({ collectionId, value, onPick, onClose }: Props) {
   useEffect(() => {
     if (!places.data || scrolled.current) return;
     scrolled.current = true;
-    if (value) document.getElementById(domId(value))?.scrollIntoView?.({ block: "center" });
+    if (value) document.getElementById(domId(value))?.querySelector(":scope > .picker-row")?.scrollIntoView?.({ block: "center" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [places.data]);
   useEffect(() => {
@@ -255,10 +258,9 @@ export function PlacePicker({ collectionId, value, onPick, onClose }: Props) {
     try {
       const done = await create.run(() => api.createPlace(collectionId, { name: name.trim(), parent_id: parent }));
       // Whatever happened, the tree is looked at again (a lost answer may still have made the place).
-      // A success does not wait for it.
-      const refresh = client.invalidateQueries({ queryKey: ["places", collectionId] });
+      // Nothing waits for it: Create must work again at once.
+      void client.invalidateQueries({ queryKey: ["places", collectionId] });
       if (done) onPick({ id: done.value.id, path: [...parentPath, done.value.name] });
-      else await refresh;
     } finally {
       sending.current = false;
     }
@@ -268,7 +270,7 @@ export function PlacePicker({ collectionId, value, onPick, onClose }: Props) {
   const listId = `${base}-list`;
 
   return (
-    <Dialog title="Choose a place" onClose={onClose} tall>
+    <Dialog title="Choose a place" onClose={onClose} tall focusSelf>
       <div className="picker">
         {places.isError && <Problem error={places.error} onRetry={() => void places.refetch()} />}
         {places.isPending && (

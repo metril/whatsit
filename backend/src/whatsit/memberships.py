@@ -28,6 +28,7 @@ FRESH_S = 600  # a confirmation this recent is trusted
 STALE_S = 43_200  # the length of a sign-in: when Homebox cannot be asked, this old still counts
 RECHECK_S = 30  # a collection that is not listed, or the list itself, is looked at again after this
 BACKOFF_S = 30  # after a failed check, Homebox is not asked again for this long
+BACKOFF_EMPTY_S = 5  # ... or this long when there is nothing saved to fall back on
 
 type Found = list[Collection]
 
@@ -53,7 +54,8 @@ class Memberships:
         self._settings = settings
         self._locks: dict[int, asyncio.Lock] = {}  # one check at a time per person
         self._place_locks: dict[str, asyncio.Lock] = {}
-        self._failed: dict[int, tuple[float, str, str]] = {}  # when, key, server of a failed check
+        self._failed: dict[int, tuple[float, float, str, str]] = {}  # when, how long, key, server
+        self._confirmed: dict[int, tuple[float, str, str]] = {}  # when, key, server of a success
         self._clock = time.monotonic
 
     async def list(self, user: User) -> tuple[Found, bool]:
@@ -130,6 +132,8 @@ class Memberships:
                     raise _NO_SERVER
                 if ciphertext is None:
                     raise _NOT_CONNECTED
+                if not rows and self._confirmed_recently(user.id, url, ciphertext, max_age):
+                    return [], False  # just asked and the answer was "none": not twice per request
                 failure = _RECONNECT
                 if not rejected:
                     failure = _UNAVAILABLE
@@ -140,16 +144,33 @@ class Memberships:
                         except HomeboxUnauthorized:
                             failure = _RECONNECT
                         except HomeboxError:
-                            self._failed[user.id] = (self._clock(), ciphertext, url)
+                            wait = BACKOFF_S if rows else BACKOFF_EMPTY_S
+                            self._failed[user.id] = (self._clock(), wait, ciphertext, url)
                         else:
                             self._failed.pop(user.id, None)
                             if await self._replace(user.id, url, ciphertext, found):
+                                self._confirmed[user.id] = (self._clock(), ciphertext, url)
                                 return found, False
                             continue  # the key or the server changed meanwhile: ask again
+                        # The call took a while: the person may have disconnected, swapped keys
+                        # or the server may have changed. Then what was read before is not theirs.
+                        now_url, now_key, _ = await self._account(user.id)
+                        if now_key != ciphertext or not same_server(now_url, url):
+                            continue
+                        rows, age = await self._rows(user.id)
                 if rows and 0 <= age <= STALE_S:
                     return rows, True
                 raise failure
             raise _UNAVAILABLE
+
+    def _confirmed_recently(self, user_id: int, url: str, ciphertext: str, max_age: float) -> bool:
+        done = self._confirmed.get(user_id)
+        if done is None:
+            return False
+        when, key, server = done
+        return (
+            key == ciphertext and same_server(server, url) and 0 <= self._clock() - when <= max_age
+        )
 
     def _recently_failed(self, user_id: int, url: str, ciphertext: str) -> bool:
         """A check failed moments ago for this very key and server: do not wait for Homebox again.
@@ -160,10 +181,8 @@ class Memberships:
         failed = self._failed.get(user_id)
         if failed is None:
             return False
-        when, key, server = failed
-        return (
-            key == ciphertext and same_server(server, url) and 0 <= self._clock() - when < BACKOFF_S
-        )
+        when, wait, key, server = failed
+        return key == ciphertext and same_server(server, url) and 0 <= self._clock() - when < wait
 
     @staticmethod
     async def _ask(client: HomeboxClient, saved: Found) -> Found:

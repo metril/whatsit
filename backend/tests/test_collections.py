@@ -134,3 +134,19 @@ async def test_below_the_last_level_is_409_too_deep(hb):
     r = await hb.client.post(_url(hb), json={"name": "x", "parent_id": deepest["id"]})
     assert r.status_code == 409 and r.json()["error"]["code"] == "too_deep"
     assert hb.fake.posts == []
+
+
+async def test_a_queued_create_does_not_outlive_a_disconnect(hb):
+    hb.fake.post_gate = asyncio.Event()
+    first = asyncio.ensure_future(hb.client.post(_url(hb), json={"name": "One"}))
+    second = asyncio.ensure_future(hb.client.post(_url(hb), json={"name": "Two"}))
+    lock = hb.app.state.memberships.place_lock(hb.collection)
+    await hb.fake.post_waiting.wait()  # the first is being made
+    while not lock._waiters:  # the second waits behind it
+        await asyncio.sleep(0)
+    assert (await hb.client.delete("/api/v1/me/connections/homebox")).status_code == 204
+    hb.fake.post_gate.set()
+    r1, r2 = await first, await second
+    assert r1.status_code == 201
+    assert r2.status_code == 409 and r2.json()["error"]["code"] == "homebox_reconnect"
+    assert [p["name"] for p in hb.fake.posts] == ["One"]

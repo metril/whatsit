@@ -136,6 +136,25 @@ describe("PlacePicker as a tree", () => {
     expect(screen.getByLabelText("Search places")).toHaveFocus();
   });
 
+  it("moves focus without letting the browser scroll to a tall parent, then scrolls to its line", async () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    const { user } = setup();
+    await item("Garage");
+    await user.tab();
+    await user.tab(); // the list, on Garage (which has its children open below it)
+    focus.mockClear();
+    scroll.mockClear();
+    await user.keyboard("{ArrowDown}{ArrowUp}");
+    const garage = screen.getByRole("treeitem", { name: "Garage" });
+    const arrivals = focus.mock.calls.filter((_, i) => focus.mock.contexts[i] === garage);
+    expect(arrivals.at(-1)?.[0]).toEqual({ preventScroll: true });
+    expect(scroll.mock.contexts.at(-1)).toBe(garage.querySelector(":scope > .picker-row"));
+    expect(scroll.mock.calls.at(-1)?.[0]).toEqual({ block: "nearest" });
+    focus.mockRestore();
+  });
+
   it("leaves the list with one Tab", async () => {
     const { user } = setup();
     await item("Garage");
@@ -182,7 +201,29 @@ describe("PlacePicker as a tree", () => {
     expect(fasteners).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("treeitem", { name: "Shelf B" })).toHaveAttribute("aria-expanded", "true");
     await waitFor(() => expect(scroll).toHaveBeenCalled());
-    expect(scroll.mock.contexts.at(-1)).toBe(fasteners);
+    // the line itself, not the whole item with everything folded open below it
+    expect(scroll.mock.contexts.at(-1)).toBe(fasteners.querySelector(".picker-row"));
+  });
+
+  it("does not raise a phone's keyboard on a later opening either", async () => {
+    window.matchMedia = ((q: string) => ({ matches: false, media: q })) as typeof window.matchMedia; // a finger, no mouse
+    const b = fakeBackend();
+    b.places[CID] = tree();
+    const client = createQueryClient();
+    const open = () =>
+      render(
+        <QueryClientProvider client={client}>
+          <PlacePicker collectionId={CID} value={null} onPick={vi.fn()} onClose={vi.fn()} />
+        </QueryClientProvider>,
+      );
+    const first = open();
+    await item("Garage");
+    expect(screen.getByLabelText("Search places")).not.toHaveFocus();
+    first.unmount();
+    open(); // the places are already cached, so they show at once
+    await item("Garage");
+    expect(screen.getByLabelText("Search places")).not.toHaveFocus();
+    delete (window as { matchMedia?: unknown }).matchMedia;
   });
 
   it("copes with 3,000 places and shows only the first 100 hits", async () => {
@@ -245,6 +286,19 @@ describe("PlacePicker new places", () => {
     const release = b.hold("GET /places"); // the refresh is slow
     await user.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(onPick).toHaveBeenCalled());
+    release();
+  });
+
+  it("can be pressed again at once after a failure, without waiting for the reload", async () => {
+    const { user, b } = setup();
+    await user.click(await screen.findByRole("button", { name: "New place here" }));
+    await user.type(screen.getByLabelText("Name of the new place"), "Shed");
+    b.placeError = { status: 503, code: "homebox_unavailable", message: "Homebox could not be reached." };
+    const release = b.hold("GET /places"); // the reload after the failure is slow
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("could not be reached");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(b.count("POST", `/collections/${CID}/places`)).toHaveLength(2));
     release();
   });
 

@@ -274,10 +274,10 @@ async def test_a_create_that_was_never_sent_does_not_look_again(fake):
     fake.forced = None
     real = fake._answer
 
-    def refuse_post(request):
+    async def refuse_post(request):
         if request.method == "POST":
             raise httpx.ConnectError("no route")
-        return real(request)
+        return await real(request)
 
     fake.override = refuse_post
     with pytest.raises(HomeboxUnavailable) as exc:

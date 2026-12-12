@@ -4,7 +4,7 @@ import pytest
 from conftest import age_memberships, connect_other
 from fake_homebox import HB
 
-from whatsit.homebox_client import HomeboxClient, HomeboxUnauthorized
+from whatsit.homebox_client import HomeboxClient, HomeboxUnauthorized, HomeboxUnavailable
 from whatsit.memberships import FRESH_S, STALE_S
 
 
@@ -325,7 +325,7 @@ async def test_waiting_requests_do_not_each_wait_for_a_hung_homebox(hb):
 
 
 async def _blocked_by_settings_lock(hb, make_request):
-    """The request must wait while the settings lock is held, and finish once it is let go."""
+    """The request must queue on the settings lock while held, and finish once it is let go."""
     gate = asyncio.Event()
     started = asyncio.Event()
 
@@ -333,10 +333,16 @@ async def _blocked_by_settings_lock(hb, make_request):
         started.set()
         await gate.wait()
 
+    lock = hb.app.state.settings._lock
     holder = asyncio.ensure_future(hb.app.state.settings.run_exclusive(hold))
     await started.wait()
     task = asyncio.ensure_future(make_request())
-    await asyncio.sleep(0.1)
+
+    async def queued():
+        while not lock._waiters:  # someone is waiting for the lock
+            await asyncio.sleep(0)
+
+    await asyncio.wait_for(queued(), 5)
     waited = not task.done()
     gate.set()
     await holder
@@ -353,3 +359,87 @@ async def test_disconnect_waits_for_the_settings_lock(hb):
         hb, lambda: hb.client.delete("/api/v1/me/connections/homebox")
     )
     assert waited and r.status_code == 204
+
+
+class _Gate:
+    """Pauses the first collections check, then lets it fail the way the test wants."""
+
+    def __init__(self, monkeypatch, fail):
+        self.started, self.release = asyncio.Event(), asyncio.Event()
+        self.first = True
+        real = HomeboxClient.collections
+        gate = self
+
+        async def collections(client, via=None):
+            if gate.first:
+                gate.first = False
+                gate.started.set()
+                await gate.release.wait()
+                raise fail
+            return await real(client, via)
+
+        monkeypatch.setattr(HomeboxClient, "collections", collections)
+
+
+_FAILS = {
+    "timeout": HomeboxUnavailable("timed out"),
+    "refused": HomeboxUnauthorized("refused"),
+}
+
+
+@pytest.mark.parametrize("fail", list(_FAILS))
+@pytest.mark.parametrize("change", ["disconnect", "key swap", "server change"])
+async def test_a_failed_check_does_not_use_rows_after_the_account_changed(
+    hb, monkeypatch, fail, change
+):
+    await hb.client.get("/api/v1/collections")
+    await age_memberships(hb.app, FRESH_S + 5)
+    gate = _Gate(monkeypatch, _FAILS[fail])
+    task = asyncio.ensure_future(hb.client.get("/api/v1/collections"))
+    await gate.started.wait()
+    if change == "disconnect":
+        await hb.client.delete("/api/v1/me/connections/homebox")
+    elif change == "key swap":
+        newer = (
+            hb.fake.collection("new-key-0003", "Newer") if "new-key-0003" in hb.fake.keys else None
+        )
+        if newer is None:
+            hb.fake.keys["new-key-0003"] = []
+            newer = hb.fake.collection("new-key-0003", "Newer")
+        await hb.client.delete("/api/v1/me/connections/homebox")
+        await hb.client.put("/api/v1/me/connections/homebox", json={"token": "new-key-0003"})
+    else:
+        await hb.app.state.settings.update({"homebox_url": "https://other.example.com"})
+    gate.release.set()
+    r = await task
+    if change == "key swap":
+        assert r.status_code == 200 and r.json()["stale"] is False
+        assert [c["id"] for c in r.json()["collections"]] == [newer]
+    else:
+        assert r.status_code == 409, r.text  # never the old key's rows
+        assert await _rows(hb.app, hb.user.id) == []
+
+
+async def test_a_person_with_no_collections_costs_one_call(hb):
+    hb.fake.keys[hb.key] = []
+    other = "00000000-0000-0000-0000-00000000aaaa"
+    hb.fake.calls.clear()
+    now = _clock(hb)
+    for _ in range(2):
+        assert (await hb.client.get(f"/api/v1/collections/{other}/places")).status_code == 404
+    assert len([c for c in hb.fake.calls if c[1] == "/v1/groups/all"]) == 1
+    now[0] += 31  # after 30 s it is asked again, as for anyone not found
+    await hb.client.get(f"/api/v1/collections/{other}/places")
+    assert len([c for c in hb.fake.calls if c[1] == "/v1/groups/all"]) == 2
+
+
+async def test_with_nothing_saved_a_failed_check_is_remembered_for_only_5_seconds(hb):
+    now = _clock(hb)
+    hb.fake.down = True
+    hb.fake.calls.clear()
+    assert (await hb.client.get("/api/v1/collections")).status_code == 503
+    assert (await hb.client.get("/api/v1/collections")).status_code == 503
+    assert len(hb.fake.calls) == 1  # not asked again at once
+    now[0] += 6
+    hb.fake.down = False
+    assert (await hb.client.get("/api/v1/collections")).status_code == 200  # Retry works soon

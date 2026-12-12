@@ -248,3 +248,23 @@ async def test_setup_user_cannot_connect_before_sign_in_is_set_up(make_client, s
     assert r.json()["error"]["message"] == ("Set up sign-in first, then connect your own account.")
     row = await _row(app, (await c.get("/api/v1/auth/me")).json()["user"]["id"])
     assert row["homebox_token"] is None and row["paperless_token"] is None
+
+
+async def test_reconnecting_with_no_default_collection_says_so(setup):
+    from fake_homebox import FakeHomebox
+
+    app, c, user = setup
+    with respx.mock(assert_all_called=False) as mock:
+        fake = FakeHomebox(mock)
+        fake.keys["orphan-key"] = []
+        fake.no_default.add("orphan-key")
+        r = await c.put("/api/v1/me/connections/homebox", json={"token": "orphan-key"})
+        assert r.json() == {
+            "ok": False,
+            "message": "Homebox accepted the key, but your default collection no longer exists. "
+            "Choose another default in Homebox, then try again.",
+        }
+        assert (await _row(app, user.id))["homebox_token"] is None
+        # a key Homebox really refuses still says so
+        r = await c.put("/api/v1/me/connections/homebox", json={"token": "unknown"})
+        assert "rejected" in r.json()["message"]

@@ -37,11 +37,12 @@ async def create_place(
 ) -> Place:
     memberships = request.app.state.memberships
     collection_id = str(cid)
-    await memberships.require(user, collection_id)
-    client = await memberships.client(user, collection_id)
     try:
-        # One at a time per collection, so two people adding the same place make one.
+        # One at a time per collection, so two people adding the same place make one. Access is
+        # checked inside the wait: a create that queued must not outlive a disconnect.
         async with memberships.place_lock(collection_id):
+            await memberships.require(user, collection_id)
+            client = await memberships.client(user, collection_id)
             return await client.create_place(body.name, body.parent_id)
     except PlaceExists as exc:
         raise ApiError(409, "place_exists", f"{exc.name} already exists there.") from None
