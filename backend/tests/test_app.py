@@ -156,3 +156,9 @@ def test_create_app_is_a_factory(tmp_path):
     assert create_app(data_dir=tmp_path, static_dir=None) is not create_app(
         data_dir=tmp_path, static_dir=None
     )
+
+
+async def test_url_parse_error_not_in_response(make_client):
+    _, c = await make_client(routers=[_routes()])
+    r = await c.post("/api/v1/_set", json={"homebox_url": "https://us:PW@exa\u2100mple.com"})
+    assert r.status_code == 422 and "PW" not in r.text

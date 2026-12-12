@@ -1,3 +1,4 @@
+import asyncio
 import traceback
 
 import pytest
@@ -105,3 +106,35 @@ async def test_secrets_hidden_from_repr(store):
 def test_secret_keys_come_from_field_metadata():
     assert {"session_secret", "oidc_client_secret", "labelmaker_key"} <= SECRET_KEYS
     assert "oidc_issuer" not in SECRET_KEYS
+
+
+async def test_value_is_published_even_if_caller_is_cancelled_during_commit(store):
+    conn = store._db._conn
+    committing = asyncio.Event()
+    real_execute = conn.execute
+
+    async def spy(sql, *args):
+        if sql == "COMMIT":
+            committing.set()
+        return await real_execute(sql, *args)
+
+    conn.execute = spy
+    task = asyncio.create_task(store.update({"ai_model": "new"}))
+    await committing.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    conn.execute = real_execute
+    for _ in range(200):  # the write finishes on its own after the caller is gone
+        if store.get().ai_model == "new":
+            break
+        await asyncio.sleep(0.01)
+    row = await store._db.fetchone("SELECT value FROM settings WHERE key = 'ai_model'")
+    assert row is not None and store.get().ai_model == "new"
+    assert (await SettingsStore.load(store._db, store._box)).get().ai_model == "new"
+
+
+async def test_url_parse_error_does_not_echo_credentials(store):
+    with pytest.raises(ApiError) as ei:
+        await store.update({"homebox_url": "https://us:PW@exa\u2100mple.com"})
+    assert "PW" not in ei.value.message and "homebox_url" in ei.value.message

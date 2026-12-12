@@ -1,8 +1,8 @@
 import asyncio
 import sqlite3
-import threading
+import subprocess
+import sys
 
-import aiosqlite
 import pytest
 
 from whatsit.db import Database
@@ -41,10 +41,6 @@ async def test_duplicate_migration_version_rejected(tmp_path):
         await Database.open(tmp_path / "t.db", mig)
 
 
-def _connections():
-    return [t for t in threading.enumerate() if isinstance(t, aiosqlite.Connection)]
-
-
 @pytest.mark.parametrize("atomic", [True, False])
 async def test_cancelled_write_does_not_poison_connection(tmp_path, atomic):
     path = tmp_path / "t.db"
@@ -80,11 +76,21 @@ async def test_failing_second_statement_rolls_back_first(tmp_path):
     await db.close()
 
 
-async def test_opening_a_non_database_file_raises_and_closes(tmp_path):
+def test_opening_a_non_database_file_raises_and_exits(tmp_path):
+    # A leaked connection keeps its thread alive, so the process would hang at exit.
     path = tmp_path / "bad.db"
     path.write_bytes(b"this is not a sqlite database " * 200)
-    before = len(_connections())
-    with pytest.raises(sqlite3.DatabaseError):
-        await asyncio.wait_for(Database.open(path), timeout=5)
-    await asyncio.sleep(0.2)
-    assert len(_connections()) == before
+    code = (
+        "import asyncio, sys\n"
+        "from whatsit.db import Database\n"
+        "try:\n"
+        "    asyncio.run(Database.open(sys.argv[1]))\n"
+        "except Exception as e:\n"
+        "    print(type(e).__name__)\n"
+        "    raise SystemExit(3)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(path)], capture_output=True, text=True, timeout=20
+    )
+    assert result.returncode == 3, result.stderr
+    assert "DatabaseError" in result.stdout

@@ -1,3 +1,4 @@
+import asyncio
 import json
 from dataclasses import dataclass, field, fields
 from typing import Any
@@ -90,8 +91,14 @@ class SettingsStore:
                 statements.append((_UPSERT, (key, self._box.encrypt(value), 1)))
             else:
                 statements.append((_UPSERT, (key, json.dumps(value), 0)))
-        await self._db.execute_atomic(statements)
-        self._values = SettingsValues(**{**self._values.__dict__, **changed})
+
+        async def commit() -> None:
+            await self._db.execute_atomic(statements)
+            self._values = SettingsValues(**{**self._values.__dict__, **changed})
+
+        # Shielded: if the caller is cancelled during COMMIT the database still takes the
+        # change, so memory must follow it rather than keep the old value until restart.
+        await asyncio.shield(asyncio.ensure_future(commit()))
 
 
 _UPSERT = (

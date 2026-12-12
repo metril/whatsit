@@ -10,7 +10,10 @@ def check_url(value: str | None) -> str | None:
     # Messages must never include the value: it ends up in API responses and logs.
     if value is None:
         return None
-    parts = urlsplit(value)
+    try:
+        parts = urlsplit(value)
+    except ValueError:  # its own message quotes part of the URL, credentials included
+        raise ValueError("must be an http(s) URL, e.g. https://example.com") from None
     if parts.scheme not in ("http", "https") or not parts.netloc or any(c.isspace() for c in value):
         raise ValueError("must be an http(s) URL, e.g. https://example.com")
     return value

@@ -17,7 +17,11 @@ def utcnow() -> str:
 
 
 async def _transaction(conn: aiosqlite.Connection, work: Callable[[], Awaitable[None]]) -> None:
-    """BEGIN, work and COMMIT as one unit; any failure, including cancellation, rolls back."""
+    """BEGIN, work and COMMIT as one unit; a failure or cancellation before COMMIT rolls back.
+
+    Cancellation during COMMIT itself cannot be undone: the statement is already queued on the
+    database thread and may commit. Callers that mirror the result in memory must shield this.
+    """
     try:
         await conn.execute("BEGIN")
         await work()
