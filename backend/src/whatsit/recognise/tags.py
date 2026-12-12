@@ -48,12 +48,16 @@ async def tags_for(
             return []
         try:
             async with asyncio.timeout(timeout):
+                await app_state.memberships.require(user, collection_id)
+        except (TimeoutError, ApiError):  # not known to be a member: no tags, saved or not
+            return []
+        try:
+            async with asyncio.timeout(timeout):
                 return await _ask(app_state, user, collection_id, clock)
         except TimeoutError:
             pass
-        except ApiError as exc:
-            if exc.status == 404:  # not in this collection (any more)
-                return []
+        except ApiError:
+            return []
         except HomeboxNotFound:
             return []
         except HomeboxError:
@@ -66,7 +70,6 @@ async def tags_for(
 
 
 async def _ask(app_state, user: User, collection_id: str, clock) -> list[Tag]:
-    await app_state.memberships.require(user, collection_id)
     old = await saved(app_state.db, collection_id)
     if old and timedelta(0) <= clock() - old[1] < FRESH:
         return old[0]

@@ -111,6 +111,17 @@ async def test_left_collection_sends_no_tags(rig):
     assert await rig.ask(gone) == [] and gone.memberships.c.calls == 0
 
 
+async def test_saved_tags_need_the_membership_check_to_pass(rig):
+    app = rig.state(Client([A]))
+    await rig.ask(app)
+
+    async def trouble(user, cid):
+        raise ApiError(503, "unavailable", "down")
+
+    app.memberships.require = trouble
+    assert await rig.ask(app) == []
+
+
 async def test_switched_off_asks_nobody(rig):
     rig.settings.values = SettingsValues(ai_send_tags=False)
     app = rig.state(Client([A]))
