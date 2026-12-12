@@ -149,7 +149,7 @@ The container runs as user 1000 and works with a read-only root filesystem
 - Frontend (`frontend/`): `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`
 - End to end (`e2e/`): build the image with `docker build -f docker/Dockerfile -t whatsit:e2e .`,
   then `npm ci && npx playwright install chromium webkit && npx playwright test`. The tests
-  start the image and stub Homebox, Paperless and OIDC servers on free local ports. One
+  start the image and stub Homebox, Paperless and OIDC servers on free local ports. Some
   tests also start a real Homebox (pinned in `e2e/stubs/realHomebox.ts`; they are tagged
   `@contract`) and need Docker; without Docker they are skipped on your machine and fail in CI.
 - Release scripts: `.github/scripts/test-version.sh`
