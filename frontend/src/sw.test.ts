@@ -42,7 +42,7 @@ let handlers: Record<string, Handler>;
 let disk: ReturnType<typeof fakeCaches>;
 let net: { up: boolean; broken: Set<string>; status: number; calls: string[] };
 
-async function load(files: string[]) {
+async function load(files: string[], build = files.join("|")) {
   handlers = {};
   vi.resetModules();
   vi.stubGlobal("self", {
@@ -51,6 +51,7 @@ async function load(files: string[]) {
     clients: { claim: async () => {} },
   });
   vi.stubGlobal("__WHATSIT_FILES__", files);
+  vi.stubGlobal("__WHATSIT_BUILD__", build);
   await import("./sw.ts");
 }
 
@@ -152,6 +153,18 @@ describe("service worker", () => {
     await waited("activate");
     expect([...disk.stores.keys()]).not.toContain(first[0]); // old stores go on activate
     expect(disk.stores.size).toBe(1);
+  });
+
+  it("a build with the same files but other contents gets its own store, and a failed install leaves the live one", async () => {
+    await load(["/assets/app-1.js"], "one");
+    await waited("install");
+    await waited("activate");
+    const live = [...disk.stores.keys()];
+    await load(["/assets/app-1.js"], "two");
+    net.broken.add("/index.html");
+    await expect(waited("install")).rejects.toThrow();
+    expect([...disk.stores.keys()]).toEqual(live);
+    expect(live[0]).toBe("whatsit-one");
   });
 
   it("leaves other requests to the browser", async () => {

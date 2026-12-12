@@ -57,11 +57,15 @@ function download(blob: Blob, name: string) {
 export function Shoot({ who }: { who: ShootWho }) {
   const { sessionId } = useParams();
   const [fresh] = useState(newId);
+  // The person the screen started with stays until nothing is only in memory: a late answer naming someone else must not drop photos.
+  const [exposed, setExposed] = useState(false);
+  const used = useRef(who);
+  if (!exposed) used.current = who;
   if (!sessionId) return <Navigate to={`/shoot/${fresh}`} replace />;
-  return <Session key={`${who.id}:${sessionId}`} who={who} sessionId={sessionId} />;
+  return <Session key={`${used.current.id}:${sessionId}`} who={used.current} sessionId={sessionId} onExposed={setExposed} />;
 }
 
-function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
+function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: string; onExposed: (on: boolean) => void }) {
   const client = useQueryClient();
   const navigate = useNavigate();
   const { pathname, search } = useLocation();
@@ -96,6 +100,8 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
   const placePath = here ? prefs.placePath : [];
   const [picking, setPicking] = useState(false);
   const [choosing, setChoosing] = useState(false);
+  const exposedRef = useRef(false);
+  const [after, setAfter] = useState<null | (() => void)>(null); // what to do once nothing is only in memory
   const group = useRef<Group | null>(null);
   const [hasGroup, setHasGroup] = useState(false);
   function remember(next: typeof prefs) {
@@ -110,6 +116,7 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
     setPicking(false);
   }
   function pickCollection(id: string) {
+    if (exposedRef.current) return setAfter(() => () => pickCollection(id)); // photos only in memory: wait, or save them
     setChoosing(false);
     savePrefs(who.id, { collectionId: id, placeId: null, placePath: [] });
     navigate(`/shoot/${newId()}`, { replace: true }); // a session is one collection
@@ -123,11 +130,13 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
   const [held, setHeld] = useState<Held[]>([]);
   // Every photo that is only in memory (being rescued, or not rescued): leaving the screen would lose it.
   const [risky, setRisky] = useState<Held[]>([]);
-  const [leaving, setLeaving] = useState(false);
+  const [busy, setBusy] = useState(0); // taps whose photo is not yet written
   const safe = (key: string) => setRisky((r) => r.filter((x) => x.key !== key));
   const [notice, setNotice] = useState<string | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
-  const [lost, setLost] = useState(photoLost);
+  const [lost] = useState(photoLost); // read once: the mark is cleared right after the screen opens
+  const [lostShown, setLostShown] = useState(true);
+  useEffect(() => clearOpened(), []);
   const urls = useRef(new Set<string>());
   useEffect(() => {
     const all = urls.current;
@@ -185,7 +194,7 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
     const url = URL.createObjectURL(blob);
     urls.current.add(url);
     g.n++;
-    addFrame({ key: shot.id, url, item: g.item, safety: "kept" });
+    addFrame({ key: shot.id, url, item: g.item, safety: "saving" });
     setCount((n) => n + 1);
     if (prefs.collectionId !== c.collectionId) remember({ collectionId: c.collectionId, placeId: c.placeId, placePath: c.placePath });
     settle(await outbox.keep(shot), shot, blob);
@@ -207,6 +216,12 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
     }
   };
 
+  /** One at a time, in the order pressed. Counted from the tap, so leaving waits for it. */
+  function enqueue(job: () => Promise<void>) {
+    setBusy((n) => n + 1);
+    queue.current = queue.current.then(job).finally(() => setBusy((n) => n - 1));
+  }
+
   const phoneInput = useRef<HTMLInputElement>(null);
   const libraryInput = useRef<HTMLInputElement>(null);
   const opened = useRef<{ g: Group; c: { collectionId: string; placeId: string | null; placePath: string[] } } | null>(null);
@@ -214,7 +229,7 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
   function press(kind: "new" | "same") {
     if (!ready || !camOk || collectionId === null) return;
     setNotice(null);
-    setLost(false);
+    setLostShown(false);
     const g = itemFor(kind);
     if (!g) return;
     const c = { collectionId, placeId, placePath };
@@ -224,9 +239,13 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
       phoneInput.current?.click();
       return;
     }
-    queue.current = queue.current.then(async () => {
+    // The frame is taken now, at the tap; only writing it waits its turn.
+    const at = new Date().toISOString();
+    const still = cam.takeStill();
+    still.catch(() => {});
+    enqueue(async () => {
       try {
-        await keepPhoto(await cam.takeStill(), g, new Date().toISOString(), c);
+        await keepPhoto(await still, g, at, c);
       } catch {
         undoEmpty(g);
         setNotice("That picture didn't save. Take it again.");
@@ -252,14 +271,16 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
     clearOpened();
     const o = opened.current;
     opened.current = null;
-    if (!o || files.length === 0) return;
-    queue.current = queue.current.then(async () => {
+    if (!o) return;
+    const bad = files.map(refuse).filter((x): x is string => x !== null);
+    setProblems(bad);
+    enqueue(async () => {
       try {
-        for (const f of files) await keepPhoto(f, o.g, new Date(f.lastModified || Date.now()).toISOString(), o.c);
+        for (const f of files) if (!refuse(f)) await keepPhoto(f, o.g, new Date(f.lastModified || Date.now()).toISOString(), o.c);
       } catch {
-        undoEmpty(o.g);
         setNotice("That picture didn't save. Take it again.");
       }
+      undoEmpty(o.g); // nothing usable came back
     });
   }
 
@@ -269,9 +290,9 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
     if (files.length === 0 || collectionId === null) return;
     const bad = files.map(refuse).filter((x): x is string => x !== null);
     setProblems(bad);
-    setLost(false);
+    setLostShown(false);
     const c = { collectionId, placeId, placePath };
-    queue.current = queue.current.then(async () => {
+    enqueue(async () => {
       for (const f of files) {
         if (refuse(f)) continue;
         const g = itemFor("new")!; // each picture is its own item, in the order the phone gives them
@@ -298,15 +319,31 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
     settle(await outbox.keep(h.shot), h.shot, h.blob);
   }
 
+  const exposed = risky.length + busy > 0;
+  exposedRef.current = exposed;
+  useEffect(() => onExposed(exposed), [exposed, onExposed]);
   useEffect(() => {
-    if (risky.length === 0) return;
+    if (!exposed) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    // The Back button: stay on this screen and ask. The extra entry is what Back pops.
+    window.history.pushState(window.history.state, "");
+    const onPop = () => {
+      window.history.pushState(window.history.state, "");
+      setAfter(() => () => navigate(-2)); // past the screen and the entry made above
+    };
     window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [risky.length]);
+    window.addEventListener("popstate", onPop);
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      window.removeEventListener("popstate", onPop);
+    };
+  }, [exposed, navigate]);
   useEffect(() => {
-    if (leaving && risky.length === 0) navigate("/");
-  }, [leaving, risky.length, navigate]);
+    if (after && !exposed) {
+      setAfter(null);
+      after();
+    }
+  }, [after, exposed]);
   function saveAll() {
     for (const h of risky) saveHeld(h);
   }
@@ -318,6 +355,20 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
 
   return (
     <div className="shoot">
+      <div className="shoot-stage">
+        {live ? (
+          <video ref={cam.videoRef} className="shoot-video" playsInline muted autoPlay aria-label="Camera" />
+        ) : latest ? (
+          <img className="shoot-last" src={latest.url} alt="" />
+        ) : (
+          <p className="shoot-prompt">Tap the shutter to open your phone's camera.</p>
+        )}
+        {live && cam.state === "starting" && <p className="shoot-over" role="status">Starting the camera…</p>}
+        {live && cam.state === "stopped" && (
+          <button type="button" className="shoot-over shoot-restart" onClick={cam.restart}>Tap to restart the camera</button>
+        )}
+      </div>
+
       <header className="shoot-top">
         <button type="button" className="shoot-place" onClick={() => setPicking(true)} aria-disabled={off(collectionId === null)} aria-haspopup="dialog">
           <span className="shoot-place-label">Place</span>
@@ -333,21 +384,7 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
           )}
         </div>
       </header>
-
-      <div className="shoot-stage">
-        {live ? (
-          <video ref={cam.videoRef} className="shoot-video" playsInline muted autoPlay aria-label="Camera" />
-        ) : latest ? (
-          <img className="shoot-last" src={latest.url} alt="" />
-        ) : (
-          <p className="shoot-prompt">Tap the shutter to open your phone's camera.</p>
-        )}
-        {live && cam.state === "starting" && <p className="shoot-over" role="status">Starting the camera…</p>}
-        {live && cam.state === "stopped" && (
-          <button type="button" className="shoot-over shoot-restart" onClick={cam.restart}>Tap to restart the camera</button>
-        )}
-      </div>
-
+      <div className="shoot-bottom">
       <div className="shoot-notes">
         {who.sign === "out" && (
           <Notice tone="info">
@@ -361,7 +398,7 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
               : "No camera could be found here, so the phone's camera opens instead."}
           </Notice>
         )}
-        {lost && <Notice tone="error">That photo didn't arrive. Take it again.</Notice>}
+        {lost && lostShown && <Notice tone="error">That photo didn't arrive. Take it again.</Notice>}
         {collections.isError && !collectionId && (
           <Notice tone="error">
             Your collections can't be read, so there is nowhere to put photos yet. Connect once to choose.{" "}
@@ -409,20 +446,28 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
         >
           <span />
         </button>
-        <Button variant="primary" onClick={() => (risky.length > 0 ? setLeaving(true) : navigate("/"))}>
+        <Button onClick={() => (exposed ? setAfter(() => () => navigate("/")) : navigate("/"))}>
           Done{count > 0 ? ` (${count})` : ""}
         </Button>
+      </div>
       </div>
 
       <input ref={phoneInput} type="file" accept="image/*" capture="environment" className="sr-only" tabIndex={-1} aria-hidden="true" data-testid="phone-camera" onChange={onPhonePhoto} />
       <input ref={libraryInput} type="file" accept="image/*" multiple className="sr-only" tabIndex={-1} aria-hidden="true" data-testid="library" onChange={onLibrary} />
 
-      {leaving && risky.length > 0 && (
-        <Dialog title={`${risky.length} ${risky.length === 1 ? "photo isn't" : "photos aren't"} safe yet`} onClose={() => setLeaving(false)}>
-          <p>{risky.length === 1 ? "It is" : "They are"} only on the screen right now. Leaving loses {risky.length === 1 ? "it" : "them"} unless the server has {risky.length === 1 ? "it" : "them"} or you save {risky.length === 1 ? "it" : "them"} to your phone.</p>
+      {after && exposed && (
+        <Dialog
+          title={risky.length > 0 ? `${risky.length + busy} ${risky.length + busy === 1 ? "photo isn't" : "photos aren't"} safe yet` : `Saving ${busy} ${busy === 1 ? "photo" : "photos"}`}
+          onClose={() => setAfter(null)}
+        >
+          <p>
+            {risky.length > 0
+              ? "Leaving loses what is only on the screen unless the server has it or you save it to your phone."
+              : "One moment. This goes on by itself when they are saved."}
+          </p>
           <div className="outbox-actions">
-            <Button variant="primary" onClick={saveAll}>Save to phone</Button>
-            <Button onClick={() => setLeaving(false)}>Wait</Button>
+            {risky.length > 0 && <Button variant="primary" onClick={saveAll}>Save to phone</Button>}
+            <Button onClick={() => setAfter(null)}>Wait</Button>
           </div>
         </Dialog>
       )}

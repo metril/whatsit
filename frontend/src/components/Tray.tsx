@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 
-export type Safety = "kept" | "pending" | "lost" | "saved";
+export type Safety = "saving" | "kept" | "pending" | "lost" | "saved";
 
 export interface Frame {
   key: string;
@@ -11,6 +11,7 @@ export interface Frame {
 }
 
 const NOTE: Record<Safety, string | null> = {
+  saving: "Saving",
   kept: null,
   pending: "Not safe yet",
   lost: "Not kept",

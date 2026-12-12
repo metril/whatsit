@@ -107,6 +107,121 @@ describe("the shoot screen", () => {
     localStorage.setItem(CAMERA_KEY, "live");
   });
 
+  it("a burst of taps then Done keeps every photo, and the frame is taken at the tap", async () => {
+    fakeCamera();
+    noSignal();
+    // Writing is slow: each photo takes a while to reach the phone's storage.
+    const real = outbox.keep.bind(outbox);
+    vi.spyOn(outbox, "keep").mockImplementation(async (shot) => {
+      await new Promise((r) => setTimeout(r, 25));
+      return real(shot);
+    });
+    const taken: number[] = [];
+    const still = await import("../capture/still.ts");
+    vi.spyOn(still, "drawStill").mockImplementation(async () => {
+      taken.push(Date.now());
+      return new Blob([new Uint8Array([1, 2, 3, taken.length])], { type: "image/jpeg" });
+    });
+    const user = userEvent.setup();
+    renderApp("/shoot");
+    await screen.findByLabelText("Camera");
+    await waitFor(() => expect(isOff(shutter())).toBe(false));
+    const t0 = Date.now();
+    for (let i = 0; i < 8; i++) await user.click(shutter());
+    expect(taken).toHaveLength(8); // all grabbed before any write could finish
+    expect(Math.max(...taken) - t0).toBeLessThan(200);
+    await user.click(screen.getByRole("button", { name: /Done/ }));
+    await waitFor(() => expect(where().pathname).toBe("/"));
+    expect(await kept()).toHaveLength(8);
+  });
+
+  it("the Back button with a photo not yet safe stays and asks", async () => {
+    fakeCamera();
+    noSignal();
+    vi.spyOn(outbox, "keep").mockResolvedValue({ where: "nowhere", why: "full", rescued: new Promise<boolean>(() => {}) } satisfies Kept);
+    const user = userEvent.setup();
+    renderApp("/shoot");
+    await screen.findByLabelText("Camera");
+    await waitFor(() => expect(isOff(shutter())).toBe(false));
+    await user.click(shutter());
+    await screen.findByText("Not safe yet");
+    const push = vi.spyOn(window.history, "pushState");
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(push).toHaveBeenCalled(); // the entry Back popped is put back
+    expect(await screen.findByRole("dialog", { name: "1 photo isn't safe yet" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Camera")).toBeInTheDocument();
+  });
+
+  it("changing collection with a photo not yet safe asks first", async () => {
+    fakeCamera();
+    noSignal();
+    const b = fakeBackend();
+    b.collections = [{ id: CID, name: "Home" }, { id: "c0000000-0000-4000-8000-000000000002", name: "Shed" }];
+    vi.spyOn(outbox, "keep").mockResolvedValue({ where: "nowhere", why: "full", rescued: new Promise<boolean>(() => {}) } satisfies Kept);
+    server.use(http.get("/api/v1/collections", () => HttpResponse.json({ collections: b.collections, stale: false })));
+    const user = userEvent.setup();
+    renderApp("/shoot");
+    await screen.findByLabelText("Camera");
+    await waitFor(() => expect(isOff(shutter())).toBe(false));
+    await user.click(shutter());
+    await screen.findByText("Not safe yet");
+    const before = where().pathname;
+    await user.click(await screen.findByRole("button", { name: "Change collection" }));
+    await user.click(await screen.findByRole("button", { name: "Shed" }));
+    expect(await screen.findByRole("dialog", { name: "1 photo isn't safe yet" })).toBeInTheDocument();
+    expect(where().pathname).toBe(before);
+  });
+
+  it("a new frame is Saving until the phone has it", async () => {
+    fakeCamera();
+    noSignal();
+    let write!: () => void;
+    const real = outbox.keep.bind(outbox);
+    vi.spyOn(outbox, "keep").mockImplementation(async (shot) => {
+      await new Promise<void>((r) => (write = r));
+      return real(shot);
+    });
+    const user = userEvent.setup();
+    renderApp("/shoot");
+    await screen.findByLabelText("Camera");
+    await waitFor(() => expect(isOff(shutter())).toBe(false));
+    await user.click(shutter());
+    expect(await screen.findByText("Saving")).toBeInTheDocument();
+    await act(async () => write());
+    await waitFor(() => expect(screen.queryByText("Saving")).not.toBeInTheDocument());
+  });
+
+  it("the lost-photo notice is said once, not on every later load", async () => {
+    localStorage.setItem(OPENED_KEY, String(Date.now() - 60_000));
+    noSignal();
+    fakeCamera();
+    const first = renderApp("/shoot");
+    expect(await screen.findByText("That photo didn't arrive. Take it again.")).toBeInTheDocument();
+    first.unmount();
+    renderApp("/shoot");
+    await screen.findByLabelText("Camera");
+    expect(screen.queryByText(/didn't arrive/)).not.toBeInTheDocument();
+  });
+
+  it("a phone-camera result that is not a photo or is empty is refused and leaves no empty item", async () => {
+    localStorage.setItem(CAMERA_KEY, "phone");
+    noSignal();
+    const user = userEvent.setup({ applyAccept: false });
+    renderApp("/shoot");
+    await waitFor(() => expect(isOff(shutter())).toBe(false));
+    await user.click(shutter());
+    await user.upload(screen.getByTestId("phone-camera"), new File([], "empty.jpg", { type: "image/jpeg" }));
+    expect(await screen.findByText(/empty\.jpg is empty/)).toBeInTheDocument();
+    expect(await kept()).toHaveLength(0);
+    await user.click(shutter());
+    await user.upload(screen.getByTestId("phone-camera"), photo("clip.mov", "video/quicktime"));
+    expect(await screen.findByText(/clip\.mov isn't a photo/)).toBeInTheDocument();
+    expect(await kept()).toHaveLength(0);
+    expect(isOff(screen.getByRole("button", { name: "Same item" }))).toBe(true); // no empty item to add to
+  });
+
   it("changing place affects only later photos", async () => {
     fakeCamera();
     online().s.hangAll = true; // photos stay on the phone, so they can be looked at

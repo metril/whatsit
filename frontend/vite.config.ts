@@ -1,4 +1,5 @@
 /// <reference types="vitest/config" />
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { defineConfig, transformWithOxc } from "vite";
@@ -32,8 +33,17 @@ const serviceWorker = (): Plugin => {
       const built = Object.keys(bundle).filter((f) => !f.endsWith(".map") && !f.startsWith("licenses/") && f !== "sw.js");
       const copied = publicDir ? own(publicDir) : [];
       const files = [...new Set([...built, ...copied])].sort().map((f) => `/${f}`);
-      const { code } = await transformWithOxc(readFileSync(join(import.meta.dirname, "src/sw.ts"), "utf8"), "sw.ts");
-      this.emitFile({ type: "asset", fileName: "sw.js", source: `const __WHATSIT_FILES__ = ${JSON.stringify(files)};\n${code}` });
+      const text = readFileSync(join(import.meta.dirname, "src/sw.ts"), "utf8");
+      const { code } = await transformWithOxc(text, "sw.ts");
+      // Names the store: any change to a built file, a public file or the worker itself makes a new one.
+      const hash = createHash("sha256").update(text);
+      for (const f of built) {
+        const item = bundle[f];
+        hash.update(f).update(item.type === "chunk" ? item.code : item.source);
+      }
+      for (const f of copied) hash.update(f).update(readFileSync(join(publicDir, f)));
+      const build = hash.digest("hex").slice(0, 16);
+      this.emitFile({ type: "asset", fileName: "sw.js", source: `const __WHATSIT_FILES__ = ${JSON.stringify(files)};\nconst __WHATSIT_BUILD__ = ${JSON.stringify(build)};\n${code}` });
     },
   };
 };

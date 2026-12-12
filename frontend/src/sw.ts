@@ -1,6 +1,7 @@
 // The service worker: keeps the built files and the page on the phone, so /shoot opens with no signal.
 // It never answers /api, and it never reloads a page that is open. The build puts the file list in front of it.
 declare const __WHATSIT_FILES__: string[];
+declare const __WHATSIT_BUILD__: string;
 
 interface Scope {
   addEventListener(type: string, handler: (event: never) => void): void;
@@ -20,9 +21,9 @@ const PAGE = "/index.html";
 const PREFIX = "whatsit-";
 const WAIT_MS = 3000;
 
-// The name changes with the file list (the built files carry a hash in their names), so a new build gets its own store.
+// Every build has its own store, named by a hash of everything in it, so a failed install can never touch the one in use.
 const files = [PAGE, ...__WHATSIT_FILES__.filter((f) => f !== PAGE)];
-const STORE = PREFIX + [...files.join("|")].reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) >>> 0, 7).toString(36);
+const STORE = PREFIX + __WHATSIT_BUILD__;
 
 sw.addEventListener("install", (event: Wait) => {
   // The new store is built beside the old one. If any file fails, it is thrown away and the old version stays in charge.
