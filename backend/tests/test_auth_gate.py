@@ -8,11 +8,11 @@ GATES = {current_user, admin_user}
 # Reachable without a session, by exact method and path. Everything else needs a session.
 _ALL = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 OPEN = {
-    "/api/v1/health": {"GET"},
-    "/api/v1/auth/me": {"GET"},
+    "/api/v1/health": {"GET", "HEAD"},
+    "/api/v1/auth/me": {"GET", "HEAD"},
     "/api/v1/auth/setup": {"POST"},
-    "/api/v1/auth/login": {"GET"},
-    "/api/v1/auth/callback": {"GET"},
+    "/api/v1/auth/login": {"GET", "HEAD"},
+    "/api/v1/auth/callback": {"GET", "HEAD"},
     "/api/{path:path}": _ALL,  # the two catch-alls only answer a JSON 404
     "/api": _ALL,
     "/{full_path:path}": {"GET", "HEAD"},  # the SPA's static files

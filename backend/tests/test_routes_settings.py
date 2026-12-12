@@ -283,3 +283,23 @@ async def test_equivalent_addresses_keep_tokens(admin, first, second, cleared):
     await _store_token(app, "homebox", "tok")
     await c.put("/api/v1/settings", json={"homebox_url": second})
     assert (await _token_of(app, "homebox") is None) is cleared
+
+
+async def test_public_url_cannot_be_cleared_while_sign_in_is_active(activate, idp):
+    app, c = await activate(idp)
+    r = await c.put("/api/v1/settings", json={"public_url": None})
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "validation_error"
+    assert "public address" in r.json()["error"]["message"]
+    assert app.state.settings.get().public_url
+    # changing it, or clearing something else, still works
+    r = await c.put("/api/v1/settings", json={"public_url": "https://other.example.com"})
+    assert r.status_code == 200
+
+
+async def test_public_url_can_be_cleared_before_sign_in_is_active(make_client):
+    app, c = await make_client()
+    await app.state.settings.update({"public_url": "https://whatsit.example.com"})
+    await login_as(c, admin=True)
+    r = await c.put("/api/v1/settings", json={"public_url": None})
+    assert r.status_code == 200 and r.json()["public_url"] is None

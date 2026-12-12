@@ -80,3 +80,12 @@ def test_serve_logging_drops_query_strings_and_quiets_httpx(tmp_path, monkeypatc
     assert "/api/v1/auth/callback" in text and "SECRET" not in text and "S2" not in text
     # httpx logs full request URLs at INFO: keep them out
     assert config["loggers"]["httpx"]["level"] == "WARNING"
+
+
+def test_start_and_reset_auth_print_no_warnings(tmp_path):
+    import subprocess
+    import sys
+
+    code = "import warnings; warnings.simplefilter('default'); import whatsit.cli, whatsit.main"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stderr == ""

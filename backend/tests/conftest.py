@@ -55,6 +55,21 @@ async def login_as(client, *, admin: bool) -> User:
     return user
 
 
+async def set_oidc_active(app) -> None:
+    """Mark sign-in as set up without a test login, for tests about something else."""
+    await app.state.settings.update_internal(
+        {
+            "public_url": PUBLIC_URL,
+            "oidc_issuer": "https://idp.example.com",
+            "oidc_client_id": "client-abc",
+            "oidc_client_secret": "client-secret-xyz",
+            "oidc_admin_group": "admins",
+            "oidc_active": True,
+            "session_secret": "x" * 48,
+        }
+    )
+
+
 @pytest.fixture
 async def make_client(data_dir):
     """Build an app with its lifespan running; raise_app_exceptions=False so 500s are observable."""

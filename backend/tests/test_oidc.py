@@ -410,3 +410,104 @@ async def test_client_secret_is_trimmed_and_controls_refused(make_client, idp):
         assert (r.status_code == 200) is ok, bad
         if not ok:
             assert r.status_code == 422 and (not bad.strip() or bad.strip() not in r.text)
+
+
+async def test_authorization_code_flow_uses_pkce_s256(activate, idp):
+    import base64
+    import hashlib
+
+    app, _ = await activate(idp)
+    async with new_client(app) as c:
+        r = await c.get("/api/v1/auth/login")
+        q = parse_qs(urlsplit(r.headers["location"]).query)
+        assert q["code_challenge_method"] == ["S256"] and q["code_challenge"]
+        await idp.complete(c, r.headers["location"])
+    sent = parse_qs(idp.token_route.calls.last.request.content.decode())
+    digest = hashlib.sha256(sent["code_verifier"][0].encode()).digest()
+    assert base64.urlsafe_b64encode(digest).rstrip(b"=").decode() == q["code_challenge"][0]
+
+
+async def test_test_login_uses_pkce_too(make_client, idp):
+    app, c = await make_client()
+    await app.state.settings.update({"public_url": PUBLIC_URL})
+    await c.post("/api/v1/auth/setup", json={"code": app.state.setup.code})
+    r = await idp.start_test(c)
+    q = parse_qs(urlsplit(r.json()["authorize_url"]).query)
+    assert q["code_challenge_method"] == ["S256"]
+
+
+async def _start_with_doc(make_client, make_idp, **doc):
+    idp = make_idp()
+    idp.doc.update(doc)
+    app, c = await make_client()
+    await app.state.settings.update({"public_url": PUBLIC_URL})
+    await c.post("/api/v1/auth/setup", json={"code": app.state.setup.code})
+    return await idp.start_test(c)
+
+
+async def test_issuer_mismatch_message_names_the_provider_value_safely(make_client, make_idp):
+    r = await _start_with_doc(make_client, make_idp, issuer="https://other.example.com\n\x1b[2J")
+    message = r.json()["error"]["message"]
+    assert r.status_code == 502
+    assert "https://other.example.com" in message
+    assert "\n" not in message and "\x1b" not in message
+
+
+async def test_issuer_mismatch_message_is_length_limited(make_client, make_idp):
+    r = await _start_with_doc(make_client, make_idp, issuer="https://x.example.com/" + "a" * 5000)
+    assert 0 < len(r.json()["error"]["message"]) < 400
+
+
+@pytest.mark.parametrize(
+    "endpoint", ["javascript:alert(1)", "ftp://idp.example.com/a", "/authorize"]
+)
+async def test_authorization_endpoint_must_be_http_or_https(make_client, make_idp, endpoint):
+    r = await _start_with_doc(make_client, make_idp, authorization_endpoint=endpoint)
+    assert r.status_code == 502
+    assert "authorization_endpoint" in r.json()["error"]["message"]
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"email": {"a": 1}},
+        {"email": ["x@example.com"]},
+        {"email": "a\x00b@example.com"},
+        {"email": 12},
+        {"name": {"first": "x"}},
+        {"name": ["a"]},
+    ],
+)
+async def test_odd_email_and_name_claims_do_not_break_sign_in(activate, idp, claims):
+    app, _ = await activate(idp)
+    async with new_client(app) as c:
+        r = await idp.login(c, sub="odd", groups=["staff"], **claims)
+        assert r.status_code == 302 and r.headers["location"] == "/"
+        me = await _me(c)
+    assert me["state"] == "signed_in"
+    user = me["user"]
+    assert user["email"] == (None if "email" in claims else "test@example.com")
+    assert isinstance(user["name"], str) and user["name"]
+    user["name"].encode("utf-8")
+
+
+async def test_good_email_and_name_are_kept(activate, idp):
+    app, _ = await activate(idp)
+    async with new_client(app) as c:
+        await idp.login(c, sub="fine", groups=["staff"], email="a@example.com", name="Ann Lee")
+        user = (await _me(c))["user"]
+    assert (user["name"], user["email"]) == ("Ann Lee", "a@example.com")
+
+
+@pytest.mark.parametrize("value", ["bad\ud800", "a\x00b", "x\ny", 5, {"a": 1}, None, "  "])
+def test_clean_text_drops_what_is_not_valid_text(value):
+    from whatsit.oidc import clean_text
+
+    assert clean_text(value, 100) is None
+
+
+def test_clean_text_trims_and_limits():
+    from whatsit.oidc import clean_text
+
+    assert clean_text("  Ann Lee ", 100) == "Ann Lee"
+    assert clean_text("a" * 500, 100) == "a" * 100

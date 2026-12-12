@@ -1,7 +1,7 @@
 import httpx
 import pytest
 import respx
-from conftest import login_as
+from conftest import login_as, set_oidc_active
 
 HB = "https://homebox.example.com"
 PL = "https://paperless.example.com"
@@ -20,6 +20,7 @@ def hb_ok(mock, version="0.27.1", name="Alex"):
 async def setup(make_client):
     app, c = await make_client()
     await app.state.settings.update({"homebox_url": HB, "paperless_url": PL})
+    await set_oidc_active(app)
     user = await login_as(c, admin=False)
     return app, c, user
 
@@ -135,7 +136,8 @@ async def test_disconnect_removes_token(setup):
 
 
 async def test_connect_without_server_url_is_409(make_client):
-    _, c = await make_client()
+    app, c = await make_client()
+    await set_oidc_active(app)
     await login_as(c, admin=False)
     r = await c.put("/api/v1/me/connections/homebox", json={"token": "t"})
     assert (r.status_code, r.json()["error"]["code"]) == (409, "server_not_configured")
@@ -218,3 +220,18 @@ async def test_cancelled_token_save_still_holds_the_lock(setup):
     release.set()
     await other
     assert ran == ["second"] and not store._lock.locked()
+
+
+@pytest.mark.parametrize("service", ["homebox", "paperless"])
+async def test_setup_user_cannot_connect_before_sign_in_is_set_up(make_client, service):
+    app, c = await make_client()
+    await app.state.settings.update({"homebox_url": HB, "paperless_url": PL})
+    await login_as(c, admin=True)  # the setup admin: OIDC is not active yet
+    with respx.mock(assert_all_called=False) as mock:
+        route = hb_ok(mock)
+        r = await c.put(f"/api/v1/me/connections/{service}", json={"token": "tok"})
+        assert not route.called  # the token is not even sent to the server
+    assert r.status_code == 409
+    assert r.json()["error"]["message"] == ("Set up sign-in first, then connect your own account.")
+    row = await _row(app, (await c.get("/api/v1/auth/me")).json()["user"]["id"])
+    assert row["homebox_token"] is None and row["paperless_token"] is None

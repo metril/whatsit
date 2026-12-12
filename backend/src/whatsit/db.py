@@ -102,7 +102,18 @@ class Database:
         cur = await self._conn.execute("SELECT version FROM schema_migrations")
         # Set membership, not MAX(): a migration merged in below an applied one must still run.
         applied = {row[0] for row in await cur.fetchall()}
-        for version, path in self._discover(migrations_dir):
+        known = self._discover(migrations_dir)
+        unknown = sorted(applied - {version for version, _ in known})
+        if unknown:
+            # Running an older release on a newer schema could corrupt data quietly.
+            newest = max((version for version, _ in known), default=0)
+            raise RuntimeError(
+                "The database was changed by a newer version of whatsit (it has migration "
+                f"{unknown[-1]}, this version knows up to {newest}). "
+                "Downgrading is not supported: run the newer version, or restore a backup "
+                "made before the upgrade."
+            )
+        for version, path in known:
             if version in applied:
                 continue
             statements = self._split(path.read_text())

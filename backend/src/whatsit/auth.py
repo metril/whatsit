@@ -6,12 +6,12 @@ from dataclasses import dataclass
 from typing import Annotated, Any
 from urllib.parse import urlencode
 
-from authlib.integrations.starlette_client.apps import StarletteOAuth2App
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import RedirectResponse
 
 from whatsit import oidc, session
 from whatsit.errors import ApiError
+from whatsit.oidc import StarletteOAuth2App
 from whatsit.schemas import Me, OidcIn, SetupIn, User
 from whatsit.users import LOCAL_ISSUER, SETUP_SUBJECT, get_account, upsert_user
 

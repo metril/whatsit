@@ -274,9 +274,10 @@ def _json_with(value: bytes, *, key: bool = False) -> bytes:
 @pytest.fixture
 async def routes(make_client):
     """A signed-in admin whose homebox, paperless, ollama and compat servers are all set."""
-    from conftest import login_as
+    from conftest import login_as, set_oidc_active
 
     app, c = await make_client()
+    await set_oidc_active(app)
     await app.state.settings.update(
         {
             "homebox_url": HB,

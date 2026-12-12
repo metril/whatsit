@@ -50,6 +50,11 @@ async def list_connections(request: Request, user: CurrentUser) -> Connections:
 async def connect(service: str, body: TokenIn, request: Request, user: CurrentUser) -> TestResult:
     url_field, check = _service(service)
     store = request.app.state.settings
+    if not store.get().oidc_active:
+        # The setup admin disappears when sign-in is activated, and so would the connection.
+        raise ApiError(
+            409, "sign_in_not_set_up", "Set up sign-in first, then connect your own account."
+        )
     url = getattr(store.get(), url_field)
     if not url:
         raise ApiError(409, "server_not_configured", "An administrator has not set this server yet")

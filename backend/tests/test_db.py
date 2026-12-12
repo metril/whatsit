@@ -94,3 +94,19 @@ def test_opening_a_non_database_file_raises_and_exits(tmp_path):
     )
     assert result.returncode == 3, result.stderr
     assert "DatabaseError" in result.stdout
+
+
+async def test_database_from_a_newer_version_is_refused(tmp_path):
+    mig = tmp_path / "m"
+    mig.mkdir()
+    (mig / "0001_a.sql").write_text("CREATE TABLE a (x);")
+    (mig / "0002_b.sql").write_text("CREATE TABLE b (x);")
+    path = tmp_path / "t.db"
+    await (await Database.open(path, mig)).close()
+    (mig / "0002_b.sql").unlink()  # an older release opens the newer database
+    with pytest.raises(RuntimeError, match="newer version of whatsit") as exc:
+        await Database.open(path, mig)
+    assert "migration 2" in str(exc.value) and "Downgrading" in str(exc.value)
+    # nothing was touched and a matching release still opens it
+    (mig / "0002_b.sql").write_text("CREATE TABLE b (x);")
+    await (await Database.open(path, mig)).close()

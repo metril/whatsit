@@ -1,15 +1,25 @@
 import logging
+import unicodedata
+import warnings
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import quote, quote_plus
+from urllib.parse import quote, quote_plus, urlsplit
 
 import httpx
 from authlib.common.errors import AuthlibBaseError
+from authlib.deprecate import AuthlibDeprecationWarning
 from authlib.integrations.base_client import OAuthError
 from authlib.integrations.base_client.errors import MismatchingStateError
-from authlib.integrations.starlette_client import OAuth
-from authlib.integrations.starlette_client.apps import StarletteOAuth2App
 from fastapi import Request
+
+with warnings.catch_warnings():
+    # Authlib prefers the httpx2 package and warns once, on import, when it falls back to httpx.
+    # We stay on httpx (no new dependency); this hides that one message and nothing else.
+    warnings.filterwarnings(
+        "ignore", message="The httpx module is deprecated", category=AuthlibDeprecationWarning
+    )
+    from authlib.integrations.starlette_client import OAuth
+    from authlib.integrations.starlette_client.apps import StarletteOAuth2App
 
 log = logging.getLogger(__name__)
 
@@ -44,7 +54,7 @@ def build_client(issuer: str, client_id: str, client_secret: str) -> StarletteOA
         client_id=client_id,
         client_secret=client_secret,
         # trust_env off: proxy variables must not reroute the client secret.
-        client_kwargs={"scope": SCOPES, "trust_env": False},
+        client_kwargs={"scope": SCOPES, "trust_env": False, "code_challenge_method": "S256"},
     )
     return oauth.oidc
 
@@ -67,12 +77,23 @@ async def _metadata(client: StarletteOAuth2App, issuer: str) -> dict[str, Any]:
     if not isinstance(meta, dict):
         raise OidcError("The provider's discovery document is not a JSON object.", "unavailable")
     if meta.get("issuer") != issuer:
+        # Shown to the admin so a typo or a trailing slash is easy to spot; repr keeps control
+        # characters from the provider out of the message and the log.
+        theirs = repr(str(meta.get("issuer"))[:100])
         raise OidcError(
-            "The provider's issuer does not match the issuer that was entered.", "unavailable"
+            f"The provider's issuer is {theirs}, which does not match the issuer that was entered.",
+            "unavailable",
         )
     for key in REQUIRED_ENDPOINTS:
         if not isinstance(meta.get(key), str) or not meta[key]:
             raise OidcError(f"The provider's discovery document has no {key}.", "unavailable")
+    # The browser is sent here, so it must be a web address, not javascript: or similar.
+    parts = urlsplit(meta["authorization_endpoint"])
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise OidcError(
+            "The provider's authorization_endpoint is not an http or https address.",
+            "unavailable",
+        )
     advertised = meta.get("id_token_signing_alg_values_supported")
     if advertised is None:
         allowed = ["RS256"]  # the OIDC default
@@ -105,6 +126,20 @@ def _redact(text: str, *secrets: str | None) -> str:
     return text[:200]
 
 
+def clean_text(value: Any, limit: int) -> str | None:
+    """A claim as plain text, or None: not text, unencodable, empty, or with control characters."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    if not value or any(unicodedata.category(ch).startswith("C") for ch in value):
+        return None
+    return value[:limit]
+
+
 def _check_claims(claims: dict[str, Any], issuer: str, client_id: str) -> None:
     # authlib checks iss against discovery but not aud, so both are enforced here too.
     if claims.get("iss") != issuer:
@@ -115,7 +150,7 @@ def _check_claims(claims: dict[str, Any], issuer: str, client_id: str) -> None:
         raise OidcError("The ID token was issued for a different client.")
     if len(audiences) > 1 and claims.get("azp") != client_id:
         raise OidcError("The ID token was issued for a different client.")
-    if not claims.get("sub"):
+    if clean_text(claims.get("sub"), 255) is None:
         raise OidcError("The ID token has no subject.")
 
 
@@ -163,13 +198,18 @@ async def finish(
     except Exception as exc:  # joserfc and other verification errors
         log.info("sign-in failed: %s", type(exc).__name__)
         raise OidcError(f"The ID token could not be verified ({type(exc).__name__}).") from None
-    name = claims.get("name") or claims.get("preferred_username") or claims.get("email")
-    return Identity(
-        sub=str(claims["sub"]),
-        name=str(name or claims["sub"]),
-        email=claims.get("email"),
-        groups=groups,
+    email = clean_text(claims.get("email"), 254)
+    name = next(
+        (
+            text
+            for text in (
+                clean_text(claims.get(key), 200) for key in ("name", "preferred_username", "email")
+            )
+            if text
+        ),
+        clean_text(claims["sub"], 200),
     )
+    return Identity(sub=claims["sub"].strip(), name=name, email=email, groups=groups)
 
 
 async def _userinfo_groups(client: StarletteOAuth2App, token: dict, sub: str) -> list[str] | None:

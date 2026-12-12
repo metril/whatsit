@@ -13,12 +13,3 @@ class StripQuery(logging.Filter):
 
 # Their request lines include full URLs, query strings too.
 QUIET_LOGGERS = ("httpx", "httpcore", "authlib")
-
-
-def apply() -> None:
-    """For servers started without our log config (`uvicorn --factory whatsit.main:app`)."""
-    access = logging.getLogger("uvicorn.access")
-    if not any(isinstance(f, StripQuery) for f in access.filters):
-        access.addFilter(StripQuery())
-    for name in QUIET_LOGGERS:
-        logging.getLogger(name).setLevel(logging.WARNING)

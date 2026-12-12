@@ -162,3 +162,77 @@ async def test_url_parse_error_not_in_response(make_client):
     _, c = await make_client(routers=[_routes()])
     r = await c.post("/api/v1/_set", json={"homebox_url": "https://us:PW@exa\u2100mple.com"})
     assert r.status_code == 422 and "PW" not in r.text
+
+
+async def test_head_works_on_get_routes(make_client):
+    _, c = await make_client()
+    for path in ("/api/v1/health", "/api/v1/auth/me"):
+        r = await c.head(path)
+        assert r.status_code == 200 and r.content == b"", path
+
+
+@pytest.mark.parametrize("with_spa", [False, True])
+async def test_wrong_method_on_known_route_is_405_with_allow(make_client, static_dir, with_spa):
+    _, c = await make_client(static_dir if with_spa else None)
+    r = await c.post("/api/v1/health")
+    assert r.status_code == 405
+    assert r.json() == {"error": {"code": "method_not_allowed", "message": "Method not allowed"}}
+    assert set(r.headers["allow"].replace(" ", "").split(",")) == {"GET", "HEAD"}
+    r = await c.get("/api/v1/auth/logout")
+    assert r.status_code == 405 and r.headers["allow"] == "POST"
+
+
+async def test_unhashed_files_are_never_cached_and_assets_for_a_year(make_client, static_dir):
+    (static_dir / "favicon.svg").write_text("<svg/>")
+    _, c = await make_client(static_dir)
+    for path in ("/", "/items/42", "/index.html", "/favicon.svg"):
+        r = await c.get(path)
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", path
+    r = await c.get("/assets/app.js")
+    assert r.headers["cache-control"] == "public, max-age=31536000, immutable"
+    r = await c.head("/assets/app.js")
+    assert r.headers["cache-control"] == "public, max-age=31536000, immutable"
+
+
+async def test_missing_asset_is_404_not_the_app(make_client, static_dir):
+    _, c = await make_client(static_dir)
+    for path in ("/assets/gone.js", "/assets/sub/gone.css", "/assets"):
+        r = await c.get(path)
+        assert r.status_code == 404 and "spa" not in r.text, path
+        assert r.json()["error"]["code"] == "not_found"
+
+
+SECURITY_HEADERS = {
+    "content-security-policy": (
+        "default-src 'self'; img-src 'self' blob: data:; connect-src 'self'; "
+        "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    ),
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "same-origin",
+    "permissions-policy": "camera=(self)",
+}
+
+
+async def test_security_headers_on_every_response(make_client, static_dir):
+    (static_dir / "favicon.svg").write_text("<svg/>")
+    _, c = await make_client(static_dir, routers=[_routes()])
+    requests = [
+        ("GET", "/"),
+        ("GET", "/items/42"),
+        ("GET", "/favicon.svg"),
+        ("GET", "/assets/app.js"),
+        ("GET", "/assets/gone.js"),
+        ("GET", "/api/v1/health"),
+        ("GET", "/api/v1/nope"),
+        ("GET", "/api/v1/auth/me"),
+        ("GET", "/api/v1/settings"),  # 401
+        ("POST", "/api/v1/health"),  # 405
+        ("GET", "/api/v1/_needs_int?n=x"),  # 422
+        ("GET", "/api/v1/_boom"),  # 500
+        ("GET", "/api/v1/auth/login"),  # redirect
+    ]
+    for method, path in requests:
+        r = await c.request(method, path)
+        for name, value in SECURITY_HEADERS.items():
+            assert r.headers.get(name) == value, (method, path, r.status_code, name)
+        assert "unsafe" not in r.headers["content-security-policy"]

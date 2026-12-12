@@ -27,8 +27,12 @@ def describe_errors(errors: Sequence[Mapping[str, Any]]) -> str:
     return "; ".join(parts)
 
 
-def _body(status: int, code: str, message: str) -> JSONResponse:
-    return JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
+def _body(
+    status: int, code: str, message: str, headers: Mapping[str, str] | None = None
+) -> JSONResponse:
+    return JSONResponse(
+        {"error": {"code": code, "message": message}}, status_code=status, headers=headers
+    )
 
 
 def install_error_handlers(app: FastAPI) -> None:
@@ -40,7 +44,7 @@ def install_error_handlers(app: FastAPI) -> None:
     async def _http(_: Request, exc: StarletteHTTPException) -> JSONResponse:
         names = {404: ("not_found", "Not found"), 405: ("method_not_allowed", "Method not allowed")}
         code, message = names.get(exc.status_code, ("http_error", str(exc.detail)))
-        return _body(exc.status_code, code, message)
+        return _body(exc.status_code, code, message, exc.headers)  # keeps Allow on a 405
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:

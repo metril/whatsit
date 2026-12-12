@@ -132,6 +132,17 @@ class SettingsStore:
         changed = parsed.model_dump(exclude_unset=True)
         statements: list[tuple[str, tuple[object, ...]]] = []
         old = self._values
+        if (
+            "public_url" in changed
+            and changed["public_url"] is None
+            and changed.get("oidc_active", old.oidc_active)
+        ):
+            raise ApiError(
+                422,
+                "validation_error",
+                "public_url: The public address is needed for sign-in and cannot be cleared "
+                "while sign-in is set up.",
+            )
         for url_key, service in USER_TOKENS.items():
             if url_key in changed and not same_server(changed[url_key], getattr(old, url_key)):
                 statements.append(

@@ -357,28 +357,3 @@ async def test_invalid_port_is_a_validation_error_not_a_500(make_client, idp, ur
 
     with pytest.raises(ApiError):
         await app.state.settings.update({"homebox_url": url})
-
-
-def test_app_factory_applies_the_log_filter(monkeypatch):
-    import logging
-
-    from whatsit import main
-
-    logger = logging.getLogger("uvicorn.access")
-    before = list(logger.filters)
-    seen = []
-
-    class Capture(logging.Handler):
-        def emit(self, record):
-            seen.append(record.getMessage())
-
-    handler = Capture()
-    logger.addHandler(handler)
-    logger.setLevel(logging.INFO)
-    try:
-        main.app()
-        logger.info('%s - "%s %s HTTP/%s" %d', "c", "GET", "/cb?code=SECRET&state=S", "1.1", 302)
-    finally:
-        logger.removeHandler(handler)
-        logger.filters[:] = before
-    assert seen and "SECRET" not in seen[0] and "/cb" in seen[0]
