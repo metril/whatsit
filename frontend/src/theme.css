@@ -77,7 +77,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn-quiet { background: transparent; padding-inline: 12px; text-decoration: underline; text-underline-offset: 3px; }
 .btn-quiet:hover:not(:disabled) { background: var(--field); }
 .btn-danger { background: transparent; border-color: var(--accent); color: var(--accent); }
-.btn-danger:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); }
+/* Same specificity as the generic hover rule above, which would otherwise win the background. */
+.btn-danger:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--accent); color: var(--on-accent); }
 .btn-wide { width: 100%; }
 
 /* Fields */
