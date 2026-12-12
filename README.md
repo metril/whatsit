@@ -13,6 +13,60 @@ and links Paperless-ngx documents to the items they belong to.
 
 Requires Homebox 0.27 or later.
 
+## Run it
+
+```sh
+cp docker/compose.example.yml compose.yml   # pins a version; edit if you like
+docker compose up -d
+docker compose logs whatsit                  # the setup code is in here
+```
+
+Open `http://localhost:8000`, or the HTTPS address you serve it at.
+
+**First start.** The log prints a line such as `Setup code: ABCD-EFGH-IJKL`. Enter it
+on the first screen. You are then signed in as a temporary admin. In Settings, set the
+public address and your OpenID Connect provider, and run the test sign-in. Once it
+passes, only people from that provider can sign in, and the setup code stops working.
+Then set the Homebox and Paperless addresses; each person connects their own account
+under Connections.
+
+**Locked out of sign-in?** Return to setup mode, then restart to get a new setup code:
+
+```sh
+docker compose exec whatsit whatsit reset-auth
+docker compose restart whatsit
+```
+
+**HTTPS.** Sign-in needs HTTPS. Behind a reverse proxy, terminate TLS there and pass the
+original host through; set the public address in Settings to the HTTPS address people use.
+
+**Data.** Everything is in `/data`: the database and `secret.key`. `secret.key` decrypts
+the saved keys and tokens. Back up the whole folder together. Without the key, the saved
+secrets cannot be read, and whatsit refuses to start rather than make a new one.
+`/data` must be on a local filesystem that supports hard links (a Docker volume or a
+local disk). Network shares such as NFS or SMB are not supported.
+
+**Image tags.** `ghcr.io/metril/whatsit` is published for amd64 and arm64 as `X.Y.Z`
+(one release, never changes), `X.Y` (latest patch of a minor), `latest` (newest
+release) and `sha-<commit>`. Use `X.Y.Z` in production. The version shows at the
+bottom of Settings.
+
+The container runs as user 1000 and works with a read-only root filesystem
+(`--read-only --tmpfs /tmp`).
+
+## Develop
+
+- Backend (`backend/`): `uv run pytest -n auto`, `uv run ruff check . && uv run ruff format --check .`
+- Frontend (`frontend/`): `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`
+- End to end (`e2e/`): build the image with `docker build -f docker/Dockerfile -t whatsit:e2e .`,
+  then `npm ci && npx playwright install chromium && npx playwright test`. The tests
+  start the image and stub Homebox, Paperless and OIDC servers on free local ports.
+- Release scripts: `.github/scripts/test-version.sh`
+
+Releases are automatic: a conventional commit message (`feat:`, `fix:`, `feat!:`) on
+`main` that passes CI makes the next `vX.Y.Z` tag and image. While the major version is 0,
+a breaking change raises the minor version.
+
 ## Licence
 
 Proprietary, all rights reserved. See [LICENSE](LICENSE).

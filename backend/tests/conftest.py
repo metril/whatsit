@@ -246,3 +246,24 @@ async def serve():
     yield start
     for server in servers:
         server.close()
+
+
+def pytest_addoption(parser):
+    parser.addoption(
+        "--shard", metavar="I/N", help="run only slice I of N (1-based); every test is in one slice"
+    )
+
+
+def pytest_collection_modifyitems(config, items):
+    """Deterministic split for CI: sort by test id and deal them out round-robin."""
+    spec = config.getoption("--shard")
+    if not spec:
+        return
+    index, total = (int(part) for part in spec.split("/"))
+    if not 1 <= index <= total:
+        raise pytest.UsageError(f"--shard {spec}: I must be between 1 and N")
+    ordered = sorted(items, key=lambda item: item.nodeid)
+    mine = {item.nodeid for position, item in enumerate(ordered) if position % total == index - 1}
+    skipped = [item for item in items if item.nodeid not in mine]
+    config.hook.pytest_deselected(items=skipped)
+    items[:] = [item for item in items if item.nodeid in mine]

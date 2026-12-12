@@ -1,0 +1,19 @@
+# Copy this file, then: docker compose up -d
+# Pin a version tag (see "Image tags" in the README); `latest` can change under you.
+services:
+  whatsit:
+    image: ghcr.io/metril/whatsit:0.1.0
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    ports:
+      - "8000:8000"
+    volumes:
+      # A named volume on local disk. Everything whatsit keeps is in here.
+      - whatsit-data:/data
+    # Serve it over HTTPS in front, for example at https://whatsit.example.com
+
+volumes:
+  whatsit-data:

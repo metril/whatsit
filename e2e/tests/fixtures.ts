@@ -1,0 +1,104 @@
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { createServer } from "node:net";
+import { promisify } from "node:util";
+import { test as base } from "@playwright/test";
+import { startHomebox } from "../stubs/homebox.ts";
+import type { Stub } from "../stubs/listen.ts";
+import { startOidc } from "../stubs/oidc.ts";
+import { startPaperless } from "../stubs/paperless.ts";
+
+const run = promisify(execFile);
+const docker = (...args: string[]) => run("docker", args, { maxBuffer: 16 * 1024 * 1024 });
+
+// Which image is under test. Not an app setting: it only tells this harness what to run.
+const IMAGE = process.env.E2E_IMAGE ?? "whatsit:e2e";
+
+export interface Env {
+  url: string;
+  homebox: Stub;
+  paperless: Stub;
+  oidc: Stub & { issuer: string };
+  logs: () => Promise<string>;
+  setupCode: () => Promise<string>;
+  restart: () => Promise<void>;
+}
+
+async function freePort(): Promise<number> {
+  return new Promise((ok, fail) => {
+    const server = createServer();
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as { port: number };
+      server.close(() => ok(port));
+    });
+  });
+}
+
+async function waitHealthy(url: string): Promise<void> {
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    try {
+      const r = await fetch(`${url}/api/v1/health`);
+      if (r.ok) return;
+    } catch {
+      // not up yet
+    }
+    if (Date.now() > deadline) throw new Error("the app did not become healthy in 30 s");
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+
+export const test = base.extend<{ env: Env }>({
+  env: async ({}, use) => {
+    const id = randomBytes(5).toString("hex");
+    const name = `whatsit-e2e-${id}`;
+    const volume = `whatsit-e2e-${id}`;
+    const stubs: Stub[] = [];
+    const port = await freePort();
+    const url = `http://127.0.0.1:${port}`;
+    try {
+      const homebox = await startHomebox();
+      stubs.push(homebox);
+      const paperless = await startPaperless();
+      stubs.push(paperless);
+      const oidc = await startOidc();
+      stubs.push(oidc);
+      await docker("volume", "create", volume);
+      // Host networking lets the container reach the loopback stubs and the browser reach the
+      // app at the same address, which the sign-in redirect needs. The port is the app's own flag.
+      await docker(
+        "run", "-d", "--name", name, "--network", "host", "--read-only", "--tmpfs", "/tmp",
+        "--user", "1000:1000", "-v", `${volume}:/data`, IMAGE, "whatsit", "serve",
+        "--host", "127.0.0.1", "--port", String(port),
+      );
+      await waitHealthy(url);
+      const logs = async () => {
+        const out = await docker("logs", name);
+        return out.stdout + out.stderr;
+      };
+      await use({
+        url,
+        homebox,
+        paperless,
+        oidc,
+        logs,
+        setupCode: async () => {
+          const match = /Setup code: (\S+)/.exec(await logs());
+          if (!match) throw new Error("no setup code in the container log");
+          return match[1];
+        },
+        restart: async () => {
+          await docker("restart", "--time", "2", name);
+          await waitHealthy(url);
+        },
+      });
+    } finally {
+      await docker("rm", "-f", name).catch(() => {});
+      await docker("volume", "rm", "-f", volume).catch(() => {});
+      await Promise.all(stubs.map((s) => s.close()));
+    }
+  },
+});
+
+export { expect } from "@playwright/test";
