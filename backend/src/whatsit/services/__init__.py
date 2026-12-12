@@ -1,7 +1,9 @@
 """Checks of outside services. Each returns a TestResult; none raises for a bad server."""
 
 import asyncio
+import json
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
@@ -10,7 +12,7 @@ from whatsit.schemas import TestResult
 
 log = logging.getLogger(__name__)
 
-TIMEOUT_S = 10.0
+TIMEOUT_S = 10.0  # one deadline for a whole check, however many requests or pages it makes
 MAX_BYTES = 1_000_000
 
 
@@ -28,6 +30,37 @@ def fail(message: str) -> Checked:
     return Checked(ok=False, message=message)
 
 
+def lead(name: str) -> str:
+    return name[:1].upper() + name[1:]
+
+
+def wrong_server(name: str) -> CheckFailed:
+    return CheckFailed(f"The response did not look like it came from {name}. Check the address.")
+
+
+async def guarded(name: str, work: Callable[[], Awaitable[Checked]]) -> Checked:
+    """Run a check under the one deadline; whatever goes wrong becomes a result."""
+    try:
+        async with asyncio.timeout(TIMEOUT_S):
+            return await work()
+    except CheckFailed as exc:
+        return fail(str(exc))
+    except TimeoutError:
+        return fail(f"{lead(name)} timed out. Check the address and that it is running.")
+    except Exception as exc:  # last resort: a hostile response must never become a 500
+        log.warning("%s check failed unexpectedly: %s", name, type(exc).__name__)
+        return fail(f"The response from {name} could not be understood.")
+
+
+def _key_rejected(body: bytes) -> bool:
+    """Google answers an invalid API key with HTTP 400 and this reason, not 401."""
+    try:
+        details = json.loads(body)["error"]["details"]
+        return any(isinstance(d, dict) and d.get("reason") == "API_KEY_INVALID" for d in details)
+    except (ValueError, RecursionError, KeyError, TypeError):
+        return False
+
+
 async def get_json(
     url: str,
     *,
@@ -38,42 +71,57 @@ async def get_json(
 ) -> Any:
     """GET and parse JSON, or raise CheckFailed with advice.
 
-    Redirects are not followed (a proxy sign-in page must not receive the credential), the
-    body is capped, and nothing from the request or response goes into a message or log.
+    Redirects are not followed (a proxy sign-in page must not receive the credential), proxy
+    variables are ignored (they could reroute it), compression is refused (so the size cap
+    counts what is really sent), and nothing from the request or response goes into a message.
     """
+    sent = {**(headers or {}), "Accept-Encoding": "identity"}
     try:
-        async with asyncio.timeout(TIMEOUT_S):
-            async with httpx.AsyncClient(timeout=TIMEOUT_S, follow_redirects=False) as client:
-                async with client.stream("GET", url, headers=headers, params=params) as resp:
-                    status = resp.status_code
-                    body = bytearray()
-                    async for chunk in resp.aiter_bytes():
-                        body += chunk
-                        if len(body) > MAX_BYTES:
-                            raise CheckFailed(f"{name} sent a response that is too large.")
-    except (TimeoutError, httpx.TimeoutException):
-        raise CheckFailed(f"{name} timed out. Check the address and that it is running.") from None
+        async with httpx.AsyncClient(
+            timeout=TIMEOUT_S, follow_redirects=False, trust_env=False
+        ) as client:
+            async with client.stream("GET", url, headers=sent, params=params) as resp:
+                status = resp.status_code
+                encoding = resp.headers.get("content-encoding", "identity").strip().lower()
+                if encoding not in ("identity", ""):
+                    raise CheckFailed(
+                        f"{lead(name)} sent a compressed response, which is not accepted."
+                    )
+                body = bytearray()
+                async for chunk in resp.aiter_raw():
+                    body += chunk
+                    if len(body) > MAX_BYTES:
+                        raise CheckFailed(f"{lead(name)} sent a response that is too large.")
+    except httpx.TimeoutException:
+        raise CheckFailed(
+            f"{lead(name)} timed out. Check the address and that it is running."
+        ) from None
+    except (httpx.InvalidURL, ValueError):  # a bad address, or a credential that is not ASCII
+        raise CheckFailed(
+            f"Could not send a request to {name}. Check that the address is a valid web address "
+            f"and that the {credential} has no unusual characters."
+        ) from None
     except httpx.HTTPError as exc:
         log.debug("%s request failed: %s", name, type(exc).__name__)
         raise CheckFailed(f"Could not reach {name}. Check the address.") from None
     log.debug("%s answered HTTP %d", name, status)
     if 300 <= status < 400:
         raise CheckFailed(
-            f"{name} redirected the request. Use the final address, without the redirect."
+            f"{lead(name)} redirected the request. Use the final address, without the redirect."
         )
-    if status in (401, 403):
-        raise CheckFailed(f"{name} rejected the {credential}. Check it and try again.")
+    if status in (401, 403) or (status == 400 and _key_rejected(bytes(body))):
+        raise CheckFailed(f"{lead(name)} rejected the {credential}. Check it and try again.")
     if status == 404:
-        raise CheckFailed(f"{name} was not found at that address (HTTP 404). Check the address.")
-    if status == 429:
-        raise CheckFailed(f"{name} is limiting requests. Wait a moment and try again.")
-    if status >= 500:
-        raise CheckFailed(f"{name} had a server error (HTTP {status}). Try again later.")
-    if status >= 400:
-        raise CheckFailed(f"{name} refused the request (HTTP {status}).")
-    try:
-        return httpx.Response(status, content=bytes(body)).json()
-    except ValueError:
         raise CheckFailed(
-            f"That address is not a {name} server (it did not return JSON)."
-        ) from None
+            f"{lead(name)} was not found at that address (HTTP 404). Check the address."
+        )
+    if status == 429:
+        raise CheckFailed(f"{lead(name)} is limiting requests. Wait a moment and try again.")
+    if status >= 500:
+        raise CheckFailed(f"{lead(name)} had a server error (HTTP {status}). Try again later.")
+    if status >= 400:
+        raise CheckFailed(f"{lead(name)} refused the request (HTTP {status}).")
+    try:
+        return json.loads(bytes(body))
+    except (ValueError, RecursionError):
+        raise wrong_server(name) from None

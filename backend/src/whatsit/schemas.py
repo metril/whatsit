@@ -6,10 +6,25 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validat
 Provider = Literal["anthropic", "openai", "gemini", "ollama", "openai_compat"]
 
 
-def check_url(value: str | None) -> str | None:
+def _encodable(value: str | None) -> str | None:
+    """A lone surrogate cannot be sent as UTF-8; saved, it would break every settings read."""
+    if value is not None:
+        try:
+            value.encode()
+        except UnicodeEncodeError:
+            raise ValueError("contains characters that cannot be stored") from None
+    return value
+
+
+Text = Annotated[str, AfterValidator(_encodable)]
+
+
+def check_url(value: str | None, *, plain: bool = True) -> str | None:
+    """`plain`: no credentials, query or fragment (service addresses are only joined to paths)."""
     # Messages must never include the value: it ends up in API responses and logs.
     if value is None:
         return None
+    _encodable(value)
     try:
         parts = urlsplit(value)
         parts.port  # noqa: B018 - raises for a port that is not a number in 0-65535
@@ -17,6 +32,8 @@ def check_url(value: str | None) -> str | None:
         raise ValueError("must be an http(s) URL, e.g. https://example.com") from None
     if parts.scheme not in ("http", "https") or not parts.netloc or any(c.isspace() for c in value):
         raise ValueError("must be an http(s) URL, e.g. https://example.com")
+    if plain and ("@" in parts.netloc or "?" in value or "#" in value):
+        raise ValueError("must not contain a user name, password, query or fragment")
     return value
 
 
@@ -25,14 +42,20 @@ def clean_url(value: str | None) -> str | None:
     return value.rstrip("/") if value else value
 
 
-def _not_blank(value: str | None) -> str | None:
-    if value is not None and not value.strip():
+def _secret_text(value: str | None) -> str | None:
+    """Pasted keys keep no surrounding whitespace; what remains must be sendable in a header."""
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
         raise ValueError("must not be blank; send null to clear")
+    if not all("!" <= ch <= "~" for ch in value):
+        raise ValueError("must be plain ASCII text, without spaces or control characters")
     return value
 
 
-# Secret fields: never shown in a repr, and a blank value is an error (only null clears).
-Secret = Annotated[str | None, Field(repr=False), AfterValidator(_not_blank)]
+# Secret fields: never shown in a repr; only null clears; trimmed and plain ASCII.
+Secret = Annotated[str | None, Field(repr=False), AfterValidator(_secret_text)]
 
 
 class SettingsIn(BaseModel):
@@ -46,7 +69,7 @@ class SettingsIn(BaseModel):
     labelmaker_url: str | None = None
     labelmaker_key: Secret = None
     ai_provider: Provider | None = None
-    ai_model: str | None = None
+    ai_model: Text | None = None
     monthly_limit_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     anthropic_key: Secret = None
     openai_key: Secret = None
@@ -67,9 +90,9 @@ class InternalSettingsIn(SettingsIn):
     """Fields only the auth flow may write; never exposed through the settings API."""
 
     oidc_issuer: str | None = None
-    oidc_client_id: str | None = None
+    oidc_client_id: Text | None = None
     oidc_client_secret: Secret = None
-    oidc_admin_group: str | None = None
+    oidc_admin_group: Text | None = None
     oidc_active: bool | None = None
     session_secret: Secret = None
 
@@ -77,7 +100,7 @@ class InternalSettingsIn(SettingsIn):
     @classmethod
     def _issuer(cls, value: str | None) -> str | None:
         # Kept exactly as entered: OIDC compares issuers exactly, and some end in a slash.
-        return check_url(value)
+        return check_url(value, plain=False)
 
 
 class User(BaseModel):
@@ -102,15 +125,15 @@ class OidcIn(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     issuer: str
-    client_id: str = Field(min_length=1)
+    client_id: Text = Field(min_length=1)
     client_secret: Secret = None
-    admin_group: str = Field(min_length=1)
+    admin_group: Text = Field(min_length=1)
 
     @field_validator("issuer")
     @classmethod
     def _issuer(cls, value: str) -> str:
         # Exactly as entered: the provider's issuer is compared character for character.
-        return check_url(value) or value
+        return check_url(value, plain=False) or value
 
 
 class TestResult(BaseModel):

@@ -43,7 +43,8 @@ def build_client(issuer: str, client_id: str, client_secret: str) -> StarletteOA
         server_metadata_url=f"{issuer.rstrip('/')}/.well-known/openid-configuration",
         client_id=client_id,
         client_secret=client_secret,
-        client_kwargs={"scope": SCOPES},
+        # trust_env off: proxy variables must not reroute the client secret.
+        client_kwargs={"scope": SCOPES, "trust_env": False},
     )
     return oauth.oidc
 

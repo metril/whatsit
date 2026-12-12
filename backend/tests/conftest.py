@@ -216,3 +216,33 @@ async def activate(make_client):
         return app, client
 
     return run
+
+
+@pytest.fixture
+async def serve():
+    """A real local HTTP server on a free port: serve(handler) -> base URL.
+
+    handler(writer, path) writes the whole response itself, so tests can dribble bytes.
+    """
+    import asyncio
+
+    servers = []
+
+    async def start(handler):
+        async def on_client(reader, writer):
+            try:
+                head = await reader.readuntil(b"\r\n\r\n")
+                path = head.split(b" ", 2)[1].decode()
+                await handler(writer, path)
+            except (ConnectionError, asyncio.IncompleteReadError):
+                pass
+            finally:
+                writer.close()
+
+        server = await asyncio.start_server(on_client, "127.0.0.1", 0)
+        servers.append(server)
+        return f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+
+    yield start
+    for server in servers:
+        server.close()

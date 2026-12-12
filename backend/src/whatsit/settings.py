@@ -1,7 +1,9 @@
 import asyncio
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, fields
 from typing import Any
+from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
@@ -48,6 +50,25 @@ USER_TOKENS = {
 }  # users.<name>_token/_account
 ADMIN_SECRETS = {"labelmaker_url": "labelmaker_key", "compat_url": "compat_key"}  # ollama has none
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def same_server(a: str | None, b: str | None) -> bool:
+    """Equivalent addresses: host case and a default port do not make a different server."""
+    if a is None or b is None:
+        return a == b
+
+    def key(url: str) -> tuple:
+        try:
+            parts = urlsplit(url)
+            port = parts.port or _DEFAULT_PORTS.get(parts.scheme.lower())
+            return parts.scheme.lower(), parts.hostname, port, parts.path.rstrip("/")
+        except ValueError:
+            return (url,)
+
+    return key(a) == key(b)
+
+
 SECRET_KEYS = frozenset(f.name for f in fields(SettingsValues) if f.metadata.get("secret"))
 _KNOWN = {f.name for f in fields(SettingsValues)}
 
@@ -60,7 +81,7 @@ class SettingsStore:
         self._box = box
         self._values = values
         # Writers, and anything that must see a stable server address, take turns on this.
-        self.lock = asyncio.Lock()
+        self._lock = asyncio.Lock()
 
     @classmethod
     async def load(cls, db: Database, box: SecretBox) -> "SettingsStore":
@@ -91,8 +112,20 @@ class SettingsStore:
             raise ApiError(422, "validation_error", describe_errors(exc.errors())) from None
 
     async def _write(self, parsed: SettingsIn) -> None:
-        async with self.lock:
-            await self._write_locked(parsed)
+        await self.run_exclusive(lambda: self._write_locked(parsed))
+
+    async def run_exclusive[T](self, work: Callable[[], Awaitable[T]]) -> T:
+        """Run `work` holding the settings lock, to the end even if the caller is cancelled.
+
+        The lock lives inside the shielded task: a cancelled caller must not free it while a
+        commit is still running, or a token could be saved against a server that just changed.
+        """
+
+        async def locked() -> T:
+            async with self._lock:
+                return await work()
+
+        return await asyncio.shield(asyncio.ensure_future(locked()))
 
     async def _write_locked(self, parsed: SettingsIn) -> None:
         # Validation already passed for every key; now write all in one transaction.
@@ -100,7 +133,7 @@ class SettingsStore:
         statements: list[tuple[str, tuple[object, ...]]] = []
         old = self._values
         for url_key, service in USER_TOKENS.items():
-            if url_key in changed and changed[url_key] != getattr(old, url_key):
+            if url_key in changed and not same_server(changed[url_key], getattr(old, url_key)):
                 statements.append(
                     (
                         f"UPDATE users SET {service}_token = NULL, {service}_account = NULL "
@@ -114,7 +147,7 @@ class SettingsStore:
             if (
                 url_key in changed
                 and before is not None
-                and changed[url_key] != before
+                and not same_server(changed[url_key], before)
                 and secret_key not in changed
             ):
                 changed[secret_key] = None
@@ -126,13 +159,8 @@ class SettingsStore:
             else:
                 statements.append((_UPSERT, (key, json.dumps(value), 0)))
 
-        async def commit() -> None:
-            await self._db.execute_atomic(statements)
-            self._values = SettingsValues(**{**self._values.__dict__, **changed})
-
-        # Shielded: if the caller is cancelled during COMMIT the database still takes the
-        # change, so memory must follow it rather than keep the old value until restart.
-        await asyncio.shield(asyncio.ensure_future(commit()))
+        await self._db.execute_atomic(statements)
+        self._values = SettingsValues(**{**self._values.__dict__, **changed})
 
 
 _UPSERT = (

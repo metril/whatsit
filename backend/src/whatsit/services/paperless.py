@@ -1,23 +1,21 @@
-from whatsit.services import Checked, CheckFailed, fail, get_json
+from whatsit.services import Checked, get_json, guarded, wrong_server
 
 NAME = "Paperless-ngx"
 
 
 async def check(url: str, token: str) -> Checked:
-    try:
-        data = await get_json(
-            f"{url}/api/ui_settings/",
-            name=NAME,
-            credential="token",
-            headers={
-                "Authorization": f"Token {token}",
-                "Accept": "application/json; version=10",
-            },
-        )
-    except CheckFailed as exc:
-        return fail(str(exc))
+    return await guarded(NAME, lambda: _check(url, token))
+
+
+async def _check(url: str, token: str) -> Checked:
+    data = await get_json(
+        f"{url}/api/ui_settings/",
+        name=NAME,
+        credential="token",
+        headers={"Authorization": f"Token {token}", "Accept": "application/json; version=10"},
+    )
     user = data.get("user") if isinstance(data, dict) else None
     account = user.get("username") if isinstance(user, dict) else None
     if not isinstance(account, str) or not account:
-        return fail(f"That address is not a {NAME} server.")
+        raise wrong_server(NAME)
     return Checked(ok=True, message=f"Connected to {NAME} as {account}.", account=account)

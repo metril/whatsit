@@ -1,10 +1,11 @@
 import re
 
-from whatsit.services import Checked, CheckFailed, fail, get_json
+from whatsit.services import Checked, CheckFailed, get_json, guarded, wrong_server
 
 NAME = "Homebox"
 MINIMUM = (0, 27, 0)
-_VERSION = re.compile(r"^v?(\d+)\.(\d+)(?:\.(\d+))?(.*)$")
+# Digits are bounded so a hostile version string cannot make int() raise.
+_VERSION = re.compile(r"^v?([0-9]{1,9})\.([0-9]{1,9})(?:\.([0-9]{1,9}))?(?![0-9])(.*)$", re.S)
 
 
 def _show(version: tuple[int, ...]) -> str:
@@ -34,23 +35,24 @@ def _old(raw: object) -> str | None:
 
 
 async def check(url: str, token: str) -> Checked:
-    try:
-        status = await get_json(f"{url}/api/v1/status", name=NAME, credential="token")
-        build = status.get("build") if isinstance(status, dict) else None
-        if not isinstance(build, dict):
-            raise CheckFailed(f"That address is not a {NAME} server.")
-        if problem := _old(build.get("version")):
-            return fail(problem)
-        me = await get_json(
-            f"{url}/api/v1/users/self",
-            name=NAME,
-            credential="token",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-    except CheckFailed as exc:
-        return fail(str(exc))
+    return await guarded(NAME, lambda: _check(url, token))
+
+
+async def _check(url: str, token: str) -> Checked:
+    status = await get_json(f"{url}/api/v1/status", name=NAME, credential="token")
+    build = status.get("build") if isinstance(status, dict) else None
+    if not isinstance(build, dict):
+        raise wrong_server(NAME)
+    if problem := _old(build.get("version")):
+        raise CheckFailed(problem)
+    me = await get_json(
+        f"{url}/api/v1/users/self",
+        name=NAME,
+        credential="token",
+        headers={"Authorization": f"Bearer {token}"},
+    )
     item = me.get("item") if isinstance(me, dict) else None
     account = (item.get("name") or item.get("email")) if isinstance(item, dict) else None
     if not isinstance(account, str) or not account:
-        return fail(f"That address is not a {NAME} server.")
+        raise wrong_server(NAME)
     return Checked(ok=True, message=f"Connected to {NAME} as {account}.", account=account)

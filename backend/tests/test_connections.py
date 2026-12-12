@@ -97,24 +97,29 @@ async def test_paperless_connection_saved(setup):
 
 async def test_connections_are_per_user(setup):
     app, a, user_a = setup
-    with respx.mock() as mock:
-        route = hb_ok(mock)
-        await a.put("/api/v1/me/connections/homebox", json={"token": "tok-of-a"})
     from conftest import new_client
 
+    with respx.mock() as mock:
+        hb_ok(mock, name="Alex")
+        await a.put("/api/v1/me/connections/homebox", json={"token": "tok-of-a"})
     async with new_client(app) as b:
         user_b = await login_as(b, admin=True)
         assert user_b.id != user_a.id
-        assert (await b.get("/api/v1/me/connections")).json()["homebox"]["connected"] is False
+        # Never shown: B starts unconnected and sees nothing of A's account.
+        assert (await b.get("/api/v1/me/connections")).json()["homebox"] == {
+            "server_configured": True, "connected": False, "account": None}  # fmt: skip
         with respx.mock() as mock:
-            route = hb_ok(mock)
-            mock.get(f"{HB}/api/v1/users/self").mock(return_value=httpx.Response(401, json={}))
+            route = hb_ok(mock, name="Bea")
             await b.put("/api/v1/me/connections/homebox", json={"token": "tok-of-b"})
-            for call in mock.calls:
-                assert "tok-of-a" not in call.request.headers.get("authorization", "")
-            assert route is not None
+        # Never used: the only token B's request carried is B's own.
+        assert [c.request.headers["authorization"] for c in route.calls] == ["Bearer tok-of-b"]
+        row_b = await _row(app, user_b.id)
+        assert app.state.box.decrypt(row_b["homebox_token"]) == "tok-of-b"
+        assert row_b["homebox_account"] == "Bea"
         assert (await b.delete("/api/v1/me/connections/homebox")).status_code == 204
-    assert (await a.get("/api/v1/me/connections")).json()["homebox"]["connected"] is True
+    row_a = await _row(app, user_a.id)  # B's connect and disconnect left A alone
+    assert app.state.box.decrypt(row_a["homebox_token"]) == "tok-of-a"
+    assert (await a.get("/api/v1/me/connections")).json()["homebox"]["account"] == "Alex"
 
 
 async def test_disconnect_removes_token(setup):
@@ -161,3 +166,55 @@ async def test_token_not_saved_if_server_changed_during_check(setup):
         r = await c.put("/api/v1/me/connections/homebox", json={"token": "tok"})
     assert r.status_code == 200 and r.json()["ok"] is False
     assert (await _row(app, user.id))["homebox_token"] is None
+
+
+async def test_connect_result_has_no_models_key(setup):
+    _, c, _ = setup
+    with respx.mock() as mock:
+        hb_ok(mock)
+        r = await c.put("/api/v1/me/connections/homebox", json={"token": "t"})
+    assert set(r.json()) == {"ok", "message"}
+
+
+async def test_pasted_token_is_trimmed_and_odd_characters_rejected(setup):
+    app, c, user = setup
+    with respx.mock() as mock:
+        route = hb_ok(mock)
+        r = await c.put("/api/v1/me/connections/homebox", json={"token": "  tok-1\n"})
+        assert r.json()["ok"] is True
+        assert route.calls.last.request.headers["authorization"] == "Bearer tok-1"
+    assert app.state.box.decrypt((await _row(app, user.id))["homebox_token"]) == "tok-1"
+    for bad in ("to\u2019k", "to k", "to\tk", "to\x00k", "to\x7fk"):
+        r = await c.put("/api/v1/me/connections/homebox", json={"token": bad})
+        assert r.status_code == 422 and bad not in r.text
+        assert "ASCII" in r.json()["error"]["message"]
+
+
+async def test_cancelled_token_save_still_holds_the_lock(setup):
+    """A cancelled request must not release the lock while the write is still running."""
+    import asyncio
+
+    app, c, user = setup
+    store = app.state.settings
+    release = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def slow():
+        entered.set()
+        await release.wait()
+
+    task = asyncio.ensure_future(store.run_exclusive(slow))
+    await entered.wait()
+    task.cancel()
+    await asyncio.sleep(0)
+    ran = []
+
+    async def second():
+        ran.append("second")
+
+    other = asyncio.ensure_future(store.run_exclusive(second))
+    await asyncio.sleep(0.05)
+    assert ran == []  # the first write is still running, so nobody else got the lock
+    release.set()
+    await other
+    assert ran == ["second"] and not store._lock.locked()

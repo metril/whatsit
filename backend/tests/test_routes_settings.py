@@ -200,6 +200,7 @@ async def test_test_missing_settings_is_ok_false(admin):
     for service in ("anthropic", "openai", "gemini", "ollama", "openai_compat", "labelmaker"):
         r = await c.post(f"/api/v1/settings/test/{service}")
         assert r.status_code == 200 and r.json()["ok"] is False and r.json()["message"]
+        assert set(r.json()) == {"ok", "message"}  # models is absent, not null
 
 
 async def test_test_uses_saved_values(admin):
@@ -211,10 +212,74 @@ async def test_test_uses_saved_values(admin):
             return_value=httpx.Response(200, json={"data": [{"id": "gpt-x"}]})
         )
         mock.get("https://lm.example.com/api/v1/label-types").mock(
-            return_value=httpx.Response(200, json=[])
+            return_value=httpx.Response(200, json=[{"type": "text"}])
         )
         r = await c.post("/api/v1/settings/test/openai")
-        assert r.json() == {"ok": True, "message": r.json()["message"], "models": ["gpt-x"]}
+        assert set(r.json()) == {"ok", "message", "models"} and r.json()["models"] == ["gpt-x"]
         r = await c.post("/api/v1/settings/test/labelmaker")
-        assert r.json()["ok"] is True and r.json().get("models") is None
+        assert set(r.json()) == {"ok", "message"} and r.json()["ok"] is True  # models is absent
     assert "key-o" not in json.dumps(r.json())
+
+
+# --- input hygiene ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "key", ["labelmaker_key", "anthropic_key", "openai_key", "gemini_key", "compat_key"]
+)
+async def test_keys_are_trimmed_and_odd_characters_rejected(admin, key):
+    app, c = admin
+    r = await c.put("/api/v1/settings", json={key: "  abc123 \n"})
+    assert r.status_code == 200 and getattr(app.state.settings.get(), key) == "abc123"
+    for bad in ("ab’c", "ab c", "ab\tc", "ab\x00c", "abéc"):
+        r = await c.put("/api/v1/settings", json={key: bad})
+        assert (
+            r.status_code == 422 and bad not in r.text and "ASCII" in r.json()["error"]["message"]
+        )
+    assert getattr(app.state.settings.get(), key) == "abc123"
+
+
+async def test_lone_surrogate_is_refused_everywhere(admin):
+    app, c = admin
+    for key in ("ai_model",):
+        r = await c.put("/api/v1/settings", content=json.dumps({key: "a\ud800b"}),
+                        headers={"content-type": "application/json"})  # fmt: skip
+        assert r.status_code == 422
+    assert (await c.get("/api/v1/settings")).status_code == 200
+    assert app.state.settings.get().ai_model is None
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["public_url", "homebox_url", "paperless_url", "labelmaker_url", "ollama_url", "compat_url"],
+)
+@pytest.mark.parametrize(
+    "bad",
+    ["https://user:pw@example.com", "https://user@example.com", "https://example.com/?k=v",
+     "https://example.com/#zzq", "https://example.com?x", "https://\ud800.example.com"],
+)  # fmt: skip
+async def test_service_urls_refuse_credentials_query_and_fragment(admin, key, bad):
+    _, c = admin
+    r = await c.put("/api/v1/settings", content=json.dumps({key: bad}),
+                    headers={"content-type": "application/json"})  # fmt: skip
+    assert r.status_code == 422 and "pw" not in r.text and "zzq" not in r.text
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "cleared"),
+    [
+        ("https://Host.example.com", "https://host.example.com", False),
+        ("https://host.example.com", "https://host.example.com:443", False),
+        ("http://host.example.com:80", "http://HOST.example.com", False),
+        ("https://host.example.com", "https://host.example.com:8443", True),
+        ("https://host.example.com", "http://host.example.com", True),
+        ("https://host.example.com/a", "https://host.example.com/b", True),
+        ("https://host.example.com", "https://other.example.com", True),
+    ],
+)
+async def test_equivalent_addresses_keep_tokens(admin, first, second, cleared):
+    app, c = admin
+    await c.put("/api/v1/settings", json={"homebox_url": first})
+    await _store_token(app, "homebox", "tok")
+    await c.put("/api/v1/settings", json={"homebox_url": second})
+    assert (await _token_of(app, "homebox") is None) is cleared

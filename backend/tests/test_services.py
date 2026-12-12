@@ -10,6 +10,7 @@ from whatsit.settings import SettingsValues
 HB = "https://homebox.example.com"
 PL = "https://paperless.example.com"
 LM = "https://labels.example.com"
+LABEL_TYPES = [{"type": "text", "title": "Text", "category": "basic", "params_schema": {}}]
 
 
 @pytest.fixture
@@ -72,7 +73,7 @@ async def test_html_response_is_not_a_500(mock):
         return_value=httpx.Response(200, text="<html>Sign in</html>")
     )
     r = await homebox.check(HB, "tok")
-    assert not r.ok and "not a Homebox server" in r.message
+    assert not r.ok and "did not look like" in r.message
 
 
 async def test_redirect_is_not_followed(mock):
@@ -136,7 +137,7 @@ async def test_paperless_bad_token_html_and_redirect(mock):
     pl_route(mock, return_value=httpx.Response(401, json={"detail": "x"}))
     assert "rejected" in (await paperless.check(PL, "t")).message.lower()
     pl_route(mock, return_value=httpx.Response(200, text="<html></html>"))
-    assert "not a Paperless-ngx server" in (await paperless.check(PL, "t")).message
+    assert "did not look like" in (await paperless.check(PL, "t")).message
     pl_route(mock, return_value=httpx.Response(301, headers={"location": "https://x.example.com"}))
     assert "redirect" in (await paperless.check(PL, "t")).message.lower()
     pl_route(mock, return_value=httpx.Response(200, json={"settings": {}}))
@@ -147,7 +148,9 @@ async def test_paperless_bad_token_html_and_redirect(mock):
 
 
 async def test_labelmaker_ok_and_bad_key(mock):
-    route = mock.get(f"{LM}/api/v1/label-types").mock(return_value=httpx.Response(200, json=[]))
+    route = mock.get(f"{LM}/api/v1/label-types").mock(
+        return_value=httpx.Response(200, json=LABEL_TYPES)
+    )
     assert (await labelmaker.check(LM, "k")).ok
     assert route.calls.last.request.headers["authorization"] == "Bearer k"
     route.mock(return_value=httpx.Response(403, json={}))

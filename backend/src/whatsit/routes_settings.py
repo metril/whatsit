@@ -62,7 +62,7 @@ async def put_settings(
     return present(store.get())
 
 
-@router.post("/test/{service}")
+@router.post("/test/{service}", response_model_exclude_none=True)
 async def test_service(service: str, request: Request, _: AdminUser) -> TestResult:
     # Tests the saved values, so a typed-but-unsaved key is never sent anywhere.
     values = request.app.state.settings.get()

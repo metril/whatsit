@@ -6,6 +6,7 @@ from whatsit.auth import CurrentUser
 from whatsit.errors import ApiError
 from whatsit.schemas import Conn, Connections, TestResult, TokenIn
 from whatsit.services import homebox, paperless
+from whatsit.settings import same_server
 
 router = APIRouter(prefix="/api/v1/me/connections")
 
@@ -45,7 +46,7 @@ async def list_connections(request: Request, user: CurrentUser) -> Connections:
     return Connections(homebox=conn("homebox"), paperless=conn("paperless"))
 
 
-@router.put("/{service}")
+@router.put("/{service}", response_model_exclude_none=True)
 async def connect(service: str, body: TokenIn, request: Request, user: CurrentUser) -> TestResult:
     url_field, check = _service(service)
     store = request.app.state.settings
@@ -55,17 +56,20 @@ async def connect(service: str, body: TokenIn, request: Request, user: CurrentUs
     result = await check(url, body.token)
     if not result.ok:
         return TestResult(ok=False, message=result.message)  # a working connection stays as is
-    async with store.lock:
+
+    async def save() -> bool:
         # The address may have changed while we were checking: the token was verified
         # against a different server, so it must not be saved for this one.
-        if getattr(store.get(), url_field) != url:
-            return TestResult(
-                ok=False, message="The server address changed while checking. Try again."
-            )
+        if not same_server(getattr(store.get(), url_field), url):
+            return False
         await request.app.state.db.execute(
             f"UPDATE users SET {service}_token = ?, {service}_account = ? WHERE id = ?",
             (request.app.state.box.encrypt(body.token), result.account, user.id),
         )
+        return True
+
+    if not await store.run_exclusive(save):
+        return TestResult(ok=False, message="The server address changed while checking. Try again.")
     return TestResult(ok=True, message=result.message)
 
 
