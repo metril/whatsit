@@ -85,7 +85,7 @@ describe("the contact sheet", () => {
     expect(s.calls.map((c) => c.path)).toContain("restore 00000000-0000-4000-8000-000000000001");
     expect(screen.queryByText("Photo removed.")).not.toBeInTheDocument();
     // Without Undo, the offer goes away after its time.
-    undoWindow.ms = 40;
+    undoWindow.ms = 400;
     await user.click(frames()[1]);
     await user.click(await screen.findByRole("button", { name: "Remove photo" }));
     await screen.findByText("Photo removed.");
@@ -110,7 +110,7 @@ describe("the contact sheet", () => {
   });
 
   it("a failed Undo is not timed out", async () => {
-    undoWindow.ms = 40;
+    undoWindow.ms = 400; // long enough to click Undo on a loaded machine, short enough to outwait
     const s = fakeSessions([group(1, [1]), group(2, [2])]);
     const user = userEvent.setup();
     open();
@@ -119,7 +119,7 @@ describe("the contact sheet", () => {
     s.failRestore = 1;
     await user.click(await screen.findByRole("button", { name: "Undo" }));
     await screen.findByText("That photo wasn't brought back.");
-    await act(async () => void (await new Promise((r) => setTimeout(r, 120))));
+    await act(async () => void (await new Promise((r) => setTimeout(r, 800)))); // twice the window
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   });
 
