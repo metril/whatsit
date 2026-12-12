@@ -442,3 +442,92 @@ async def test_approve_body_is_only_a_revision(hb):
     ref = post["requestBody"]["content"]["application/json"]["schema"]["$ref"].rsplit("/", 1)[1]
     assert set(schema["components"]["schemas"][ref]["properties"]) == {"revision"}
     assert not [p for p in schema["paths"] if p.endswith("/approve") and "{did}" not in p]
+
+
+# -- fix round 1 ---------------------------------------------------------------------------------
+
+
+async def test_approve_loses_to_a_place_cleared_mid_request(hb):
+    sid, gid, _, did = await seed(hb)
+    db = hb.app.state.db
+    real = hb.app.state.memberships.client
+
+    async def clearing(user, collection_id):
+        await db.execute("UPDATE photo_groups SET place_id = NULL WHERE id = ?", (gid,))
+        return await real(user, collection_id)
+
+    hb.app.state.memberships.client = clearing
+    r = await act(hb, did, "approve")
+    assert r.status_code == 422 and code(r) == "needs_place"
+    assert (await draft_row(hb, did))["state"] == "ready"
+
+
+async def test_approve_loses_to_a_place_moved_mid_request(hb):
+    sid, gid, _, did = await seed(hb)
+    db = hb.app.state.db
+    real = hb.app.state.memberships.client
+
+    async def moving(user, collection_id):
+        await db.execute("UPDATE photo_groups SET place_id = ? WHERE id = ?", (new_id(), gid))
+        return await real(user, collection_id)
+
+    hb.app.state.memberships.client = moving
+    r = await act(hb, did, "approve")
+    assert r.status_code == 409 and code(r) == "draft_changed"
+    assert (await draft_row(hb, did))["state"] == "ready"
+
+
+async def test_approve_loses_to_a_photo_deleted_mid_request(hb):
+    _, _, pid, did = await seed(hb)
+    db = hb.app.state.db
+    real = hb.app.state.memberships.client
+
+    async def deleting(user, collection_id):
+        await db.execute(
+            "UPDATE photos SET deleted_at = '2026-12-12T10:00:00Z' WHERE id = ?", (pid,)
+        )
+        return await real(user, collection_id)
+
+    hb.app.state.memberships.client = deleting
+    assert (await act(hb, did, "approve")).status_code == 404
+    assert (await draft_row(hb, did))["state"] == "ready"
+
+
+async def test_saved_draft_says_saved_not_partly(hb):
+    _, _, _, did = await seed(hb)
+    db = hb.app.state.db
+    await db.execute("UPDATE drafts SET state = 'saved' WHERE id = ?", (did,))
+    await db.execute(
+        "INSERT INTO save_steps (draft_id, step, homebox_id, outcome) "
+        "VALUES (?, 'create', 'x', 'done')",
+        (did,),
+    )
+    for r in (await patch(hb, did), await act(hb, did, "skip"), await act(hb, did, "reopen")):
+        assert r.status_code == 409 and code(r) == "draft_locked"
+        assert "partly" not in r.json()["error"]["message"]
+
+
+async def test_same_place_patch_keeps_approvals(hb):
+    sid, gid, _, did = await seed(hb)
+    assert (await act(hb, did, "approve")).status_code == 200
+    group = await hb.app.state.db.fetchone("SELECT * FROM photo_groups WHERE id = ?", (gid,))
+    r = await hb.client.patch(
+        f"/api/v1/sessions/{sid}/groups/{gid}",
+        json={"place_id": group["place_id"], "place_path": ["Shed", "Renamed"]},
+    )
+    assert r.status_code == 200
+    row = await draft_row(hb, did)
+    assert row["state"] == "approved" and row["revision"] == 2
+
+
+async def test_moving_group_also_clears_failed_saves(hb):
+    sid, gid, _, did = await seed(hb)
+    await hb.app.state.db.execute(
+        "UPDATE drafts SET state = 'save_failed', approved_by = ?, problem = 'x' WHERE id = ?",
+        (hb.user.id, did),
+    )
+    await hb.client.patch(
+        f"/api/v1/sessions/{sid}/groups/{gid}", json={"place_id": new_id(), "place_path": ["Box"]}
+    )
+    row = await draft_row(hb, did)
+    assert row["state"] == "ready" and row["approved_by"] is None and row["problem"] is None

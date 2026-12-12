@@ -174,13 +174,25 @@ async def _fresh(db: Database, draft_id: str, homebox_url: str | None) -> Draft:
     return draft_of(row, homebox_url)
 
 
+NEEDS_PLACE = ApiError(422, "needs_place", "Choose a place for this item first.")
+
+
 async def _refusal(db: Database, draft_id: str, revision: int) -> ApiError:
     """Why a change did not happen: it is gone, someone got there first, or it may not change."""
-    row = await db.fetchone("SELECT state, revision FROM drafts WHERE id = ?", (draft_id,))
-    if row is None:
+    row = await db.fetchone(
+        "SELECT d.state, d.revision, g.place_id, "
+        "EXISTS (SELECT 1 FROM photos p WHERE p.id = d.photo_id AND p.deleted_at IS NOT NULL) "
+        "AS photo_gone FROM drafts d JOIN photo_groups g ON g.id = d.group_id WHERE d.id = ?",
+        (draft_id,),
+    )
+    if row is None or row["photo_gone"]:
         return NOT_FOUND
     if row["revision"] != revision:
         return CHANGED
+    if row["state"] in ("saving", "saved"):
+        return ApiError(409, "draft_locked", "This item is being saved or is in Homebox already.")
+    if row["state"] == "skipped":
+        return ApiError(409, "draft_locked", "This item was skipped. Bring it back first.")
     partly = await db.fetchone(
         "SELECT 1 FROM save_steps WHERE draft_id = ? AND step = 'create' AND outcome = 'done'",
         (draft_id,),
@@ -191,10 +203,10 @@ async def _refusal(db: Database, draft_id: str, revision: int) -> ApiError:
             "draft_locked",
             "This item is partly in Homebox. Finish saving, then change it there.",
         )
-    if row["state"] in ("saving", "saved"):
-        return ApiError(409, "draft_locked", "This item is being saved or is in Homebox already.")
-    if row["state"] == "skipped":
-        return ApiError(409, "draft_locked", "This item was skipped. Bring it back first.")
+    if row["place_id"] is None:
+        return NEEDS_PLACE
+    if row["state"] == "ready":
+        return CHANGED  # open and unchanged, so what moved is its place
     return ApiError(409, "draft_locked", "That cannot be done to this item now.")
 
 
@@ -206,6 +218,7 @@ async def _change(
     states: tuple[str, ...],
     *,
     also: str = "",
+    also_params: tuple[Any, ...] = (),
     homebox_url: str | None = None,
 ) -> Draft:
     """One statement: only if nobody changed the draft since `revision` and it is in a state this
@@ -216,7 +229,7 @@ async def _change(
     row = await db.fetchone(
         f"UPDATE drafts SET {columns}, revision = revision + 1, touched_at = ? "
         f"WHERE id = ? AND revision = ? AND state IN ({marks}) {also} RETURNING id",
-        (*sets.values(), utcnow(), draft.id, revision, *states),
+        (*sets.values(), utcnow(), draft.id, revision, *states, *also_params),
     )
     if row is None:
         raise await _refusal(db, draft.id, revision)
@@ -295,10 +308,25 @@ async def approve(
     if "size_unconfirmed" in draft.checks:
         raise ApiError(422, "check_size", "Confirm the size first.")
     if draft.place_id is None:
-        raise ApiError(422, "needs_place", "Choose a place for this item first.")
+        raise NEEDS_PLACE
     await memberships.client(user, draft.collection_id)  # refuses a key Homebox turned down
     sets = {"state": "approved", "approved_by": user.id, "approved_at": utcnow(), "problem": None}
-    return await _change(db, draft, revision, sets, ("ready",), homebox_url=homebox_url)
+    # Still the place and the photo the person saw: either may have changed during the await.
+    still = (
+        "AND (SELECT place_id FROM photo_groups g WHERE g.id = drafts.group_id) = ? "
+        "AND NOT EXISTS (SELECT 1 FROM photos p WHERE p.id = drafts.photo_id "
+        "AND p.deleted_at IS NOT NULL)"
+    )
+    return await _change(
+        db,
+        draft,
+        revision,
+        sets,
+        ("ready",),
+        also=still,
+        also_params=(draft.place_id,),
+        homebox_url=homebox_url,
+    )
 
 
 NO_APPROVAL: dict[str, Any] = {"approved_by": None, "approved_at": None, "problem": None}

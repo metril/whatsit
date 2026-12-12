@@ -202,20 +202,22 @@ async def patch_group(
     group = await find_group(db, str(gid))
     if group is None or group.session_id != row.id:
         raise NOT_FOUND
-    now = utcnow()
-    await db.execute_atomic(
-        [
-            (
-                "UPDATE photo_groups SET place_id = ?, place_path = ? WHERE id = ?",
-                (body.place_id, json.dumps(body.place_path), group.id),
-            ),
-            (  # an approval was for the old place
+    statements = [
+        (
+            "UPDATE photo_groups SET place_id = ?, place_path = ? WHERE id = ?",
+            (body.place_id, json.dumps(body.place_path), group.id),
+        )
+    ]
+    if body.place_id != group.place_id:
+        statements.append(
+            (  # an approval, or a failed save, was for the old place
                 "UPDATE drafts SET state = 'ready', approved_by = NULL, approved_at = NULL, "
-                "revision = revision + 1, touched_at = ? WHERE group_id = ? AND state = 'approved'",
-                (now, group.id),
-            ),
-        ]
-    )
+                "problem = NULL, revision = revision + 1, touched_at = ? "
+                "WHERE group_id = ? AND state IN ('approved', 'save_failed')",
+                (utcnow(), group.id),
+            )
+        )
+    await db.execute_atomic(statements)
     return await group_view(db, (await find_group(db, group.id)) or group)
 
 
