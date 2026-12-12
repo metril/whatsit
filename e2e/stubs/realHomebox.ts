@@ -10,6 +10,7 @@ export const REAL_HOMEBOX_IMAGE = "ghcr.io/sysadminsmedia/homebox@sha256:9d0b647
 
 export interface RealPerson {
   email: string;
+  password: string;
   /** A key made for whatsit, as a person would paste it into Connections. */
   key: string;
   keyId: string;
@@ -23,6 +24,8 @@ export interface RealHomebox {
   url: string;
   a: RealPerson;
   b: RealPerson;
+  /** Another person with a collection and a key of their own, so that a test can use one nobody else touches. */
+  newPerson: (who: string) => Promise<RealPerson>;
   /** Deletes a person's key, as they would in Homebox. */
   deleteKey: (who: RealPerson) => Promise<void>;
   stop: () => Promise<void>;
@@ -86,7 +89,7 @@ export async function startRealHomebox(): Promise<RealHomebox> {
       const login = (await call(url, "POST", "/users/login", { form: { username: email, password } })) as { token: string };
       const groups = (await call(url, "GET", "/groups/all", { bearer: login.token })) as { id: string }[];
       const made = (await call(url, "POST", "/users/self/api-keys", { bearer: login.token, json: { name: "whatsit-e2e" } })) as { id: string; token: string };
-      return { email, key: made.token, keyId: made.id, collectionId: groups[0].id, bearer: login.token };
+      return { email, password, key: made.token, keyId: made.id, collectionId: groups[0].id, bearer: login.token };
     };
     const a = await person("Ann");
     const b = await person("Bob");
@@ -94,6 +97,7 @@ export async function startRealHomebox(): Promise<RealHomebox> {
       url,
       a,
       b,
+      newPerson: person,
       deleteKey: async (who) => {
         const r = await fetch(`${url}/api/v1/users/self/api-keys/${who.keyId}`, { method: "DELETE", headers: { authorization: who.bearer } });
         if (!r.ok) throw new Error(`Homebox did not delete the key: ${r.status}`);

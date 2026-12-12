@@ -25,6 +25,8 @@ export interface AiStub extends Stub {
   chats: () => Recorded[];
   /** The address to save as the OpenAI-compatible server's. */
   base: string;
+  /** When set, a box is this share of the first picture (left, top, right, bottom, each 0 to 1), whatever its size. */
+  boxShare: [number, number, number, number] | null;
 }
 
 /** The shape of one thing found, as the app asks for it. A box is in pixels of the picture. */
@@ -65,6 +67,8 @@ export async function startAi(): Promise<AiStub> {
   const requests: Recorded[] = [];
   const waiting: ServerResponse[] = [];
   let calls = 0;
+  let size: [number, number] | null = null; // the first picture of the request being answered, in pixels
+  const box = (): number[] => (api.boxShare && size ? [api.boxShare[0] * size[0], api.boxShare[1] * size[1], api.boxShare[2] * size[0], api.boxShare[3] * size[1]].map(Math.round) : [6, 5, 60, 50]);
   const answer = (res: ServerResponse, mode: AiMode, n: number, pictures = 1) => {
     if (mode === "answer" && pictures > 1) mode = "several";
     switch (mode) {
@@ -80,7 +84,7 @@ export async function startAi(): Promise<AiStub> {
       case "nothing":
         return json(res, 200, chat(JSON.stringify({ items: [] })));
       case "several":
-        return json(res, 200, chat(JSON.stringify({ items: [found(`Widget ${n}`), found(`Widget ${n} spare`, { box: [30, 20, 90, 70] })] })));
+        return json(res, 200, chat(JSON.stringify({ items: [found(`Widget ${n}`, { box: box() }), found(`Widget ${n} spare`, { box: [30, 20, 90, 70] })] })));
       case "hostile":
         return json(
           res,
@@ -98,7 +102,7 @@ export async function startAi(): Promise<AiStub> {
           ),
         );
       default:
-        return json(res, 200, chat(JSON.stringify({ items: [found(`Widget ${n}`)] })));
+        return json(res, 200, chat(JSON.stringify({ items: [found(`Widget ${n}`, { box: box() })] })));
     }
   };
   const stub = await listen(async (req, res, url) => {
@@ -118,12 +122,15 @@ export async function startAi(): Promise<AiStub> {
       res.on("close", () => waiting.splice(0, waiting.length, ...waiting.filter((w) => w !== res)));
       return;
     }
+    const dims = /(\d+) x (\d+) pixels/.exec(text);
+    size = dims ? [Number(dims[1]), Number(dims[2])] : null;
     answer(res, api.mode, n, (text.match(/"type":\s*"image_url"/g) ?? []).length);
   });
   const api: AiStub = {
     ...stub,
     base: `${stub.url}/v1`,
     mode: "answer",
+    boxShare: null,
     requests,
     chats: () => requests.filter((r) => r.path === "/v1/chat/completions"),
     setMode(mode) {
