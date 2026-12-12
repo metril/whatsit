@@ -26,6 +26,7 @@ export function PhotoViewer({
   onClose,
   onRemove,
   onMove,
+  polled,
 }: {
   shown: Shown[];
   index: number;
@@ -33,6 +34,7 @@ export function PhotoViewer({
   onClose: () => void;
   onRemove: (s: Shown) => void;
   onMove: (s: Shown) => void;
+  polled?: number;
 }) {
   const here = shown[index];
   const start = useRef<{ x: number; y: number } | null>(null);
@@ -64,7 +66,7 @@ export function PhotoViewer({
     <Dialog title={label} onClose={onClose} tall>
       <div className="viewer" onKeyDown={onKey}>
         <div className="viewer-stage" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
-          <Picture key={here.photo.id} photo={here.photo} size="view" alt={`${label}${here.place ? `, ${here.place}` : ""}`} />
+          <Picture key={here.photo.id} polled={polled} photo={here.photo} size="view" alt={`${label}${here.place ? `, ${here.place}` : ""}`} />
         </div>
         <p className="viewer-place">{here.place ?? "No place yet"}</p>
         <p className="viewer-count muted" aria-live="polite">{index + 1} of {shown.length}</p>

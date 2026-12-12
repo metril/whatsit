@@ -156,10 +156,7 @@ test("nothing is lost @phone", async ({ page, env, context }) => {
     await route.continue().catch(() => {});
   });
   for (let i = 0; i < 4; i++) await take(again);
-  const restarting = env.restart();
-  await again.waitForTimeout(500);
-  release();
-  await restarting;
+  await env.restart(release); // the uploads go only once the container has stopped
   await again.unroute(/\/api\/v1\/sessions\/[^/]+\/photos\//);
   await expect.poll(() => countOnServer(again, env, sid), { timeout: 90_000 }).toBe(14);
   const ids = (await onServer(again, env, sid)).flat().map((p) => p.id);

@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import io
 import logging
+import mmap
 import os
 import re
 import secrets
@@ -178,56 +179,65 @@ MAX_SCANS = 200  # a progressive JPEG with more scans than this can take hours t
 
 
 _MARKER = re.compile(rb"\xff[\x02-\xcf\xd8-\xfe]")  # FF then a real marker: not 00, 01, RSTn or FF
-_NO_LENGTH = frozenset([0xD8])
 MAX_SEGMENTS = 5000
 
 
-def _next_marker(f, chunk: int) -> int | None:
-    """Move past the next marker and return its code. Anything else (scan data, stray bytes,
-    fill) is skipped, as a decoder does. Linear: each byte is looked at once or twice."""
-    carry = b""
-    while True:
-        data = f.read(chunk)
-        if not data:
-            return None
-        data = carry + data
-        found = _MARKER.search(data)
-        if found:
-            f.seek(found.end() - len(data), 1)
-            return data[found.end() - 1]
-        carry = data[-1:] if data.endswith(b"\xff") else b""  # a marker split between reads
+MAX_SKIPPED_BEFORE_SCAN = 1 << 16  # bytes that are no segment, before the first scan
 
 
-def _too_many_scans(path: Path, limit: int = MAX_SCANS, chunk: int = 1 << 16) -> bool:
+def _too_many_scans(path: Path, limit: int = MAX_SCANS, chunk: int = 1 << 20) -> bool:
     """Walk a JPEG's markers, without decoding it, and count the scans of the picture itself.
 
     Segments are skipped by their length (so a picture inside EXIF is not counted), bytes
     between segments are skipped to the next real marker, and the walk ends at the picture's
     own end marker, so what follows it (the video of a motion photo, a second MPO image) is
-    not counted. More than `limit` scans or MAX_SEGMENTS segments is refused. A file that
-    stops early is not refused here: the decoder will say what is wrong with it."""
-    scans = segments = 0
+    not counted. More than `limit` scans, MAX_SEGMENTS markers, or MAX_SKIPPED_BEFORE_SCAN
+    stray bytes before the first scan is refused. The file is searched in windows of `chunk`
+    bytes, so no single step runs long. A file that stops early is not refused here: the
+    decoder will say what is wrong with it."""
+    scans = segments = skipped = 0
     with open(path, "rb") as f:
         if f.read(2) != b"\xff\xd8":
             return False
-        while (code := _next_marker(f, chunk)) is not None:
-            if code == 0xD9:
-                return False  # the end of the picture
-            if code in _NO_LENGTH:
-                continue
-            segments += 1
-            if segments > MAX_SEGMENTS:
-                return True
-            size = f.read(2)
-            if len(size) < 2:
-                return False
-            length = int.from_bytes(size, "big")
-            if length > 2:
-                f.seek(length - 2, 1)
-            if code == 0xDA:
-                scans += 1
-                if scans > limit:
+        try:
+            mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        except ValueError:
+            return False
+        with mm:
+            end, pos = len(mm), 2
+            while pos < end:
+                found = None
+                start = pos
+                while start < end:  # look for a marker, a window at a time
+                    found = _MARKER.search(mm, start, min(end, start + chunk + 1))
+                    if found or start + chunk >= end:
+                        break
+                    start += chunk
+                    if scans == 0 and start - pos > MAX_SKIPPED_BEFORE_SCAN:
+                        return True
+                if not found:
+                    return scans == 0 and end - pos > MAX_SKIPPED_BEFORE_SCAN
+                if scans == 0:
+                    skipped += found.start() - pos
+                    if skipped > MAX_SKIPPED_BEFORE_SCAN:
+                        return True
+                code = mm[found.end() - 1]
+                pos = found.end()
+                if code == 0xD9:
+                    return False  # the end of the picture
+                segments += 1
+                if segments > MAX_SEGMENTS:
                     return True
+                if code == 0xD8:
+                    continue  # no length
+                if pos + 2 > end:
+                    return False
+                length = int.from_bytes(mm[pos : pos + 2], "big")
+                pos += max(length, 2)
+                if code == 0xDA:
+                    scans += 1
+                    if scans > limit:
+                        return True
     return False
 
 

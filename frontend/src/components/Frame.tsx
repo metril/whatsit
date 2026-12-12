@@ -7,12 +7,13 @@ export const CANT_SHOW = "This photo can't be shown, but whatsit has kept it.";
 export const BEING_MADE = "The picture is still being made.";
 
 /** A photo's picture, or a plain sentence saying why there isn't one. */
-export function Picture({ photo, size, alt }: { photo: Photo; size: "thumb" | "view"; alt: string }) {
+export function Picture({ photo, size, alt, polled = 0 }: { photo: Photo; size: "thumb" | "view"; alt: string; polled?: number }) {
   const [failedAt, setFailedAt] = useState<string | null>(null);
-  const failed = failedAt === photo.state; // a new state (made, now) is tried afresh
+  const mark = `${photo.state}@${polled}`;
+  const failed = failedAt === mark; // a new state, or a new poll, is tried afresh
   if (photo.state === "unreadable") return <span className="picture-note">{CANT_SHOW}</span>;
   if (photo.state === "stored" || failed) return <span className="picture-note" role="status">{BEING_MADE}</span>;
-  return <img className="picture" src={pictureUrl(photo.id, size)} alt={alt} loading="lazy" onError={() => setFailedAt(photo.state)} />;
+  return <img className="picture" src={pictureUrl(photo.id, size)} alt={alt} loading="lazy" onError={() => setFailedAt(mark)} />;
 }
 
 export interface FrameProps {
@@ -31,13 +32,16 @@ export interface FrameProps {
   onOpen: () => void;
   /** A tap or click opens the photo large. Where it is already shown beside the sheet, only Enter does. */
   openOnClick: boolean;
+  /** When the list was last read: a thumbnail that failed to load is tried again after the next read. */
+  polled?: number;
 }
 
 /** One item on the contact sheet: a black film frame with its number, its place underneath, and "+2" for more photos. */
-export function Frame({ n, photo, extra, place, selected, tabbable, onSelect, onOpen, openOnClick }: FrameProps) {
+export function Frame({ n, photo, extra, place, selected, tabbable, onSelect, onOpen, openOnClick, polled = 0 }: FrameProps) {
   const where = place ?? "No place yet";
   const [failedAt, setFailedAt] = useState<string | null>(null);
-  const failed = failedAt === photo.state;
+  const mark = `${photo.state}@${polled}`;
+  const failed = failedAt === mark;
   // A few words over the frame: the whole sentence is said when the photo is opened.
   const note = photo.state === "unreadable" ? "Can't be shown" : photo.state === "stored" || failed ? "Being made" : null;
   // What is written on the frame comes first and in the same order, so that the name always holds the visible words.
@@ -64,7 +68,7 @@ export function Frame({ n, photo, extra, place, selected, tabbable, onSelect, on
         }}
       >
         <span className="film-body sheet-picture">
-          {!note && <img className="picture" src={pictureUrl(photo.id, "thumb")} alt="" loading="lazy" onError={() => setFailedAt(photo.state)} />}
+          {!note && <img className="picture" src={pictureUrl(photo.id, "thumb")} alt="" loading="lazy" onError={() => setFailedAt(mark)} />}
         </span>
         <span className="film-caption">
           <span>{selected ? <Grease>{n}</Grease> : n}</span>

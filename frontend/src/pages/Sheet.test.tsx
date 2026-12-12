@@ -185,6 +185,18 @@ describe("the contact sheet", () => {
     expect(await within(screen.getByRole("dialog")).findByText(BEING_MADE)).toBeInTheDocument();
   });
 
+  it("a thumbnail that failed to load is tried again after the next poll", async () => {
+    sheetPoll.ms = 30;
+    fakeSessions([group(1, [1])]);
+    open();
+    await screen.findByRole("list", { name: /order they were shot/ });
+    const img = () => frames()[0].querySelector("img");
+    fireEvent.error((await waitFor(() => img()!)) as Element);
+    expect(img()).toBeNull();
+    await waitFor(() => expect(img()).not.toBeNull()); // the next poll gives it another go
+    expect(screen.queryByText("Being made")).not.toBeInTheDocument();
+  });
+
   it("keyboard alone can open, move and close", async () => {
     fakeSessions([group(1, [1]), group(2, [2, 3]), group(3, [4])]);
     const user = userEvent.setup();

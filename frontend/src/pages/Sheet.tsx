@@ -234,6 +234,7 @@ export function Sheet({ user }: { user: User }) {
                 tabbable={i === current}
                 onSelect={() => setPicked(g.id)}
                 openOnClick={!wide}
+                polled={q.dataUpdatedAt}
                 onOpen={() => setViewing(shown.findIndex((s) => s.photo.id === g.photos[0].id))}
               />
             ))}
@@ -245,7 +246,7 @@ export function Sheet({ user }: { user: User }) {
               <Button onClick={() => setMoving({ group: selected })}>Move to another place</Button>
               {selected.photos.map((p, k) => (
                 <figure key={p.id} className="sheet-big">
-                  <div className="film"><div className="film-body sheet-picture"><Picture photo={p} size="view" alt={`Item ${current + 1}, photo ${k + 1} of ${selected.photos.length}`} /></div></div>
+                  <div className="film"><div className="film-body sheet-picture"><Picture photo={p} polled={q.dataUpdatedAt} size="view" alt={`Item ${current + 1}, photo ${k + 1} of ${selected.photos.length}`} /></div></div>
                   <Button variant="danger" onClick={() => void remove(p)} aria-label={`Remove photo ${k + 1} of item ${current + 1}`}>Remove photo</Button>
                 </figure>
               ))}
@@ -268,6 +269,7 @@ export function Sheet({ user }: { user: User }) {
       {viewing !== null && shown[viewing] && (
         <PhotoViewer
           shown={shown}
+          polled={q.dataUpdatedAt}
           index={viewing}
           onIndex={(i) => {
             setViewing(i);

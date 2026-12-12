@@ -24,7 +24,7 @@ export interface Env {
   oidc: Stub & { issuer: string; signInAs: (who: "olive" | "bea") => void };
   logs: () => Promise<string>;
   setupCode: () => Promise<string>;
-  restart: () => Promise<void>;
+  restart: (afterStop?: () => void) => Promise<void>;
 }
 
 async function freePort(): Promise<number> {
@@ -119,8 +119,10 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox }>({
           if (!match) throw new Error("no setup code in the container log");
           return match[1];
         },
-        restart: async () => {
-          await docker("restart", "--time", "2", name);
+        restart: async (afterStop) => {
+          await docker("stop", "--time", "2", name); // returns once the container has exited
+          afterStop?.();
+          await docker("start", name);
           await waitHealthy(url);
         },
       };

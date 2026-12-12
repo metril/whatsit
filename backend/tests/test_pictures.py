@@ -621,3 +621,26 @@ def test_a_flood_of_empty_segments_is_refused(tmp_path):
     path = tmp_path / "segments.jpg"
     path.write_bytes(b"\xff\xd8" + b"\xff\xfe\x00\x02" * (pictures.MAX_SEGMENTS + 1) + b"\xff\xd9")
     assert pictures._too_many_scans(path)
+
+
+@pytest.mark.parametrize("unit", [b"\xff\xd8", b"\xff"], ids=["ffd8", "ff"])
+def test_a_huge_run_of_markers_or_fill_is_refused_quickly(tmp_path, unit):
+    import time
+
+    path = tmp_path / "run.jpg"
+    block = b"\xff\xd8" + unit * (1 << 19)
+    with open(path, "wb") as f:
+        for _ in range(50):  # 50 MB
+            f.write(block[: 1 << 20].ljust(1 << 20, unit[:1]))
+    start = time.monotonic()
+    assert pictures._too_many_scans(path)
+    assert time.monotonic() - start < 1
+
+
+def test_stray_bytes_before_the_first_scan_are_limited(tmp_path):
+    path = tmp_path / "stray.jpg"
+    scan = b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00"
+    path.write_bytes(b"\xff\xd8" + b"\x41" * (pictures.MAX_SKIPPED_BEFORE_SCAN + 10) + scan)
+    assert pictures._too_many_scans(path)
+    path.write_bytes(b"\xff\xd8" + b"\x41" * 1000 + scan + b"\xff\xd9")
+    assert not pictures._too_many_scans(path)
