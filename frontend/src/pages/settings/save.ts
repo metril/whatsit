@@ -1,0 +1,29 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { api } from "../../api/client.ts";
+import type { SettingsIn } from "../../api/types.ts";
+
+/** Saves changes and puts the answer (which never holds secrets) into the cache. */
+export function useSaveSettings() {
+  const client = useQueryClient();
+  return async (changes: SettingsIn) => {
+    const next = await api.saveSettings(changes);
+    client.setQueryData(["settings"], next);
+  };
+}
+
+export const fieldWarning = {
+  homebox_url: "Changing the Homebox address disconnects everyone from Homebox.",
+  paperless_url: "Changing the Paperless address disconnects everyone from Paperless.",
+  labelmaker_url: "Changing the label maker address removes its saved key.",
+  compat_url: "Changing the OpenAI-compatible address removes its saved key.",
+} as const;
+
+/** Only when an address was already set and has changed. */
+export function addressWarnings(
+  saved: Partial<Record<keyof typeof fieldWarning, string | null>>,
+  changes: SettingsIn,
+): string[] {
+  return (Object.keys(fieldWarning) as (keyof typeof fieldWarning)[])
+    .filter((k) => k in changes && saved[k])
+    .map((k) => fieldWarning[k]);
+}

@@ -1,0 +1,81 @@
+import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
+import { useConnections, useSettings } from "../api/query.ts";
+import type { Connections, Settings, User } from "../api/types.ts";
+import { Grease } from "../components/Film.tsx";
+import { Notice } from "../components/Notice.tsx";
+
+interface Step {
+  key: string;
+  text: string;
+  to?: string;
+  wait?: string;
+}
+
+const NAMES = { homebox: "Homebox", paperless: "Paperless" } as const;
+
+/** Servers first (admins only), then the person's own accounts. */
+function steps(user: User, settings: Settings | undefined, conns: Connections): Step[] {
+  const list: Step[] = [];
+  if (user.is_admin && settings) {
+    if (!settings.homebox_url) list.push({ key: "s-homebox", text: "Set the Homebox address", to: "/settings" });
+    if (!settings.paperless_url) list.push({ key: "s-paperless", text: "Set the Paperless address", to: "/settings" });
+    if (!settings.ai.provider) list.push({ key: "s-ai", text: "Choose an AI service", to: "/settings" });
+  }
+  for (const service of ["homebox", "paperless"] as const) {
+    const c = conns[service];
+    if (c.connected) continue;
+    if (c.server_configured) list.push({ key: service, text: `Connect your ${NAMES[service]} account`, to: "/connections" });
+    else list.push({ key: service, text: `Connect your ${NAMES[service]} account`, wait: user.is_admin ? "Needs the address first" : "Waiting for your admin" });
+  }
+  return list;
+}
+
+export function Home({ user }: { user: User }) {
+  const conns = useConnections();
+  const settings = useSettings(user.is_admin);
+  const ready = conns.data && (!user.is_admin || settings.data);
+  let body: ReactNode;
+  if (conns.isError || settings.isError) {
+    body = <Notice tone="error">{(conns.error ?? settings.error)?.message}</Notice>;
+  } else if (!ready) {
+    body = <div className="skeleton" role="status" aria-label="Loading"><div className="bar" /><div className="bar" /></div>;
+  } else {
+    const todo = steps(user, settings.data, conns.data);
+    body =
+      todo.length === 0 ? (
+        <div className="stack-s">
+          <p><Grease>All connected</Grease></p>
+          <p className="lede">Shooting arrives in the next release.</p>
+        </div>
+      ) : (
+        <div className="stack">
+          <p className="lede">Here is what is left before you can start shooting.</p>
+          <h2 id="todo-title">Still to do</h2>
+          <ol className="todo" aria-labelledby="todo-title">
+            {todo.map((s) => (
+              <li key={s.key}>
+                {s.to ? (
+                  <Link to={s.to}>{s.text}</Link>
+                ) : (
+                  <span className="waiting">
+                    {s.text}
+                    <small className="hint">{s.wait}</small>
+                  </span>
+                )}
+                {s.to && <span className="go" aria-hidden="true">→</span>}
+              </li>
+            ))}
+          </ol>
+        </div>
+      );
+  }
+  return (
+    <div className="page">
+      <div className="page-head">
+        <h1>Hello, {user.name}</h1>
+      </div>
+      {body}
+    </div>
+  );
+}
