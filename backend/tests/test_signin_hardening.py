@@ -370,10 +370,21 @@ async def test_unparseable_authorization_endpoint_is_explained(make_client, idp)
     assert "not an http or https address" in r.json()["error"]["message"]
 
 
+@pytest.mark.parametrize("endpoint", ["http://[bad/a", "https://example.com:99999999/a"])
+async def test_impossible_authorization_endpoints_get_the_same_error(make_client, idp, endpoint):
+    app, c = await _setup_signed_in(make_client)
+    idp.doc = {**idp.doc, "authorization_endpoint": endpoint}
+    r = await idp.start_test(c)
+    assert r.status_code == 502 and r.json()["error"]["code"] == "oidc_unavailable"
+    assert "not an http or https address" in r.json()["error"]["message"]
+
+
 async def test_head_on_login_is_405(activate, idp):
     app, _ = await activate(idp)
     async with new_client(app) as c:
-        assert (await c.head("/api/v1/auth/login")).status_code == 405
+        for path in ("/api/v1/auth/login", "/api/v1/auth/callback"):
+            r = await c.head(path)
+            assert r.status_code == 405 and r.headers["allow"] == "GET", path
 
 
 async def test_head_on_callback_keeps_pending_sign_in(activate, idp):

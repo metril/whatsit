@@ -3,8 +3,10 @@ import sqlite3
 import subprocess
 import sys
 
+import aiosqlite
 import pytest
 
+from whatsit import db as db_module
 from whatsit.db import Database
 
 
@@ -112,10 +114,6 @@ async def test_database_from_a_newer_version_is_refused(tmp_path):
     await (await Database.open(path, mig)).close()
 
 
-import aiosqlite  # noqa: E402
-
-from whatsit import db as db_module  # noqa: E402
-
 _PARENT = "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);"
 _CHILD = (
     "CREATE TABLE notes (id INTEGER PRIMARY KEY, "
@@ -189,6 +187,75 @@ async def test_foreign_keys_on_after_a_failed_migration(tmp_path, failure):
         await db._migrate(mig)
     assert (await (await conn.execute("PRAGMA foreign_keys")).fetchone())[0] == 1
     await conn.close()
+
+
+async def _open_raw(tmp_path):
+    conn = await aiosqlite.connect(str(tmp_path / "t.db"), isolation_level=None)
+    conn.row_factory = aiosqlite.Row
+    return conn
+
+
+async def test_foreign_keys_that_stay_off_stop_startup(tmp_path):
+    mig = _migrations(tmp_path, ("0001_a.sql", _PARENT + _CHILD))
+    conn = await _open_raw(tmp_path)
+    real = conn.execute
+
+    async def execute(sql, *args):
+        # The pragma is silently ignored, as it is inside an open transaction.
+        return await real("SELECT 1" if sql == "PRAGMA foreign_keys=ON" else sql, *args)
+
+    conn.execute = execute
+    with pytest.raises(RuntimeError, match="could not be switched back on"):
+        await Database(conn)._migrate(mig)
+    await conn.close()
+
+
+async def test_cancel_while_foreign_keys_are_switched_back_on(tmp_path):
+    mig = _migrations(tmp_path, ("0001_a.sql", _PARENT + _CHILD))
+    conn = await _open_raw(tmp_path)
+    real = conn.execute
+    pending = asyncio.Event()
+
+    async def execute(sql, *args):
+        if sql == "PRAGMA foreign_keys=ON":
+            pending.set()
+            await asyncio.sleep(0.05)
+        return await real(sql, *args)
+
+    conn.execute = execute
+    task = asyncio.ensure_future(Database(conn)._migrate(mig))
+    await pending.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert (await (await real("PRAGMA foreign_keys")).fetchone())[0] == 1  # it finished
+    await conn.close()
+
+
+async def test_existing_orphans_stop_a_migration_before_it_starts(tmp_path):
+    mig = _migrations(tmp_path, ("0001_a.sql", _PARENT + _CHILD))
+    path = tmp_path / "t.db"
+    await (await Database.open(path, mig)).close()
+    raw = sqlite3.connect(path)  # damage made outside whatsit
+    raw.execute("DELETE FROM users WHERE id=1")
+    raw.commit()
+    raw.close()
+    _migrations(tmp_path, ("0002_c.sql", "CREATE TABLE z (x);"))
+    with pytest.raises(RuntimeError, match="already has rows") as exc:
+        await Database.open(path, mig)
+    message = str(exc.value)
+    assert "1 in notes (parent users)" in message and "upgrade 2 was not started" in message
+    assert "'a'" not in message and "'b'" not in message  # no row contents
+
+
+async def test_orphans_from_an_upgrade_are_named_as_its_fault(tmp_path):
+    mig = _migrations(tmp_path, ("0001_a.sql", _PARENT + _CHILD))
+    path = tmp_path / "t.db"
+    await (await Database.open(path, mig)).close()
+    _migrations(tmp_path, ("0002_bad.sql", "DELETE FROM users WHERE id=1;"))
+    with pytest.raises(RuntimeError, match="upgrade 2 left rows") as exc:
+        await Database.open(path, mig)
+    assert "1 in notes (parent users)" in str(exc.value)
 
 
 async def test_synchronous_is_full(tmp_path):

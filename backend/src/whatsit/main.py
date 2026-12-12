@@ -188,7 +188,8 @@ def create_app(
                     if match == Match.FULL:
                         allowed.add(method)
         if allowed:
-            allowed |= {"HEAD"} if "GET" in allowed else set()
+            if "GET" in allowed and request.url.path not in _NO_HEAD:
+                allowed.add("HEAD")  # those two routes refuse HEAD, so Allow must not offer it
             raise StarletteHTTPException(405, headers={"Allow": ", ".join(sorted(allowed))})
         raise ApiError(404, "not_found", "Not found")
 

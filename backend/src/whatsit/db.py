@@ -132,43 +132,74 @@ class Database:
                     (version, utcnow()),
                 )
 
-            await self._run_migration(work)
+            await self._run_migration(version, work)
 
-    async def _run_migration(self, work: Callable[[], Awaitable[None]]) -> None:
+    async def _violations(self) -> list[tuple[str, str, int]]:
+        """(table, parent table, row count) for each broken foreign key; never row contents."""
+        cur = await self._conn.execute("PRAGMA foreign_key_check")
+        counts: dict[tuple[str, str], int] = {}
+        for row in await cur.fetchall():
+            key = (str(row[0]), str(row[2]))
+            counts[key] = counts.get(key, 0) + 1
+        return [(table, parent, n) for (table, parent), n in counts.items()]
+
+    @staticmethod
+    def _describe(found: list[tuple[str, str, int]]) -> str:
+        return ", ".join(f"{n} in {table} (parent {parent})" for table, parent, n in found)
+
+    async def _run_migration(self, version: int, work: Callable[[], Awaitable[None]]) -> None:
         """One migration with foreign keys off, so rebuilding a parent table keeps its children.
 
-        The pragma is ignored inside a transaction, so it is set before BEGIN. The check runs
-        before COMMIT: any violation rolls the whole migration back. Foreign keys are switched
-        back on afterwards, whatever happened.
+        The pragma is ignored inside a transaction, so it is set before BEGIN. Rows that already
+        break a foreign key stop the upgrade before it starts; rows it breaks roll it back before
+        COMMIT. Foreign keys are switched back on afterwards, whatever happened, and checked.
         """
         await self._conn.execute("PRAGMA foreign_keys=OFF")
+
+        async def checked() -> None:
+            if found := await self._violations():
+                raise RuntimeError(
+                    "The database already has rows that break a foreign key "
+                    f"({self._describe(found)}), so upgrade {version} was not started and "
+                    "whatsit will not start. Restore a backup or report this."
+                )
+            await work()
+            if found := await self._violations():
+                raise RuntimeError(
+                    f"Database upgrade {version} left rows that break a foreign key "
+                    f"({self._describe(found)}), so it was rolled back and whatsit will not "
+                    "start. Restore a backup or report this."
+                )
+
         try:
-
-            async def checked() -> None:
-                await work()
-                cur = await self._conn.execute("PRAGMA foreign_key_check")
-                if await cur.fetchone():
-                    raise RuntimeError(
-                        "A database upgrade left rows that break a foreign key, so it was "
-                        "rolled back and whatsit will not start. Restore a backup or report this."
-                    )
-
             await _transaction(self._conn, checked)
-        finally:
-            # Keep trying if cancelled: the connection must never be used with checks off.
-            restore = asyncio.ensure_future(self._conn.execute("PRAGMA foreign_keys=ON"))
-            cancelled = False
-            while not restore.done():
-                try:
-                    await asyncio.shield(restore)
-                except asyncio.CancelledError:
-                    cancelled = True
-                except sqlite3.Error:
-                    break
-            if restore.done() and not restore.cancelled():
-                restore.exception()
-            if cancelled:
-                raise asyncio.CancelledError from None
+        except BaseException:
+            await self._foreign_keys_on()  # never hides the error that is already propagating
+            raise
+        await self._foreign_keys_on()
+        cur = await self._conn.execute("PRAGMA foreign_keys")
+        row = await cur.fetchone()
+        if not row or row[0] != 1:
+            raise RuntimeError(
+                "Foreign key checks could not be switched back on after a database upgrade, "
+                "so whatsit will not start."
+            )
+
+    async def _foreign_keys_on(self) -> None:
+        # Keep trying if cancelled: the connection must never be used with checks off.
+        restore = asyncio.ensure_future(self._conn.execute("PRAGMA foreign_keys=ON"))
+        cancelled = False
+        while not restore.done():
+            try:
+                await asyncio.shield(restore)
+            except asyncio.CancelledError:
+                cancelled = True
+            except sqlite3.Error:
+                break
+        if restore.done() and not restore.cancelled():
+            restore.exception()
+        if cancelled:
+            raise asyncio.CancelledError from None
 
     @staticmethod
     def _split(sql: str) -> list[str]:
