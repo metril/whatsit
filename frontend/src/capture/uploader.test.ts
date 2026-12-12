@@ -182,10 +182,11 @@ describe("uploader", () => {
     const s = fakeUploads(1);
     const list = [shot(), shot()];
     for (const x of list) await o.keep(x);
-    s.fail = [{ status: 404, code: "not_found" }, { status: 404, code: "not_found" }];
+    for (const x of list) s.failFor.set(x.id, { status: 404, code: "not_found" }); // each photo, not whichever request comes first
     begin();
     await vi.waitFor(async () => expect((await o.meta()).every((m) => m.reason === "no_access")).toBe(true));
     expect(await rows()).toBe(2);
+    s.failFor.clear(); // the other collection lets them in
     const old = (await o.meta())[0];
     await o.move(list.map((x) => x.id), "5e550000-0000-4000-8000-0000000000bb", "c0000000-0000-4000-8000-000000000002");
     const moved = await o.meta();
