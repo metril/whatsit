@@ -94,7 +94,10 @@ export async function startRealHomebox(): Promise<RealHomebox> {
       url,
       a,
       b,
-      deleteKey: async (who) => void (await fetch(`${url}/api/v1/users/self/api-keys/${who.keyId}`, { method: "DELETE", headers: { authorization: who.bearer } })),
+      deleteKey: async (who) => {
+        const r = await fetch(`${url}/api/v1/users/self/api-keys/${who.keyId}`, { method: "DELETE", headers: { authorization: who.bearer } });
+        if (!r.ok) throw new Error(`Homebox did not delete the key: ${r.status}`);
+      },
       stop,
     };
   } catch (e) {

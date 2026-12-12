@@ -9,6 +9,11 @@ import { firstStartToConnected, sheetScreens, signedOutScreens } from "./journey
 const none = async () => {};
 
 async function screenshot(page: Page, info: TestInfo, name: string) {
+  // Sticky and fixed parts are drawn where the page is scrolled to: show the true top of the page.
+  await page.evaluate(() => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    window.scrollTo(0, 0);
+  });
   const path = info.outputPath(`${info.project.name}-${name}.png`);
   await page.screenshot({ path, fullPage: true });
   await info.attach(`${info.project.name}-${name}`, { path, contentType: "image/png" });

@@ -1,5 +1,5 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
-import { api, hooks } from "./client.ts";
+import { api, ApiError, hooks } from "./client.ts";
 
 export function createQueryClient(): QueryClient {
   const client = new QueryClient({
@@ -34,6 +34,10 @@ export const useSession = (sessionId: string) =>
     queryKey: ["session", sessionId],
     queryFn: () => api.session(sessionId),
     // The desktop fills up while the phone shoots; nothing is asked of the server for a page nobody can see.
-    refetchInterval: (q) => (q.state.data?.finished ? false : sheetPoll.ms),
+    refetchInterval: (q) => {
+      const e = q.state.error;
+      if (e instanceof ApiError && e.status === 404) return false; // someone else's sheet: asking again won't change it
+      return q.state.data?.finished ? false : sheetPoll.ms;
+    },
     refetchIntervalInBackground: false,
   });

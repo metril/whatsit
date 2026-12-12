@@ -65,6 +65,7 @@ test("whatsit and the real Homebox agree on collections, places and keys @contra
 
   // The first person deletes the key in Homebox: whatsit asks for a new one.
   await hb.deleteKey(hb.a);
+  expect((await raw(hb.a.key, "/groups/all")).status).toBe(401); // Homebox itself
   const gone = await page.request.get(`${api}/collections/${hb.a.collectionId}/places`);
   expect(gone.status()).toBe(409);
   expect(((await gone.json()) as { error: { code: string } }).error.code).toBe("homebox_reconnect");

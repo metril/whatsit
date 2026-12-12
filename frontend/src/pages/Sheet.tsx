@@ -16,7 +16,7 @@ import { PlacePicker } from "../components/PlacePicker.tsx";
 import type { PickedPlace } from "../components/PlacePicker.tsx";
 import { showPath } from "../lib/places.ts";
 
-const WIDE = "(min-width: 1100px)";
+const WIDE = "(min-width: 900px)";
 function useWide() {
   const [wide, setWide] = useState(() => window.matchMedia?.(WIDE).matches ?? false);
   useEffect(() => {
@@ -63,9 +63,10 @@ export function Sheet({ user }: { user: User }) {
   const q = useSession(sessionId);
   const wide = useWide();
   const [picked, setPicked] = useState<string | null>(null); // the selected item's group id
-  const [viewing, setViewing] = useState<number | null>(null);
+  const [viewingId, setViewingId] = useState<string | null>(null); // the photo, not its place in the list: a poll can add photos before it
   const [gone, setGone] = useState<Set<string>>(new Set()); // removed here, hidden at once
   const [undo, setUndo] = useState<Photo[]>([]);
+  const [undoFailed, setUndoFailed] = useState<Set<string>>(new Set());
   const [moving, setMoving] = useState<{ group: Group } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -88,6 +89,9 @@ export function Sheet({ user }: { user: User }) {
   const current = Math.max(0, groups.findIndex((g) => g.id === picked));
   const selected = groups[current];
   const count = shown.length;
+  const found = viewingId === null ? -1 : shown.findIndex((x) => x.photo.id === viewingId);
+  const viewing = found >= 0 ? found : null;
+  const setViewing = (i: number | null) => setViewingId(i === null ? null : (shown[i]?.photo.id ?? null));
 
   // After the viewer closes, focus goes back to the frame that is selected now, not the one that opened it.
   const wasViewing = useRef(false);
@@ -133,14 +137,20 @@ export function Sheet({ user }: { user: User }) {
     void client.invalidateQueries({ queryKey: ["session", sessionId] });
   }
   async function bringBack(photo: Photo) {
-    clearTimeout(timers.current.get(photo.id));
+    clearTimeout(timers.current.get(photo.id)); // while it is being tried, it is not timed out
     timers.current.delete(photo.id);
-    setUndo((u) => u.filter((x) => x.id !== photo.id));
+    setUndoFailed((f) => {
+      const next = new Set(f);
+      next.delete(photo.id);
+      return next;
+    });
     try {
       await api.restorePhoto(photo.id);
-    } catch (e) {
-      return setNote(e instanceof Error ? `That photo wasn't brought back. ${e.message}` : "That photo wasn't brought back.");
+    } catch {
+      setUndoFailed((f) => new Set(f).add(photo.id)); // stays, with its button, until it works
+      return;
     }
+    setUndo((u) => u.filter((x) => x.id !== photo.id));
     setGone((g) => {
       const next = new Set(g);
       next.delete(photo.id);
@@ -248,8 +258,8 @@ export function Sheet({ user }: { user: User }) {
         <div className="undo-bar" role="status">
           {undo.map((p) => (
             <p key={p.id}>
-              <span>Photo removed.</span>
-              <Button variant="quiet" onClick={() => void bringBack(p)}>Undo</Button>
+              <span>{undoFailed.has(p.id) ? "That photo wasn't brought back." : "Photo removed."}</span>
+              <Button variant="quiet" onClick={() => void bringBack(p)}>{undoFailed.has(p.id) ? "Try again" : "Undo"}</Button>
             </p>
           ))}
         </div>

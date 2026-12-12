@@ -73,8 +73,9 @@ test("shoot on the phone, see it on the desktop @phone", async ({ page, env, bro
   await take(page);
   await take(page);
   await take(page, "same"); // item 2 has two photos
-  for (let i = 0; i < 12; i++) await take(page);
-  await taken(page, 15);
+  await take(page);
+  await take(page);
+  await taken(page, 5);
 
   // A second signed-in browser, on a desktop, fills up while the phone shoots.
   const desk = await browser.newContext({ viewport: DESKTOP, reducedMotion: "reduce" });
@@ -83,7 +84,10 @@ test("shoot on the phone, see it on the desktop @phone", async ({ page, env, bro
     await signInAs(sheet, env, "olive");
     await sheet.goto(`${env.url}/sessions/${sid}`);
     const frames = sheet.locator("[data-frame]");
-    await expect(frames).toHaveCount(14);
+    await expect(frames).toHaveCount(4);
+    for (let i = 0; i < 10; i++) await take(page);
+    await taken(page, 15);
+    await expect(frames).toHaveCount(14); // arrived without reloading
     await expect(sheet.getByText("15 photos, 14 items")).toBeVisible();
     // Numbered in the order shot, and the extra photo is on the second item.
     await expect(frames.evaluateAll((all) => all.map((f) => f.getAttribute("data-frame")))).resolves.toEqual(Array.from({ length: 14 }, (_, i) => String(i + 1)));
@@ -144,8 +148,19 @@ test("nothing is lost @phone", async ({ page, env, context }) => {
 
   // The server restarts while photos are going up: every photo is there in the end, none twice.
   await readyToShoot(again);
+  // Hold the uploads until the restart has begun, so that they really are in flight when the server goes.
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  await again.route(/\/api\/v1\/sessions\/[^/]+\/photos\//, async (route) => {
+    await gate;
+    await route.continue().catch(() => {});
+  });
   for (let i = 0; i < 4; i++) await take(again);
-  await env.restart();
+  const restarting = env.restart();
+  await again.waitForTimeout(500);
+  release();
+  await restarting;
+  await again.unroute(/\/api\/v1\/sessions\/[^/]+\/photos\//);
   await expect.poll(() => countOnServer(again, env, sid), { timeout: 90_000 }).toBe(14);
   const ids = (await onServer(again, env, sid)).flat().map((p) => p.id);
   expect(new Set(ids).size).toBe(ids.length);
@@ -176,8 +191,27 @@ test("Back and Done leave the shoot screen and keep every photo @both", async ({
   await done(page).click();
   await expect(page).toHaveURL(`${env.url}/`);
   await page.goBack();
+  await expect.poll(() => new URL(page.url()).pathname, { timeout: 3000 }).not.toMatch(/^\/shoot/);
+  await page.waitForTimeout(500); // a late redirect back would show now
   expect(new URL(page.url()).pathname).not.toMatch(/^\/shoot/);
   await expect.poll(() => countOnServer(page, env, second), { timeout: 60_000 }).toBe(2);
+});
+
+test("the sheet has three or more columns from 900px, with the chosen item beside them @phone", async ({ page, env }) => {
+  await signedInPhone(page, env);
+  const seeded = await seedSession(page, env, [1, 2, 1, 1, 1, 1, 1, 1, 1, 1], { place: ["Garage"] });
+  await page.goto(`${env.url}/sessions/${seeded.sid}`);
+  const frames = page.locator("[data-frame]");
+  await expect(frames).toHaveCount(10);
+  const columns = () => frames.evaluateAll((all) => new Set(all.map((f) => (f as HTMLElement).offsetLeft)).size);
+  for (const [width, least, side] of [[390, 2, false], [900, 3, true], [1100, 3, true], [1280, 3, true]] as const) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect.poll(columns, { message: `columns at ${width}px` }).toBeGreaterThanOrEqual(least);
+    if (width === 390) expect(await columns()).toBe(2);
+    await expect(page.getByRole("region", { name: "Item 1" })).toHaveCount(side ? 1 : 0);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow, `sideways scroll at ${width}px`).toBe(0);
+  }
 });
 
 test("another collection stays private @phone", async ({ page, env, browser }) => {

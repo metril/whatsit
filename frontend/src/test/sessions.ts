@@ -30,6 +30,8 @@ export function fakeSessions(groups: Group[] = [], init: Partial<Session> = {}) 
     fail: null as null | { status: number; code: string; message?: string } | "network",
     failWrites: null as null | { status: number; code: string },
     reads: 0,
+    /** The next restore calls fail with a 503. */
+    failRestore: 0,
   };
   const view = (): Session => ({
     ...s.session,
@@ -71,6 +73,10 @@ export function fakeSessions(groups: Group[] = [], init: Partial<Session> = {}) 
     }),
     http.post(`${base}/photos/:pid/restore`, async ({ request, params }) => {
       await note(request, `restore ${String(params.pid)}`);
+      if (s.failRestore > 0) {
+        s.failRestore--;
+        return err({ status: 503, code: "homebox_unavailable" });
+      }
       s.removed.delete(String(params.pid));
       return new HttpResponse(null, { status: 204 });
     }),

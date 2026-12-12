@@ -121,9 +121,13 @@ jobs:
           retention-days: 1
 
   e2e:
-    name: End-to-end
+    name: End-to-end (shard ${{ matrix.shard }}/4)
     needs: image
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     defaults:
       run:
         working-directory: e2e
@@ -144,14 +148,14 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npx playwright install --with-deps chromium webkit
-      - run: npx playwright test
+      - run: npx playwright test --shard ${{ matrix.shard }}/4
         env:
           E2E_IMAGE: whatsit:e2e
       - name: Screenshots and report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-results
+          name: e2e-results-${{ matrix.shard }}
           path: |
             e2e/test-results
             e2e/playwright-report

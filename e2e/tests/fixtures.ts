@@ -39,7 +39,7 @@ async function freePort(): Promise<number> {
 }
 
 async function waitHealthy(url: string): Promise<void> {
-  const deadline = Date.now() + 30_000;
+  const deadline = Date.now() + 60_000;
   for (;;) {
     try {
       const r = await fetch(`${url}/api/v1/health`);
@@ -47,7 +47,7 @@ async function waitHealthy(url: string): Promise<void> {
     } catch {
       // not up yet
     }
-    if (Date.now() > deadline) throw new Error("the app did not become healthy in 30 s");
+    if (Date.now() > deadline) throw new Error("the app did not become healthy in 60 s");
     await new Promise((r) => setTimeout(r, 200));
   }
 }

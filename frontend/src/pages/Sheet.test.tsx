@@ -92,6 +92,74 @@ describe("the contact sheet", () => {
     expect(frames()).toHaveLength(2); // still removed
   });
 
+  it("a failed Undo keeps its button until the photo is back", async () => {
+    const s = fakeSessions([group(1, [1]), group(2, [2])]);
+    const user = userEvent.setup();
+    open();
+    await user.click((await screen.findAllByRole("button", { name: /^Item 1/ }))[0]);
+    await user.click(await screen.findByRole("button", { name: "Remove photo" }));
+    await waitFor(() => expect(frames()).toHaveLength(1));
+    s.failRestore = 1;
+    await user.click(await screen.findByRole("button", { name: "Undo" }));
+    expect(await screen.findByText("That photo wasn't brought back.")).toBeInTheDocument();
+    expect(frames()).toHaveLength(1); // still removed, and the way back is still there
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(frames()).toHaveLength(2));
+    expect(screen.queryByText("That photo wasn't brought back.")).not.toBeInTheDocument();
+  });
+
+  it("a failed Undo is not timed out", async () => {
+    undoWindow.ms = 40;
+    const s = fakeSessions([group(1, [1]), group(2, [2])]);
+    const user = userEvent.setup();
+    open();
+    await user.click((await screen.findAllByRole("button", { name: /^Item 1/ }))[0]);
+    await user.click(await screen.findByRole("button", { name: "Remove photo" }));
+    s.failRestore = 1;
+    await user.click(await screen.findByRole("button", { name: "Undo" }));
+    await screen.findByText("That photo wasn't brought back.");
+    await act(async () => void (await new Promise((r) => setTimeout(r, 120))));
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it("the open viewer stays on its photo when a poll adds one before it", async () => {
+    sheetPoll.ms = 30;
+    const s = fakeSessions([group(1, [1]), group(2, [2])]);
+    const user = userEvent.setup();
+    open();
+    await user.click((await screen.findAllByRole("button", { name: /^Item 2/ }))[0]);
+    expect(await screen.findByRole("dialog", { name: "Item 2, photo 1 of 1" })).toBeInTheDocument();
+    s.session.groups.unshift(group(9, [9]));
+    await waitFor(() => expect(screen.getByRole("dialog", { name: "Item 3, photo 1 of 1" })).toBeInTheDocument()); // still the same photo, now item 3
+    expect(screen.getByText("3 of 3")).toBeInTheDocument();
+  });
+
+  it("a page nobody can see is not polled", async () => {
+    sheetPoll.ms = 30;
+    const s = fakeSessions([group(1, [1])]);
+    open();
+    await screen.findByRole("list", { name: /order they were shot/ });
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await act(async () => void (await new Promise((r) => setTimeout(r, 60)))); // one in flight may finish
+    const reads = s.reads;
+    await act(async () => void (await new Promise((r) => setTimeout(r, 200))));
+    expect(s.reads).toBe(reads);
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+
+  it("someone else's sheet is not asked for again and again", async () => {
+    sheetPoll.ms = 30;
+    const s = fakeSessions([]);
+    s.fail = { status: 404, code: "not_found" };
+    open();
+    await screen.findByText(/isn't here/);
+    const reads = s.reads;
+    await act(async () => void (await new Promise((r) => setTimeout(r, 200))));
+    expect(s.reads).toBe(reads);
+  });
+
   it("a photo that can't be removed stays, and says so", async () => {
     const s = fakeSessions([group(1, [1])]);
     s.failWrites = { status: 503, code: "homebox_unavailable" };
