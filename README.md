@@ -11,7 +11,7 @@ and links Paperless-ngx documents to the items they belong to.
   does not run AI models itself.
 - Nothing is saved to Homebox without approval, unless auto-save is switched on.
 
-Requires Homebox 0.27 or later. Design: [docs/superpowers/specs](docs/superpowers/specs).
+Requires Homebox 0.27 or later.
 
 ## Licence
 
