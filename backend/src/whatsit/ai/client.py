@@ -155,7 +155,7 @@ class Ai:
         try:
             return await asyncio.shield(job)
         except asyncio.CancelledError:
-            await asyncio.wait({job})
+            await settle_through(job)
             if not job.cancelled() and job.exception() is None:
                 await finish(self._spending.release(job.result()))  # nothing was sent
             raise
@@ -169,13 +169,22 @@ class Ai:
             await self._spending.lost(r)  # sent, nothing came back
 
 
+async def settle_through(job: asyncio.Future) -> None:
+    """Wait for `job` to end however often this task is cancelled. The caller re-raises once."""
+    while not job.done():
+        try:
+            await asyncio.wait({job})
+        except asyncio.CancelledError:
+            continue
+
+
 async def finish(work) -> None:
     """Run bookkeeping to the end even if the caller is cancelled; the cancel is then re-raised."""
     job = asyncio.ensure_future(work)
     try:
         await asyncio.shield(job)
     except asyncio.CancelledError:
-        await asyncio.wait({job})
+        await settle_through(job)
         raise
 
 

@@ -239,8 +239,24 @@ async def test_cancel_never_leaves_a_reserved_row(rig, where):
     await asyncio.sleep(0)
     slow.go.set()
     with pytest.raises(asyncio.CancelledError):
+        await task  # the row is closed before the cancel comes out: nothing to wait for
+    assert "reserved" not in [r["state"] for r in await rows(db)]
+
+
+async def test_a_second_cancel_while_reserving_still_releases_the_row(rig):
+    make, db = rig
+    ai = make(Script(reply()))
+    slow = Slow(ai._spending, "reserve")
+    ai._spending = slow
+    task = asyncio.ensure_future(run(ai))
+    await slow.at.wait()
+    task.cancel()
+    await asyncio.sleep(0)  # now waiting for the reserve step
+    task.cancel()
+    await asyncio.sleep(0)
+    slow.go.set()
+    with pytest.raises(asyncio.CancelledError):
         await task
-    await asyncio.sleep(0.05)
     assert "reserved" not in [r["state"] for r in await rows(db)]
 
 
