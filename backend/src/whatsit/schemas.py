@@ -400,3 +400,60 @@ class GroupIn(BaseModel):
     @classmethod
     def _path(cls, value: list[str]) -> list[str]:
         return [place_name(name) for name in value]
+
+
+# -- reading photos with AI ----------------------------------------------------------------------
+
+Check = Literal["size_needed", "size_unconfirmed", "assortment", "ai_unsure"]
+PauseReason = Literal[
+    "ai_off", "limit", "no_price", "bad_key", "no_credit", "unsupported", "unreachable", "busy"
+]
+
+
+class PauseOut(BaseModel):
+    reason: PauseReason
+    message: str
+
+
+class AiStatus(BaseModel):
+    on: bool
+    provider: str | None
+    sends: list[str]
+    paused: PauseOut | None
+
+
+class GroupAi(BaseModel):
+    state: Literal["waiting", "reading", "paused", "done", "failed", "unread"]
+    message: str | None
+    stale: bool
+    photos_read: int
+
+
+class Draft(BaseModel):
+    id: str
+    group_id: str
+    by: Literal["ai", "person"]
+    name: str
+    description: str
+    manufacturer: str
+    model_number: str
+    serial_number: str
+    size: str
+    quantity: int
+    tags: list[Tag]
+    notes: str
+    photo_id: str | None
+    box: tuple[float, float, float, float] | None
+    checks: list[Check]
+
+
+class DraftsOut(BaseModel):
+    groups: dict[str, GroupAi]
+    drafts: list[Draft]
+
+
+class HandDraftIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    name: Annotated[str, Field(min_length=1, max_length=200)]
+    quantity: Annotated[int, Field(ge=1, le=9999)] = 1

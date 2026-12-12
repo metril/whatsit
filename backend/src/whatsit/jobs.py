@@ -1,0 +1,661 @@
+"""The worker that reads photo groups with the AI, one job per group, while shooting goes on.
+
+Nothing here is imported by upload or shooting: they only call `touch` through app.state, and a
+failing `touch` is theirs to log. A job's answer is never trusted beyond what `recognise` allows.
+"""
+
+import asyncio
+import hashlib
+import json
+import logging
+import random
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, NamedTuple
+from uuid import uuid4
+
+from whatsit.ai import AiError, Pause
+from whatsit.ai.client import finish
+from whatsit.recognise import Item, read, tags_for
+from whatsit.services.ai import NAMES
+from whatsit.sessions import find_group, find_photo, find_session, order_photos
+from whatsit.spending import Paused, stamp, utc_now
+from whatsit.users import get_user
+
+log = logging.getLogger(__name__)
+
+FIRST_WAIT_S = 6.0
+MAX_WAIT_S = 60.0
+AFTER_DELETE_S = 12.0  # Undo lasts 10
+SWEEP_EVERY = timedelta(minutes=10)
+YOUNG = timedelta(days=7)
+MAX_PHOTOS = 6
+MAX_TRIES = 3  # a photo that kills the process is given up on after this many takes
+BUSY_S = (5, 10, 20, 40, 60)
+UNREACHABLE_S = (30, 60, 120, 240, 480)
+UNREACHABLE_LATER_S = 900
+UNREACHABLE_GIVE_UP = timedelta(hours=2)
+NO_CREDIT_S = 3600
+GLITCH_S = (10, 60)
+IDLE_S = 60.0
+
+LIVE = "state IN ('queued', 'running')"
+MONTHS = (
+    "January February March April May June July August September October November December"
+).split()
+UNSURE = "AI couldn't make sense of this."
+FAILURES = {
+    "invalid_response": UNSURE,
+    "rejected": UNSURE,
+    "refusal": "AI declined to read this photo.",
+    "truncated": "Too many things in one photo. Take it in parts.",
+}
+TOUCHED = "EXISTS (SELECT 1 FROM drafts WHERE group_id = ? AND touched_at IS NOT NULL)"
+
+
+class Shot(NamedTuple):
+    id: str
+    uploaded_by: int
+    seq: int
+    taken_at: str
+    sha256: str
+
+
+class Ref(NamedTuple):
+    id: str
+    session_id: str
+
+
+def version_of(shots: list[Shot]) -> int:
+    """Worked out from the ready, undeleted photos in order, so nothing can forget to raise it,
+    and deleting then restoring a photo gets back the version already read."""
+    text = "\n".join(f"{s.id}:{s.sha256}" for s in shots)
+    return int.from_bytes(hashlib.sha256(text.encode()).digest()[:8]) & (2**63 - 1)
+
+
+def in_order(rows: list[Any]) -> list[Shot]:
+    shots = [Shot(r["id"], r["uploaded_by"], r["seq"], r["taken_at"], r["sha256"]) for r in rows]
+    return [s for s, _ in order_photos(shots)]
+
+
+@dataclass
+class Gate:
+    reason: str
+    fingerprint: tuple
+    until: datetime | None  # a trial may go from then; None: until something changes
+    since: datetime
+    step: int = 0  # how many trials have failed
+
+
+class Jobs:
+    def __init__(
+        self,
+        state,
+        *,
+        clock: Callable[[], datetime] = utc_now,
+        rng: Callable[[], float] = random.random,
+    ) -> None:
+        self._state = state  # db, settings, ai, photos, memberships; optionally pictures
+        self._db = state.db
+        self._clock = clock
+        self._rng = rng
+        self._lock = asyncio.Lock()
+        self._wake = asyncio.Event()
+        self._running: set[asyncio.Task[None]] = set()
+        self._loop: asyncio.Task[None] | None = None
+        self._next_sweep = datetime.min.replace(tzinfo=UTC)
+        self._gate: Gate | None = None
+        self._busy = 0
+        self._trial: str | None = None  # the one job testing a closed gate
+        self._rejected = 0  # in a row
+        self._glitches: dict[str, int] = {}
+
+    # -- lifecycle ----------------------------------------------------------------------------
+
+    async def recover(self) -> None:
+        """What the last process left: `running` goes back to `queued`, the attempt kept."""
+        now = stamp(self._clock())
+        await self._db.execute_atomic(
+            [
+                (
+                    "UPDATE jobs SET state = 'failed', problem = ?, finished_at = ? "
+                    "WHERE state = 'running' AND attempts >= ?",
+                    (UNSURE, now, MAX_TRIES),
+                ),
+                ("UPDATE jobs SET state = 'queued' WHERE state = 'running'", ()),
+            ]
+        )
+        await self._sweep()
+
+    async def start(self) -> None:
+        await self.recover()
+        self._loop = asyncio.create_task(self._forever())
+
+    async def stop(self) -> None:
+        """Calls are cancelled: each is marked lost and its attempt given back."""
+        tasks = [t for t in (self._loop, *self._running) if t is not None]
+        self._loop = None
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def wake(self) -> None:
+        """Settings changed: a closed gate may open."""
+        g = self._gate
+        if g is not None and (
+            g.reason in ("limit", "no_price") or g.until is None or g.fingerprint != self._fp()
+        ):
+            self._reset_gate()
+        self._wake.set()
+
+    def now(self) -> datetime:
+        return self._clock()
+
+    # -- what the gate says -------------------------------------------------------------------
+
+    def gate(self) -> Pause | None:
+        values = self._state.settings.get()
+        try:
+            self._state.ai.provider()
+        except Paused:
+            return Pause("ai_off", self._message("ai_off", values))
+        g = self._gate
+        return None if g is None else Pause(g.reason, self._message(g.reason, values))  # type: ignore[arg-type]
+
+    def _message(self, reason: str, values) -> str:
+        service = NAMES.get(values.ai_provider or "", "The AI service")
+        service = service[0].upper() + service[1:]
+        compat = values.ai_provider == "openai_compat"
+        if reason == "limit":
+            month = MONTHS[self._clock().month % 12]  # the next one
+            return (
+                f"This month's AI limit is reached. Reading starts again on 1 {month}, "
+                "or when the limit is raised."
+            )
+        return {
+            "ai_off": "AI isn't set up, so photos aren't read. Your photos are safe.",
+            "no_price": f"{service} has no price for this model. Add one in Settings.",
+            "bad_key": f"{service} no longer accepts the key.",
+            "no_credit": (
+                "The account at your OpenAI-compatible server has no credit left."
+                if compat
+                else f"The {service} account has no credit left."
+            ),
+            "unsupported": "This model can't read photos. Choose another in Settings.",
+            "unreachable": f"Can't reach {service}. Trying again by itself.",
+            "busy": f"{service} is busy. Carrying on in a moment.",
+        }[reason]
+
+    def _fp(self) -> tuple:
+        v = self._state.settings.get()
+        extra = {
+            "anthropic": v.anthropic_key,
+            "openai": v.openai_key,
+            "gemini": v.gemini_key,
+            "ollama": v.ollama_url,
+            "openai_compat": (v.compat_url, v.compat_key),
+        }.get(v.ai_provider or "")
+        return (v.ai_provider, v.ai_model, extra)
+
+    def _reset_gate(self) -> None:
+        self._gate = None
+        self._busy = 0
+        self._trial = None
+        self._rejected = 0
+
+    def _close(self, reason: str, until: datetime | None, fp: tuple, step: int = 0) -> None:
+        since = self._gate.since if self._gate and self._gate.reason == reason else self._clock()
+        self._gate = Gate(reason, fp, until, since, step)
+
+    # -- queueing -----------------------------------------------------------------------------
+
+    def _wait(self, seconds: float) -> float:
+        """Waits get 20% either way, at random."""
+        return seconds * (0.8 + 0.4 * self._rng())
+
+    async def _ready(self, group_id: str) -> list[Shot]:
+        return in_order(
+            await self._db.fetchall(
+                "SELECT id, sha256, uploaded_by, seq, taken_at FROM photos "
+                "WHERE group_id = ? AND state = 'ready' AND deleted_at IS NULL",
+                (group_id,),
+            )
+        )
+
+    async def readable(self, group_id: str) -> int:
+        return len(await self._ready(group_id))
+
+    def _supersede(self, group_id: str, now: datetime) -> tuple[str, tuple]:
+        return (
+            f"UPDATE jobs SET state = 'superseded', finished_at = ? "
+            f"WHERE group_id = ? AND kind = 'recognise' AND {LIVE}",
+            (stamp(now), group_id),
+        )
+
+    def _new(
+        self, group_id: str, version: int, person: int, now: datetime, run_after: datetime, asked
+    ) -> tuple[str, tuple]:
+        return (
+            "INSERT INTO jobs (id, kind, group_id, version, person_id, state, asked, attempts, "
+            "run_after, photo_ids, created_at) VALUES (?, 'recognise', ?, ?, ?, 'queued', ?, 0, "
+            "?, '[]', ?)",
+            (str(uuid4()), group_id, version, person, int(asked), stamp(run_after), stamp(now)),
+        )
+
+    async def touch(self, group_id: str) -> None:
+        """Its photos may have changed. Safe to repeat."""
+        async with self._lock:
+            await self._touch(group_id)
+        self._wake.set()
+
+    async def on_photo_ready(self, photo_id: str) -> None:
+        """Picture worker hook: it gets a photo, the reader works by group."""
+        photo = await find_photo(self._db, photo_id)
+        if photo is not None:
+            await self.touch(photo.group_id)
+
+    async def _touch(self, group_id: str) -> None:
+        group = await find_group(self._db, group_id)
+        if group is None:
+            return
+        now = self._clock()
+        shots = await self._ready(group_id)
+        if not shots:
+            await self._db.execute(*self._supersede(group_id, now))
+            return
+        touched = await self._db.fetchone(f"SELECT {TOUCHED} AS yes", (group_id,))
+        if touched["yes"]:  # a person's drafts win: only their tap reads this group again
+            await self._db.execute(*self._supersede_unasked(group_id, now))
+            return
+        version = version_of(shots)
+        rows = await self._db.fetchall(
+            "SELECT state, version, attempts FROM jobs WHERE group_id = ? AND kind = 'recognise'",
+            (group_id,),
+        )
+        mine = [r for r in rows if r["version"] == version]
+        live_other = any(r["state"] in ("queued", "running") for r in rows if r not in mine)
+        if any(r["state"] in ("queued", "running", "done", "failed") for r in mine):
+            if live_other:  # undone: what was waiting was for a version nobody has now
+                await self._db.execute(*self._supersede_other(group_id, version, now))
+            return
+        if group.created_at < stamp(now - YOUNG):  # only a person's tap reads these
+            if live_other:
+                await self._db.execute(*self._supersede(group_id, now))
+            return
+        reads = sum(1 for r in rows if r["attempts"] > 0)
+        wait = self._wait(min(FIRST_WAIT_S * 2 ** min(reads, 4), MAX_WAIT_S))
+        deleted = await self._db.fetchone(
+            "SELECT 1 FROM photos WHERE group_id = ? AND deleted_at >= ? LIMIT 1",
+            (group_id, stamp(now - timedelta(seconds=AFTER_DELETE_S))),
+        )
+        if deleted:
+            wait = max(wait, AFTER_DELETE_S)
+        await self._db.execute_atomic(
+            [
+                self._supersede(group_id, now),
+                self._new(
+                    group_id, version, shots[-1].uploaded_by, now, now + timedelta(seconds=wait), 0
+                ),
+            ]
+        )
+        self._reset_if_stopped()
+
+    def _supersede_unasked(self, group_id: str, now: datetime) -> tuple[str, tuple]:
+        return (
+            f"UPDATE jobs SET state = 'superseded', finished_at = ? "
+            f"WHERE group_id = ? AND kind = 'recognise' AND asked = 0 AND {LIVE}",
+            (stamp(now), group_id),
+        )
+
+    def _supersede_other(self, group_id: str, version: int, now: datetime) -> tuple[str, tuple]:
+        return (
+            f"UPDATE jobs SET state = 'superseded', finished_at = ? WHERE group_id = ? "
+            f"AND kind = 'recognise' AND version != ? AND {LIVE}",
+            (stamp(now), group_id, version),
+        )
+
+    def _reset_if_stopped(self) -> None:
+        """A photo arrives (or a button is pressed): an outage that was given up on is tried."""
+        if self._gate and self._gate.reason == "unreachable" and self._gate.until is None:
+            self._reset_gate()
+
+    async def ask(self, group_id: str, person_id: int) -> None:
+        """A person pressed the button: read now, and whatever was closed gets another try."""
+        async with self._lock:
+            shots = await self._ready(group_id)
+            if shots:
+                now = self._clock()
+                await self._db.execute_atomic(
+                    [
+                        self._supersede(group_id, now),
+                        self._new(group_id, version_of(shots), person_id, now, now, 1),
+                    ]
+                )
+                self._reset_gate()
+        self._wake.set()
+
+    async def _sweep(self) -> None:
+        now = self._clock()
+        self._next_sweep = now + SWEEP_EVERY
+        for row in await self._db.fetchall(
+            "SELECT id FROM photo_groups WHERE created_at >= ?", (stamp(now - YOUNG),)
+        ):
+            try:
+                async with self._lock:
+                    await self._touch(row["id"])
+            except Exception as exc:
+                log.warning("could not queue a reading: %s", type(exc).__name__)
+
+    # -- the loop -----------------------------------------------------------------------------
+
+    async def _forever(self) -> None:
+        while True:
+            self._wake.clear()
+            try:
+                await self.tick()
+                delay = await self._delay()
+            except Exception as exc:  # never let the worker end
+                log.warning("the reading worker stumbled: %s", type(exc).__name__)
+                delay = IDLE_S
+            try:
+                await asyncio.wait_for(self._wake.wait(), delay)
+            except TimeoutError:
+                pass
+
+    async def _delay(self) -> float:
+        now = self._clock()
+        times = [self._next_sweep]
+        if self._gate and self._gate.until:
+            times.append(self._gate.until)
+        row = await self._db.fetchone(
+            "SELECT MIN(run_after) AS at FROM jobs WHERE state = 'queued' AND run_after > ?",
+            (stamp(now),),
+        )
+        if row and row["at"]:
+            times.append(datetime.fromisoformat(row["at"]))
+        ahead = [(t - now).total_seconds() for t in times if t > now]
+        return max(0.05, min([IDLE_S, *ahead]))
+
+    def _mode(self, now: datetime) -> str | None:
+        """'all', 'trial' (one job, to see if it works again), or None."""
+        g = self._gate
+        if g is None:
+            return "all"
+        if g.until is None or now < g.until:
+            return None
+        if g.reason in ("unreachable", "no_credit"):
+            return None if self._trial else "trial"
+        self._gate = None  # busy, limit: the time is up
+        return "all"
+
+    async def tick(self) -> None:
+        """Do what is due: sweep, then start as many jobs as the service takes at once."""
+        now = self._clock()
+        if now >= self._next_sweep:
+            await self._sweep()
+        try:
+            provider = self._state.ai.provider()
+        except Paused:
+            return
+        mode = self._mode(now)
+        room = provider.at_once - len(self._running)
+        if mode == "trial":
+            room = min(room, 1)
+        while room > 0 and mode is not None:
+            job = await self._take(now)
+            if job is None:
+                return
+            if mode == "trial":
+                self._trial = job["id"]
+                mode = None
+            task = asyncio.create_task(self._run(job))
+            self._running.add(task)
+            task.add_done_callback(self._ended)
+            room -= 1
+
+    def _ended(self, task: asyncio.Task) -> None:
+        self._running.discard(task)
+        self._wake.set()
+
+    async def drain(self) -> None:
+        """For tests and shutdown: tick until nothing is running and nothing more can start."""
+        while True:
+            await self.tick()
+            if not self._running:
+                return
+            await asyncio.wait(set(self._running), return_when=asyncio.FIRST_COMPLETED)
+
+    async def _take(self, now: datetime) -> Any:
+        """The oldest due job, taken by one UPDATE that only works while it is still queued."""
+        for _ in range(5):
+            row = await self._db.fetchone(
+                "SELECT j.id FROM jobs j JOIN photo_groups g ON g.id = j.group_id "
+                "WHERE j.state = 'queued' AND j.kind = 'recognise' AND j.attempts < ? "
+                "AND (j.run_after IS NULL OR j.run_after <= ?) "
+                "AND (j.asked = 1 OR g.created_at >= ?) ORDER BY j.created_at, j.id LIMIT 1",
+                (MAX_TRIES, stamp(now), stamp(now - YOUNG)),
+            )
+            if row is None:
+                return None
+            got = await self._db.fetchall(
+                "UPDATE jobs SET state = 'running', attempts = attempts + 1 "
+                "WHERE id = ? AND state = 'queued' RETURNING *",
+                (row["id"],),
+            )
+            if got:
+                return got[0]
+        return None
+
+    # -- one job ------------------------------------------------------------------------------
+
+    async def _run(self, job: Any) -> None:
+        fp = self._fp()
+        try:
+            await self._work(job, fp)
+        except asyncio.CancelledError:  # a clean stop: it costs no attempt
+            await finish(self._requeue(job["id"]))
+            raise
+        except Exception as exc:
+            log.warning("a reading failed unexpectedly: %s", type(exc).__name__)
+            await self._glitch(job)
+        finally:
+            if self._trial == job["id"]:
+                self._trial = None
+
+    async def _requeue(self, job_id: str, *, after: datetime | None = None) -> None:
+        await self._db.execute(
+            "UPDATE jobs SET state = 'queued', attempts = MAX(attempts - 1, 0), "
+            "run_after = COALESCE(?, run_after) WHERE id = ? AND state = 'running'",
+            (None if after is None else stamp(after), job_id),
+        )
+
+    async def _end(self, job_id: str, state: str, problem: str | None = None) -> None:
+        await self._db.execute(
+            "UPDATE jobs SET state = ?, problem = ?, finished_at = ? "
+            "WHERE id = ? AND state = 'running'",
+            (state, problem, stamp(self._clock()), job_id),
+        )
+
+    async def _glitch(self, job: Any) -> None:
+        n = self._glitches[job["id"]] = self._glitches.get(job["id"], 0) + 1
+        if n > len(GLITCH_S):
+            self._glitches.pop(job["id"], None)
+            await self._end(job["id"], "failed", UNSURE)
+        else:
+            after = self._clock() + timedelta(seconds=self._wait(GLITCH_S[n - 1]))
+            await self._requeue(job["id"], after=after)
+
+    async def _work(self, job: Any, fp: tuple) -> None:
+        db, state = self._db, self._state
+        group = await find_group(db, job["group_id"])
+        session = await find_session(db, group.session_id) if group else None
+        if group is None or session is None:
+            await self._end(job["id"], "superseded")
+            return
+        if not job["asked"] and (await db.fetchone(f"SELECT {TOUCHED} AS yes", (group.id,)))["yes"]:
+            await self._end(job["id"], "superseded")  # a person's drafts win
+            return
+        shots = await self._ready(group.id)
+        if not shots:
+            await self._end(job["id"], "superseded")
+            return
+        sent = shots[:MAX_PHOTOS]
+        pictures = []
+        for shot in sent:
+            data = await state.photos.read_picture(Ref(shot.id, group.session_id), "view")
+            if data is None:  # made again; the job is made again when it is ready
+                await db.execute(
+                    "UPDATE photos SET state = 'stored' WHERE id = ? AND state = 'ready'",
+                    (shot.id,),
+                )
+                if getattr(state, "pictures", None) is not None:
+                    state.pictures.wake()
+                await self._end(job["id"], "superseded")
+                return
+            pictures.append((shot.id, data))
+        await db.execute(
+            "UPDATE jobs SET photo_ids = ? WHERE id = ?",
+            (json.dumps([s.id for s in sent]), job["id"]),
+        )
+        person = await get_user(db, job["person_id"]) if job["person_id"] is not None else None
+        tags = await tags_for(state, person, session.collection_id) if person else []
+        try:
+            items = await read(
+                state.ai, pictures, tags, person_id=job["person_id"], group_id=group.id
+            )
+        except AiError as exc:
+            await self._failed_call(job, exc, fp)
+            return
+        except Paused as stop:
+            await self._paused(job, stop, fp)
+            return
+        await self._finish(job, group.id, group.session_id, items)
+        self._glitches.pop(job["id"], None)
+        self._contact(rejected=False)
+        if self._gate and self._gate.reason == "limit":
+            self._gate = None  # a call settled: money may be free again
+
+    def _contact(self, *, rejected: bool) -> None:
+        """The service answered, so trouble reaching it or paying it is over."""
+        self._rejected = self._rejected + 1 if rejected else 0
+        self._busy = 0
+        if self._gate and self._gate.reason in ("busy", "unreachable", "no_credit"):
+            self._gate = None
+
+    async def _failed_call(self, job: Any, exc: AiError, fp: tuple) -> None:
+        kind, now = exc.kind, self._clock()
+        if kind in FAILURES:
+            await self._end(job["id"], "failed", FAILURES[kind])
+            self._contact(rejected=kind == "rejected")
+            if self._rejected >= 3:
+                self._close("unsupported", None, fp)
+            return
+        trial = self._trial == job["id"]
+        if self._fp() != fp:  # the settings changed under this call: nothing is learned
+            await self._requeue(job["id"])
+            return
+        g = self._gate
+        if kind == "rate_limit":
+            if not (g and g.reason == "busy" and g.until and now < g.until):
+                self._busy += 1
+            if exc.retry_after is not None:
+                wait = exc.retry_after * (1 + 0.2 * self._rng())
+            else:
+                wait = self._wait(BUSY_S[min(self._busy - 1, len(BUSY_S) - 1)])
+            until = now + timedelta(seconds=wait)
+            if g and g.reason == "busy" and g.until:
+                until = max(until, g.until)
+            self._close("busy", until, fp)
+        elif kind == "connection":
+            if g and g.reason == "unreachable" and not trial:
+                pass  # others that were already out when it closed
+            else:
+                until, step = self._next_trial(now, g, trial)
+                self._close("unreachable", until, fp, step)
+        elif kind == "credit":
+            self._close("no_credit", now + timedelta(seconds=self._wait(NO_CREDIT_S)), fp)
+        else:  # auth, unsupported
+            self._close("bad_key" if kind == "auth" else "unsupported", None, fp)
+        await self._requeue(job["id"])
+
+    def _next_trial(self, now: datetime, g: Gate | None, trial: bool):
+        """(when the next trial may go, how many have failed); None: given up after two hours."""
+        if g is None or g.reason != "unreachable":
+            return now + timedelta(seconds=self._wait(UNREACHABLE_S[0])), 0
+        if now - g.since >= UNREACHABLE_GIVE_UP:
+            return None, g.step
+        step = g.step + 1 if trial else g.step
+        seconds = UNREACHABLE_S[step] if step < len(UNREACHABLE_S) else UNREACHABLE_LATER_S
+        return now + timedelta(seconds=self._wait(seconds)), step
+
+    async def _paused(self, job: Any, stop: Paused, fp: tuple) -> None:
+        now = self._clock()
+        if stop.reason == "limit":
+            end = datetime(now.year + now.month // 12, now.month % 12 + 1, 1, tzinfo=UTC)
+            if self._fp() == fp:
+                self._close("limit", end, fp)
+        elif stop.reason == "no_price" and self._fp() == fp:
+            self._close("no_price", None, fp)
+        await self._requeue(job["id"])  # ai_off needs no gate: it is read from the settings
+
+    async def _finish(self, job: Any, group_id: str, session_id: str, items: list[Item]) -> None:
+        """One transaction: drafts go in only while the job is still `running` and, for a job
+        nobody asked for, no person has touched a draft here. Then the job is done."""
+        now = stamp(self._clock())
+        live = "EXISTS (SELECT 1 FROM jobs WHERE id = ? AND state = 'running')"
+        open_ = f"(? = 1 OR NOT {TOUCHED})"
+        asked = job["asked"]
+        gate = (job["id"], asked, group_id)
+        statements: list[tuple[str, tuple]] = [
+            (
+                "DELETE FROM drafts WHERE group_id = ? AND job_id IS NOT NULL "
+                f"AND touched_at IS NULL AND {live} AND {open_}",
+                (group_id, *gate),
+            )
+        ]
+        for item in items:
+            value = json.dumps(
+                {
+                    "name": item.name,
+                    "description": item.description,
+                    "manufacturer": item.manufacturer,
+                    "model_number": item.model_number,
+                    "serial_number": item.serial_number,
+                    "size": item.size,
+                    "quantity": item.quantity,
+                    "tags": [{"id": t.id, "name": t.name} for t in item.tags],
+                    "notes": item.notes,
+                }
+            )
+            statements.append(
+                (
+                    "INSERT INTO drafts (id, session_id, group_id, job_id, position, ai_value, "
+                    "value, photo_id, box, checks, created_at) "
+                    "SELECT ?, ?, ?, ?, (SELECT COALESCE(MAX(position) + 1, 0) FROM drafts "
+                    f"WHERE group_id = ?), ?, ?, ?, ?, ?, ? WHERE {live} AND {open_}",
+                    (
+                        str(uuid4()),
+                        session_id,
+                        group_id,
+                        job["id"],
+                        group_id,
+                        value,
+                        value,
+                        item.photo_id,
+                        None if item.box is None else json.dumps(item.box),
+                        json.dumps(item.checks),
+                        now,
+                        *gate,
+                    ),
+                )  # fmt: skip
+            )
+        statements.append(
+            (
+                "UPDATE jobs SET state = CASE WHEN ? = 0 AND "
+                f"{TOUCHED} THEN 'superseded' ELSE 'done' END, finished_at = ? "
+                "WHERE id = ? AND state = 'running'",
+                (asked, group_id, now, job["id"]),
+            )
+        )
+        await self._db.execute_atomic(statements)

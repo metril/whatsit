@@ -72,6 +72,7 @@ async def put_settings(
     # session_secret. Changing a service address also drops what was saved for the old one.
     store = request.app.state.settings
     await store.update(changes)
+    request.app.state.jobs.wake()
     return present(store.get())
 
 
@@ -97,6 +98,7 @@ async def get_prices(request: Request, _: AdminUser) -> PriceList:
 async def put_price(request: Request, _: AdminUser, body: PriceIn) -> PriceList:
     store = request.app.state.settings
     await store.set_price(prices.key(body.provider, body.model), body.input_usd, body.output_usd)
+    request.app.state.jobs.wake()
     return price_list(store.get())
 
 

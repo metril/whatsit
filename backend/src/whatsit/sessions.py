@@ -116,6 +116,15 @@ async def require_session(
     return row
 
 
+async def require_group(request: Request, group_id: UUID, user: CurrentUser) -> GroupRow:
+    """A group, through its session: someone else's looks like it does not exist."""
+    group = await find_group(request.app.state.db, str(group_id))
+    if group is None:
+        raise NOT_FOUND
+    await require_session(request, UUID(group.session_id), user)
+    return group
+
+
 async def require_photo(request: Request, photo_id: UUID, user: CurrentUser) -> PhotoRow:
     """The only way routes load a photo by its own id. Deleted ones too, so they can be restored."""
     db = request.app.state.db
