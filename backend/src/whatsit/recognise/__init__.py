@@ -7,11 +7,11 @@ from whatsit.ai import AiError, prepare, to_unit
 from whatsit.ai.client import Ai
 from whatsit.recognise.prompt import SENDS, build, label
 from whatsit.recognise.rules import clean_found, too_many
-from whatsit.recognise.schema import Item, Recognised
+from whatsit.recognise.schema import Found, Item, Recognised
 from whatsit.recognise.tags import tags_for
 from whatsit.schemas import Tag
 
-__all__ = ["SENDS", "Item", "read", "tags_for"]
+__all__ = ["SENDS", "Item", "read", "read_pairs", "tags_for"]
 
 
 async def read(
@@ -23,12 +23,27 @@ async def read(
     group_id: str | None,
 ) -> list[Item]:
     """`photos` are (photo id, view JPEG). Raises AiError or Paused; an empty list is "nothing"."""
+    pairs = await read_pairs(ai, photos, tags, person_id=person_id, group_id=group_id)
+    return [item for _, item in pairs]
+
+
+async def read_pairs(
+    ai: Ai,
+    photos: list[tuple[str, bytes]],
+    tags: list[Tag],
+    *,
+    person_id: int | None,
+    group_id: str | None,
+    task: str = "recognise",
+) -> list[tuple[Found, Item]]:
+    """`read`, with what the AI said before our rules beside what is kept. The photo check uses
+    it, with its own `task` name in the usage table."""
     provider = ai.provider()
     images = [await asyncio.to_thread(prepare, view, provider) for _, view in photos]
     images = [label(n, i) for n, i in enumerate(images, 1)]
     prompt, codes = build(tags)
     got = await ai.generate(
-        "recognise",
+        task,
         images,
         prompt,
         Recognised,
@@ -38,7 +53,7 @@ async def read(
     )
     found = got.value.items
     too_many(len(found))
-    items: list[Item] = []
+    items: list[tuple[Found, Item]] = []
     for f in found:
         item = clean_found(f, codes)
         if item is None:
@@ -48,7 +63,7 @@ async def read(
             item = replace(item, photo_id=photos[f.photo - 1][0], box=box)
         else:
             item = replace(item, photo_id=photos[0][0], box=None)
-        items.append(item)
+        items.append((f, item))
     if found and not items:
         raise AiError("invalid_response")
     return items

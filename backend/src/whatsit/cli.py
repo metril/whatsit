@@ -7,7 +7,7 @@ from pathlib import Path
 
 import uvicorn
 
-from whatsit import logs
+from whatsit import logs, photo_check
 from whatsit.db import Database
 from whatsit.main import create_app, encrypted_samples
 from whatsit.secretbox import SecretBox
@@ -54,7 +54,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     serve.add_argument("--host", default="0.0.0.0")  # noqa: S104 - runs in a container
     serve.add_argument("--port", type=int, default=8000)
     reset = sub.add_parser("reset-auth", help="return to setup mode if sign-in is locked")
-    for p in (serve, reset):
+    check = sub.add_parser("photo-check", help="score the AI services on your own photos")
+    check.add_argument("--photos", type=Path, required=True)
+    check.add_argument("--out", type=Path, required=True)
+    check.add_argument(
+        "--model",
+        action="append",
+        default=[],
+        help="service=model, e.g. anthropic=claude-haiku-5-5",
+    )
+    check.add_argument("--yes", action="store_true", help="do not ask before spending")
+    for p in (serve, reset, check):
         p.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
     return parser.parse_args(argv)
 
@@ -65,6 +75,16 @@ def main(argv: list[str] | None = None) -> int:
         asyncio.run(reset_auth(args.data_dir))
         print("Sign-in reset to setup mode. Restart the app for this to take effect.")
         return 0
+    if args.command == "photo-check":
+        return asyncio.run(
+            photo_check.run(
+                photos=args.photos,
+                out=args.out,
+                data_dir=args.data_dir,
+                models=args.model,
+                yes=args.yes,
+            )  # fmt: skip
+        )
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     uvicorn.run(
         create_app(data_dir=args.data_dir),

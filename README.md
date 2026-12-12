@@ -99,8 +99,18 @@ Nothing is saved to Homebox from these results yet.
   products. Use a paid key to prevent that.
 - **Ollama.** Photos take a lot of context, so Ollama needs enough memory to load the model with
   a `num_ctx` of 16384 (whatsit asks for it on each call), and a model that can see pictures.
-- **Checking a service on your own photos.** `whatsit photo-check` (coming in the next step) reads
-  a folder of your photos with each service and scores the answers, before you rely on one.
+- **Checking a service on your own photos.** `whatsit photo-check --photos DIR --out DIR
+  [--data-dir /data] [--model anthropic=claude-haiku-5-5]... [--yes]` reads a folder of your
+  photos with each service, using the keys saved in Settings and the same pictures, prompt and
+  rules as the app, and scores the answers. A folder inside `--photos` is one photo group. The
+  first run writes a blank `answers.csv` there (`photo,name,maker,model,size,quantity`; `name`
+  takes alternatives such as `drill|driver`, an empty `size` means none can be read); fill it
+  in and run again. It says the most it can cost and asks first, counts the calls towards the
+  monthly limit, and writes `results.json` and `report.html` to `--out`, which must be empty.
+  Both folders must be outside a Git working copy and the data folder. With Docker:
+  `docker compose run --rm -v "$HOME/check:/check" whatsit whatsit photo-check --photos
+  /check/photos --out /check/results` (the folders must be writable for the container's user).
+  Without `--model` it uses the service and model chosen in Settings.
 
 **On the phone.** A phone keeps photos it has taken until the server has them, and sends
 them while whatsit is open: a browser does not upload in the background, so open whatsit
