@@ -61,6 +61,7 @@ class SessionMiddleware:
         )
         scope["session"] = session or {}
         start_secret = values.session_secret if values is not None else None
+        scope["session_start_secret"] = start_secret
         before = json.dumps(scope["session"], sort_keys=True)
 
         async def send_wrapper(message: Message) -> None:

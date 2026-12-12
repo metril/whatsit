@@ -7,6 +7,7 @@ from pathlib import Path
 
 import uvicorn
 
+from whatsit import logs
 from whatsit.db import Database
 from whatsit.main import create_app, encrypted_samples
 from whatsit.secretbox import SecretBox
@@ -34,24 +35,11 @@ async def reset_auth(data_dir: Path) -> None:
         await db.close()
 
 
-class StripQuery(logging.Filter):
-    """Access-log paths without the query string: callbacks carry a one-time code and state."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.args, tuple) and len(record.args) == 5:
-            client, method, path, version, status = record.args
-            record.args = (client, method, str(path).split("?", 1)[0], version, status)
-        return True
-
-
 def log_config() -> dict:
     config = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
-    config["filters"] = {"strip_query": {"()": StripQuery}}
+    config["filters"] = {"strip_query": {"()": logs.StripQuery}}
     config["handlers"]["access"]["filters"] = ["strip_query"]
-    # Their request lines include full URLs, query strings too.
-    config["loggers"].update(
-        {name: {"level": "WARNING"} for name in ("httpx", "httpcore", "authlib")}
-    )
+    config["loggers"].update({name: {"level": "WARNING"} for name in logs.QUIET_LOGGERS})
     return config
 
 

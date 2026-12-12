@@ -1,10 +1,12 @@
 import logging
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote, quote_plus
 
 import httpx
 from authlib.common.errors import AuthlibBaseError
 from authlib.integrations.base_client import OAuthError
+from authlib.integrations.base_client.errors import MismatchingStateError
 from authlib.integrations.starlette_client import OAuth
 from authlib.integrations.starlette_client.apps import StarletteOAuth2App
 from fastapi import Request
@@ -15,7 +17,14 @@ SCOPES = "openid profile email"
 
 
 class OidcError(Exception):
-    """A failure whose message is safe to show to a person: no tokens, codes or secrets."""
+    """A failure whose message is safe to show or log: no tokens, codes or secrets.
+
+    `code` is what the sign-in page gets: denied, unavailable, expired or failed.
+    """
+
+    def __init__(self, message: str, code: str = "failed") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -51,14 +60,18 @@ async def _metadata(client: StarletteOAuth2App, issuer: str) -> dict[str, Any]:
     try:
         meta = await client.load_server_metadata()
     except (httpx.HTTPError, ValueError, TypeError, AttributeError):
-        raise OidcError("Could not read the provider's discovery document.") from None
+        raise OidcError(
+            "Could not read the provider's discovery document.", "unavailable"
+        ) from None
     if not isinstance(meta, dict):
-        raise OidcError("The provider's discovery document is not a JSON object.")
+        raise OidcError("The provider's discovery document is not a JSON object.", "unavailable")
     if meta.get("issuer") != issuer:
-        raise OidcError("The provider's issuer does not match the issuer that was entered.")
+        raise OidcError(
+            "The provider's issuer does not match the issuer that was entered.", "unavailable"
+        )
     for key in REQUIRED_ENDPOINTS:
         if not isinstance(meta.get(key), str) or not meta[key]:
-            raise OidcError(f"The provider's discovery document has no {key}.")
+            raise OidcError(f"The provider's discovery document has no {key}.", "unavailable")
     advertised = meta.get("id_token_signing_alg_values_supported")
     if advertised is None:
         allowed = ["RS256"]  # the OIDC default
@@ -67,7 +80,9 @@ async def _metadata(client: StarletteOAuth2App, issuer: str) -> dict[str, Any]:
     else:
         allowed = []
     if not allowed:
-        raise OidcError("The provider offers no supported ID token signing algorithm.")
+        raise OidcError(
+            "The provider offers no supported ID token signing algorithm.", "unavailable"
+        )
     meta["id_token_signing_alg_values_supported"] = allowed  # what authlib will accept
     return meta
 
@@ -83,7 +98,9 @@ async def authorize_url(
 def _redact(text: str, *secrets: str | None) -> str:
     for secret in secrets:
         if secret:
-            text = text.replace(secret, "[hidden]")
+            # Providers sometimes echo values percent-encoded.
+            for form in {secret, quote(secret, safe=""), quote(secret), quote_plus(secret)}:
+                text = text.replace(form, "[hidden]")
     return text[:200]
 
 
@@ -114,6 +131,9 @@ async def finish(
 ) -> Identity:
     """Exchange the code and verify the ID token; raise OidcError with a displayable reason."""
     code = request.query_params.get("code")
+    if request.query_params.get("error"):
+        reason = _redact(request.query_params["error"], code, client_secret)
+        raise OidcError(f"The provider refused the sign-in ({reason}).", "denied")
     try:
         await _metadata(client, issuer)
         token = await client.authorize_access_token(request)
@@ -126,6 +146,8 @@ async def finish(
             groups = await _userinfo_groups(client, token, claims["sub"])
     except OidcError:
         raise
+    except MismatchingStateError:
+        raise OidcError("The sign-in state did not match.", "expired") from None
     except OAuthError as exc:
         reason = _redact(f"{exc.error}: {exc.description or ''}", code, client_secret)
         raise OidcError(f"The provider refused the sign-in ({reason.strip(': ')}).") from None
@@ -134,7 +156,7 @@ async def finish(
         log.info("ID token rejected: %s", type(exc).__name__)
         raise OidcError(f"The ID token could not be verified ({exc.error or 'invalid'}).") from None
     except httpx.HTTPError:
-        raise OidcError("Could not reach the identity provider.") from None
+        raise OidcError("Could not reach the identity provider.", "unavailable") from None
     except ValueError:  # JSON that is not JSON, from userinfo
         raise OidcError("The provider's userinfo response was not valid JSON.") from None
     except Exception as exc:  # joserfc and other verification errors

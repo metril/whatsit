@@ -170,20 +170,27 @@ def _active_client(request: Request) -> tuple[StarletteOAuth2App, Any]:
 
 @router.get("/login")
 async def login(request: Request, next: str | None = None) -> RedirectResponse:
+    # A navigation: every failure becomes a redirect the app can show, never JSON.
+    if not request.app.state.settings.get().oidc_active:
+        return RedirectResponse("/", status_code=302)
     client, values = _active_client(request)
-    redirect_uri = _redirect_uri(request)
-    request.session.pop(TEST_KEY, None)  # a leftover test must not capture this callback
-    request.session[NEXT_KEY] = safe_next_path(next)
     try:
+        redirect_uri = _redirect_uri(request)
+        request.session.pop(TEST_KEY, None)  # a leftover test must not capture this callback
+        request.session[NEXT_KEY] = safe_next_path(next)
         url = await oidc.authorize_url(client, request, values.oidc_issuer, redirect_uri)
-    except oidc.OidcError as exc:
-        raise ApiError(502, "oidc_unavailable", str(exc)) from None
+    except (oidc.OidcError, ApiError) as exc:
+        return _sign_in_failed("unavailable", getattr(exc, "message", None) or str(exc))
     return RedirectResponse(url, status_code=302)
 
 
-def _sign_in_failed(message: str) -> RedirectResponse:
-    # Sign-in is a page navigation, so errors go to the app as a redirect, not as JSON.
-    return RedirectResponse(f"/?{urlencode({'sign_in_error': message[:300]})}", status_code=302)
+def _sign_in_failed(code: str, detail: str = "") -> RedirectResponse:
+    """Sign-in is a page navigation: errors go to the app as a fixed code, never text.
+
+    The detail (already free of codes and secrets) is kept in the server log only.
+    """
+    log.warning("sign-in failed (%s): %s", code, detail)
+    return RedirectResponse(f"/?{urlencode({'sign_in_error': code})}", status_code=302)
 
 
 def _state_known(request: Request) -> bool:
@@ -199,6 +206,7 @@ def _oidc_config(values: Any) -> tuple:
         values.oidc_client_id,
         values.oidc_client_secret,
         values.oidc_admin_group,
+        values.session_secret,  # re-activating the same settings rotates this
     )
 
 
@@ -212,7 +220,7 @@ async def callback(request: Request) -> RedirectResponse:
         return await _finish_test(request, test_id)
     client, values = _active_client(request)
     if not _state_known(request):
-        return _sign_in_failed("That sign-in response did not match a sign-in started here.")
+        return _sign_in_failed("expired", "state missing or not started by this browser")
     next_path = safe_next_path(request.session.pop(NEXT_KEY, None))
     config = _oidc_config(values)
     try:
@@ -224,9 +232,9 @@ async def callback(request: Request) -> RedirectResponse:
             values.oidc_client_secret,
         )
     except oidc.OidcError as exc:
-        return _sign_in_failed(str(exc))
+        return _sign_in_failed(exc.code, str(exc))
     if _oidc_config(request.app.state.settings.get()) != config:
-        return _sign_in_failed("Sign-in settings changed during sign-in. Try again.")
+        return _sign_in_failed("config_changed", "sign-in settings changed during sign-in")
     is_admin = values.oidc_admin_group in (who.groups or [])
     user = await upsert_user(
         request.app.state.db, values.oidc_issuer, who.sub, who.name, who.email, is_admin
@@ -305,7 +313,13 @@ async def _finish_test(request: Request, test_id: str) -> RedirectResponse:
     # have lost admin, signed in as someone else, or another activation may have finished.
     async with app.state.activation_lock:
         current = await _session_user(request)
-        if current is None or current.id != test.user_id or not current.is_admin:
+        started_under = request.scope.get("session_start_secret")
+        if (
+            app.state.settings.get().session_secret != started_under  # activated meanwhile
+            or current is None
+            or current.id != test.user_id
+            or not current.is_admin
+        ):
             return _test_result(False, "Your admin session changed during the test. Try again.")
         user = await upsert_user(app.state.db, test.issuer, who.sub, who.name, who.email, True)
         try:

@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, FastAPI
 from fastapi.responses import FileResponse
 
-from whatsit import auth
+from whatsit import auth, logs
 from whatsit.db import Database
 from whatsit.errors import ApiError, install_error_handlers
 from whatsit.secretbox import SecretBox
@@ -126,4 +126,5 @@ def _mount_spa(app: FastAPI, static_dir: Path) -> None:
 
 def app() -> FastAPI:
     """Factory for `uvicorn --factory whatsit.main:app`."""
+    logs.apply()
     return create_app()

@@ -1,5 +1,5 @@
 import json
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
 from conftest import _OTHER_KEY, PUBLIC_URL, new_client
@@ -119,27 +119,30 @@ async def test_callback_with_unknown_state_rejected(activate, idp):
         assert r.headers["location"].startswith("/?sign_in_error=")
 
 
-async def test_provider_error_message_hides_code_and_secret(activate, idp):
+async def test_provider_error_detail_is_logged_redacted_and_not_shown(activate, idp, caplog):
+    import logging
+
     import httpx
 
     app, _ = await activate(idp)
+    code = "co de/1+2"
+    secret = idp.client_secret
     async with new_client(app) as c:
         r = await c.get("/api/v1/auth/login")
         state = parse_qs(urlsplit(r.headers["location"]).query)["state"][0]
+        detail = f"bad {code} / {quote(code, safe='')} / {secret} / {quote(secret, safe='')}"
         idp.token_route.mock(
             return_value=httpx.Response(
-                400,
-                json={
-                    "error": "invalid_grant",
-                    "error_description": f"bad code CODE-123 for {idp.client_secret}",
-                },
+                400, json={"error": "invalid_grant", "error_description": detail}
             )
         )
-        r = await c.get("/api/v1/auth/callback", params={"code": "CODE-123", "state": state})
-    assert r.status_code == 302
-    text = unquote(r.headers["location"])
-    assert "invalid_grant" in text
-    assert "CODE-123" not in text and idp.client_secret not in text
+        with caplog.at_level(logging.WARNING, logger="whatsit"):
+            r = await c.get("/api/v1/auth/callback", params={"code": code, "state": state})
+    assert r.headers["location"] == "/?sign_in_error=failed"
+    logged = " ".join(rec.getMessage() for rec in caplog.records)
+    assert "invalid_grant" in logged
+    for leaked in (code, quote(code, safe=""), quote(code), secret, quote(secret, safe="")):
+        assert leaked not in logged
 
 
 async def test_oidc_test_without_groups_claim_keeps_old_config(activate, idp, make_idp):
@@ -313,7 +316,7 @@ async def test_safe_next_path_values():
 async def test_login_requires_active_oidc(make_client):
     _, c = await make_client()
     r = await c.get("/api/v1/auth/login")
-    assert r.status_code == 409 and r.json()["error"]["code"] == "oidc_not_active"
+    assert (r.status_code, r.headers["location"]) == (302, "/")
 
 
 async def test_issuer_with_trailing_slash(make_client, make_idp):

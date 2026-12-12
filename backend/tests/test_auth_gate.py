@@ -5,16 +5,17 @@ from fastapi.routing import APIRoute
 from whatsit.auth import AdminUser, CurrentUser, admin_user, current_user
 
 GATES = {current_user, admin_user}
-# Reachable without a session, by exact path. Everything else must carry a session dependency.
+# Reachable without a session, by exact method and path. Everything else needs a session.
+_ALL = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 OPEN = {
-    "/api/v1/health",
-    "/api/v1/auth/me",
-    "/api/v1/auth/setup",
-    "/api/v1/auth/login",
-    "/api/v1/auth/callback",
-    "/api/{path:path}",  # the two catch-alls only answer a JSON 404
-    "/api",
-    "/{full_path:path}",  # the SPA's static files
+    "/api/v1/health": {"GET"},
+    "/api/v1/auth/me": {"GET"},
+    "/api/v1/auth/setup": {"POST"},
+    "/api/v1/auth/login": {"GET"},
+    "/api/v1/auth/callback": {"GET"},
+    "/api/{path:path}": _ALL,  # the two catch-alls only answer a JSON 404
+    "/api": _ALL,
+    "/{full_path:path}": {"GET", "HEAD"},  # the SPA's static files
 }
 
 
@@ -37,17 +38,17 @@ def _walk(routes, prefix="", inherited=frozenset()):
             yield from _walk(route.original_router.routes, prefix + ctx.prefix, inherited | more)
         elif isinstance(route, APIRoute):
             gated = bool(GATES & (set(_calls(route.dependant)) | inherited))
-            yield prefix + route.path, gated
+            yield prefix + route.path, gated, set(route.methods or ())
         else:
-            yield prefix + getattr(route, "path", repr(route)), None
+            yield prefix + getattr(route, "path", repr(route)), None, set()
 
 
 def ungated_routes(app):
     found = []
-    for path, gated in _walk(app.router.routes):
-        if gated is None or (not gated and path not in OPEN):
+    for path, gated, methods in _walk(app.router.routes):
+        if gated is None or (not gated and not methods <= OPEN.get(path, set())):
             found.append(path)
-        elif gated and path in OPEN - {"/api/v1/health"} and path.startswith("/api/v1/auth/"):
+        elif gated and path in set(OPEN) - {"/api/v1/health"} and path.startswith("/api/v1/auth/"):
             found.append(path)  # an auth route that is meant to be open must stay open
     return found
 
@@ -72,12 +73,12 @@ def _router():
 
 async def test_every_api_route_requires_auth(make_client, static_dir):
     app, _ = await make_client(static_dir)
-    paths = [p for p, _ in _walk(app.router.routes)]
+    paths = [p for p, *_ in _walk(app.router.routes)]
     for expected in ("/api/v1/auth/me", "/api/v1/auth/logout", "/api/v1/auth/oidc-test",
                      "/{full_path:path}"):  # fmt: skip
         assert expected in paths  # the walk really sees included routers and the SPA
     assert ungated_routes(app) == []
-    gated = dict(_walk(app.router.routes))
+    gated = {p: g for p, g, _ in _walk(app.router.routes)}
     assert gated["/api/v1/auth/logout"] and gated["/api/v1/auth/oidc-test"]
     assert not gated["/api/v1/auth/me"]
 
@@ -100,6 +101,10 @@ def _kinds():
 
     @r.get("/api/v1/auth/extra")  # a new auth route is not open unless listed
     async def extra():
+        return {}
+
+    @r.delete("/api/v1/auth/me")  # open path, but not for this method
+    async def delete_me():
         return {}
 
     @r.get("/outside")
@@ -125,6 +130,7 @@ async def test_route_check_flags_every_kind_of_ungated_route(make_client):
     app, _ = await make_client(routers=(_kinds()["/outside"],))
     found = set(ungated_routes(app))
     assert {"/api/v1/_open", "/api/v1/auth/extra", "/outside", "/api/v1/_ws"} <= found
+    assert "/api/v1/auth/me" in found  # only through its DELETE
     for key in ("/api/v1/_route", "/api/v1/_socket", "/api/v1/_mount"):
         app.router.routes.insert(0, _kinds()[key])
     found = set(ungated_routes(app))

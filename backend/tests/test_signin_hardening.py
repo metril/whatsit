@@ -1,6 +1,5 @@
 import asyncio
 import dataclasses
-import json
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -48,7 +47,7 @@ async def test_provider_with_only_unsupported_algs_fails_clearly(activate, idp):
     idp.doc["id_token_signing_alg_values_supported"] = ["none", "HS256"]
     async with new_client(app) as c:
         r = await c.get("/api/v1/auth/login")
-    assert r.status_code == 502 and "algorithm" in r.json()["error"]["message"]
+    assert r.headers["location"] == "/?sign_in_error=unavailable"
 
 
 async def test_unadvertised_algs_default_to_rs256(activate, idp):
@@ -246,5 +245,140 @@ async def test_failed_sign_in_redirects_with_message(activate, idp):
         r = await idp.login(c, nonce="wrong")
     assert r.status_code == 302
     query = parse_qs(urlsplit(r.headers["location"]).query)
-    assert urlsplit(r.headers["location"]).path == "/" and query["sign_in_error"][0]
-    assert "wrong" not in json.dumps(query)
+    assert urlsplit(r.headers["location"]).path == "/"
+    assert query == {"sign_in_error": ["failed"]}
+
+
+# round 2
+
+
+def _slow_finish(monkeypatch, entered, release, code="slow"):
+    """Hold the callback whose code is `code` right after the provider exchange."""
+    from whatsit import oidc
+
+    real = oidc.finish
+
+    async def finish(client, request, *args):
+        result = await real(client, request, *args)  # the provider has answered by now
+        if request.query_params.get("code") == code:
+            entered.set()
+            await release.wait()
+        return result
+
+    monkeypatch.setattr(oidc, "finish", finish)
+
+
+async def test_test_callback_waiting_on_provider_cannot_override_a_newer_activation(
+    activate, idp, monkeypatch
+):
+    app, owner = await activate(idp)  # owner activated with group "admins"
+    async with new_client(app) as u2:
+        await idp.login(u2, sub="u2", groups=["admins"])  # admin through the old group
+        r = await idp.start_test(u2)
+        entered, release = asyncio.Event(), asyncio.Event()
+        _slow_finish(monkeypatch, entered, release)
+        waiting = asyncio.create_task(idp.complete(u2, r.json()["authorize_url"], code="slow"))
+        await entered.wait()
+        r = await idp.start_test(owner, admin_group="newadmins")
+        done = await idp.complete(owner, r.json()["authorize_url"], groups=["newadmins"])
+        assert done.headers["location"] == "/settings?oidc_test=ok"
+        release.set()
+        late = await waiting
+    assert "oidc_test=error" in late.headers["location"]
+    values = app.state.settings.get()
+    assert values.oidc_admin_group == "newadmins"
+    assert (await _me(owner))["state"] == "signed_in"
+
+
+async def test_regular_sign_in_across_a_reactivation_reports_config_changed(
+    activate, idp, monkeypatch
+):
+    app, owner = await activate(idp)
+    async with new_client(app) as c:
+        r = await c.get("/api/v1/auth/login")
+        entered, release = asyncio.Event(), asyncio.Event()
+        _slow_finish(monkeypatch, entered, release)
+        state = parse_qs(urlsplit(r.headers["location"]).query)["state"][0]
+        idp.token_route.mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "access_token": "a",
+                    "token_type": "Bearer",
+                    "id_token": idp.id_token(_nonce(r.headers["location"]), sub="u3"),
+                },
+            )
+        )
+        waiting = asyncio.create_task(
+            c.get("/api/v1/auth/callback", params={"code": "slow", "state": state})
+        )
+        await entered.wait()
+        r = await idp.start_test(owner)  # the same configuration again
+        again = await idp.complete(owner, r.json()["authorize_url"])
+        assert again.headers["location"] == "/settings?oidc_test=ok"
+        release.set()
+        late = await waiting
+    assert late.headers["location"] == "/?sign_in_error=config_changed"
+
+
+@pytest.mark.parametrize("case", ["denied", "unavailable", "expired", "failed"])
+async def test_sign_in_error_is_a_fixed_code(activate, idp, case):
+    app, _ = await activate(idp)
+    async with new_client(app) as c:
+        r = await c.get("/api/v1/auth/login")
+        state = parse_qs(urlsplit(r.headers["location"]).query)["state"][0]
+        params = {"code": "c", "state": state}
+        if case == "denied":
+            params = {"error": "access_denied", "error_description": "no thanks", "state": state}
+        elif case == "unavailable":
+            idp.token_route.mock(side_effect=httpx.ConnectError("down"))
+        elif case == "expired":
+            params["state"] = "unknown"
+        else:
+            idp.token_route.mock(return_value=httpx.Response(400, json={"error": "invalid_grant"}))
+        r = await c.get("/api/v1/auth/callback", params=params)
+    assert r.headers["location"] == f"/?sign_in_error={case}"
+
+
+async def test_login_failures_redirect_instead_of_json(activate, idp):
+    app, _ = await activate(idp)
+    idp.discovery.mock(return_value=httpx.Response(500))
+    async with new_client(app) as c:
+        r = await c.get("/api/v1/auth/login")
+    assert (r.status_code, r.headers["location"]) == (302, "/?sign_in_error=unavailable")
+
+
+@pytest.mark.parametrize("url", ["https://example.com:99999999", "https://example.com:0x"])
+async def test_invalid_port_is_a_validation_error_not_a_500(make_client, idp, url):
+    app, c = await _setup_signed_in(make_client)
+    r = await idp.start_test(c, issuer=url)
+    assert r.status_code == 422
+    from whatsit.errors import ApiError
+
+    with pytest.raises(ApiError):
+        await app.state.settings.update({"homebox_url": url})
+
+
+def test_app_factory_applies_the_log_filter(monkeypatch):
+    import logging
+
+    from whatsit import main
+
+    logger = logging.getLogger("uvicorn.access")
+    before = list(logger.filters)
+    seen = []
+
+    class Capture(logging.Handler):
+        def emit(self, record):
+            seen.append(record.getMessage())
+
+    handler = Capture()
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    try:
+        main.app()
+        logger.info('%s - "%s %s HTTP/%s" %d', "c", "GET", "/cb?code=SECRET&state=S", "1.1", 302)
+    finally:
+        logger.removeHandler(handler)
+        logger.filters[:] = before
+    assert seen and "SECRET" not in seen[0] and "/cb" in seen[0]

@@ -12,6 +12,7 @@ def check_url(value: str | None) -> str | None:
         return None
     try:
         parts = urlsplit(value)
+        parts.port  # noqa: B018 - raises for a port that is not a number in 0-65535
     except ValueError:  # its own message quotes part of the URL, credentials included
         raise ValueError("must be an http(s) URL, e.g. https://example.com") from None
     if parts.scheme not in ("http", "https") or not parts.netloc or any(c.isspace() for c in value):
