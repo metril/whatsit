@@ -35,12 +35,15 @@ class TooSmall(Exception):
 
 def _encode(im: Image.Image, quality: int) -> bytes:
     out = io.BytesIO()
-    im.convert("RGB").save(out, "JPEG", quality=quality)  # no exif is passed, so none is kept
+    clean = im.convert("RGB")
+    clean.info = {}  # no comment, ICC or the like is carried over; no exif is passed either
+    clean.save(out, "JPEG", quality=quality)
     return out.getvalue()
 
 
 def cut(view: bytes, crop: Box) -> bytes | None:
-    """The crop as a new JPEG without EXIF; None when a side is under MIN_SIDE_PX."""
+    """The crop as a new JPEG without metadata; None when a side is under MIN_SIDE_PX.
+    `view` must be a stored view picture: already upright, so no EXIF turning is applied."""
     with Image.open(io.BytesIO(view)) as im:
         im.load()
         width, height = im.size
@@ -66,9 +69,10 @@ def shrink(jpeg: bytes, target: int) -> bytes:
             return out
         width, height = im.size
         long_side = max(width, height)
-        if long_side * SHRINK_STEP < MIN_LONG_SIDE_PX:
+        if long_side <= MIN_LONG_SIDE_PX:
             raise TooSmall
+        ratio = max(MIN_LONG_SIDE_PX, round(long_side * SHRINK_STEP)) / long_side
         im = im.resize(
-            (max(1, round(width * SHRINK_STEP)), max(1, round(height * SHRINK_STEP))),
+            (max(1, round(width * ratio)), max(1, round(height * ratio))),
             Image.Resampling.LANCZOS,
         )
