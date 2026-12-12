@@ -14,6 +14,7 @@ from whatsit.homebox_client import (
     HomeboxUnavailable,
     NoPlaceType,
     PlaceExists,
+    TooDeep,
 )
 
 KEY = "key-secret-123"
@@ -133,13 +134,8 @@ async def test_collection_id_must_be_a_uuid():
         HomeboxClient(HB, KEY, "../../etc")
 
 
-async def test_tree_is_sorted_and_tolerates_bad_nodes(fake):
-    tree = [
-        fake.place("b", [fake.place("z"), fake.place("A")]),
-        fake.place("a"),
-        {"id": "not-an-id", "name": "bad", "children": []},
-        "junk",
-    ]
+async def test_tree_is_sorted(fake):
+    tree = [fake.place("b", [fake.place("z"), fake.place("A")]), fake.place("a")]
     cid = fake.collection(KEY, "Home", tree=tree)
     places = await HomeboxClient(HB, KEY, cid).places()
     assert [p.name for p in places] == ["a", "b"]
@@ -186,3 +182,122 @@ async def test_lost_create_answer_that_did_not_create_is_unavailable(fake):
     with pytest.raises(HomeboxUnavailable) as exc:
         await HomeboxClient(HB, KEY, cid).create_place("Attic", None)
     assert exc.value.maybe_done is True and len(fake.posts) == 1
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {},
+        {"error": "nope"},
+        None,
+        "ok",
+        "",
+        [1],
+        [{"id": "not-an-id", "name": "x"}],
+        [{"name": "x"}],
+        {"items": []},
+    ],
+)
+async def test_odd_replies_are_unavailable_not_empty(fake, reply):
+    cid = fake.collection(KEY, "Home")
+    client = HomeboxClient(HB, KEY, cid)
+    fake.forced = (
+        httpx.Response(200, json=reply) if reply != "" else httpx.Response(200, content=b"")
+    )
+    with pytest.raises(HomeboxUnavailable):
+        await client.collections()
+    with pytest.raises(HomeboxUnavailable):
+        await client.places()
+    with pytest.raises(HomeboxUnavailable):
+        await client.create_place("x", None)
+    assert fake.posts == []
+
+
+async def test_an_unreadable_row_makes_the_whole_reply_unavailable(fake):
+    cid = fake.collection(KEY, "Home", tree=[fake.place("Fine"), {"id": "bad", "name": "x"}])
+    with pytest.raises(HomeboxUnavailable):
+        await HomeboxClient(HB, KEY, cid).places()
+    fake.trees[cid] = [fake.place("Fine", [{"id": fake.place("x")["id"], "name": 5}])]
+    with pytest.raises(HomeboxUnavailable):
+        await HomeboxClient(HB, KEY, cid).places()
+
+
+async def test_a_real_empty_list_is_empty(fake):
+    cid = fake.collection(KEY, "Home")
+    client = HomeboxClient(HB, KEY, cid)
+    assert await client.places() == []
+    fake.keys[KEY] = []
+    fake.forced = httpx.Response(200, json=[])
+    assert await client.collections() == []
+
+
+async def test_duplicate_ids_are_dropped(fake):
+    cid = fake.collection(KEY, "Home")
+    fake.keys[KEY].append(dict(fake.keys[KEY][0]))
+    assert len(await HomeboxClient(HB, KEY, cid).collections()) == 1
+    twin = fake.place("Twin")
+    fake.trees[cid] = [twin, dict(twin)]
+    assert len(await HomeboxClient(HB, KEY, cid).places()) == 1
+
+
+async def test_a_2mb_tree_is_accepted_and_an_over_5mb_reply_refused(fake):
+    big = [fake.place("n" * 60) for _ in range(16_000)]
+    cid = fake.collection(KEY, "Home", tree=big)
+    client = HomeboxClient(HB, KEY, cid)
+    assert len(await client.places()) == 16_000
+    fake.forced = httpx.Response(200, content=b"[" + b" " * 5_100_000 + b"]")
+    with pytest.raises(HomeboxUnavailable):
+        await client.places()
+
+
+async def test_a_connect_timeout_is_not_sent(fake):
+    cid = fake.collection(KEY, "Home")
+    fake.forced = httpx.ConnectTimeout("no route")
+    with pytest.raises(HomeboxUnavailable) as exc:
+        await HomeboxClient(HB, KEY, cid).request("POST", "/v1/entities", json={})
+    assert exc.value.maybe_done is False
+
+
+async def test_lost_answer_under_a_parent_looks_under_that_parent(fake):
+    parent = fake.place("Garage")
+    other = fake.place("Kitchen", [fake.place("Attic")])  # same name, another parent
+    cid = fake.collection(KEY, "Home", tree=[parent, other])
+    fake.lose_answer = True
+    place = await HomeboxClient(HB, KEY, cid).create_place("Attic", parent["id"])
+    assert place.id == parent["children"][0]["id"] != other["children"][0]["id"]
+    assert len(fake.posts) == 1
+
+
+async def test_a_create_that_was_never_sent_does_not_look_again(fake):
+    cid = fake.collection(KEY, "Home")
+    reads = lambda: len([c for c in fake.calls if c[1] == "/v1/entities/tree"])  # noqa: E731
+    fake.forced = None
+    real = fake._answer
+
+    def refuse_post(request):
+        if request.method == "POST":
+            raise httpx.ConnectError("no route")
+        return real(request)
+
+    fake.override = refuse_post
+    with pytest.raises(HomeboxUnavailable) as exc:
+        await HomeboxClient(HB, KEY, cid).create_place("Attic", None)
+    assert exc.value.maybe_done is False and reads() == 1
+
+
+async def test_creating_below_the_last_visible_level_is_refused(fake):
+    node = fake.place("L11")
+    for i in range(10, 0, -1):
+        node = fake.place(f"L{i}", [node])
+    cid = fake.collection(KEY, "Home", tree=[node])
+    deepest = node
+    for _ in range(10):
+        deepest = deepest["children"][0]
+    with pytest.raises(TooDeep):
+        await HomeboxClient(HB, KEY, cid).create_place("x", deepest["id"])
+    above = deepest
+    above = node
+    for _ in range(9):
+        above = above["children"][0]
+    await HomeboxClient(HB, KEY, cid).create_place("x", above["id"])
+    assert len(fake.posts) == 1

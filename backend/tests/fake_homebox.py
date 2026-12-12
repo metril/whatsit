@@ -1,5 +1,6 @@
 """A small Homebox for tests: keys map to collections, each with a tree of places and types."""
 
+import asyncio
 import itertools
 import uuid
 
@@ -22,7 +23,10 @@ class FakeHomebox:
         self.calls: list[tuple[str, str, str, str | None]] = []  # method, path, key, tenant
         self.posts: list[dict] = []
         self.down = False
+        self.no_default: set[str] = set()  # keys whose default collection is gone
+        self.tenant_retry_down = False  # /groups/all with a tenant answers 503
         self.forced: httpx.Response | Exception | None = None  # answers everything
+        self.override = None  # a function(request) that replaces the handler
         self.drop_create = False  # time out on a create without making the place
         self.lose_answer = False  # create the place, then time out
         mock.route(host="homebox.example.com").mock(side_effect=self._handle)
@@ -56,7 +60,13 @@ class FakeHomebox:
     def calls_with(self, key: str) -> list[tuple[str, str, str, str | None]]:
         return [c for c in self.calls if c[2] == key]
 
-    def _handle(self, request: httpx.Request) -> httpx.Response:
+    async def _handle(self, request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.005)  # a network hop: other requests get to run meanwhile
+        if self.override is not None:
+            return self.override(request)
+        return self._answer(request)
+
+    def _answer(self, request: httpx.Request) -> httpx.Response:
         auth = request.headers.get("authorization", "")
         key = auth.removeprefix("Bearer ")
         path = request.url.path.removeprefix("/api")
@@ -76,6 +86,15 @@ class FakeHomebox:
         if path == "/v1/users/self":
             return httpx.Response(200, json={"item": {"name": "name-of-" + key[:6]}})
         if path == "/v1/groups/all":
+            # Like Homebox: the list is asked for inside a collection (the default one when no
+            # tenant is sent), and a key with no usable collection there gets a 403.
+            if tenant is None:
+                if not mine or key in self.no_default:
+                    return httpx.Response(403, json={"error": "forbidden"})
+            elif tenant not in mine:
+                return httpx.Response(403, json={"error": "forbidden"})
+            elif self.tenant_retry_down:
+                return httpx.Response(503, text="down")
             return httpx.Response(200, json=self.keys[key])
         if tenant not in mine:
             return httpx.Response(403, json={"error": "forbidden"})

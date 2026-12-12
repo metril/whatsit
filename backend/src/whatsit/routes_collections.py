@@ -5,7 +5,7 @@ from fastapi import APIRouter, Path, Request
 
 from whatsit.auth import CurrentUser
 from whatsit.errors import ApiError
-from whatsit.homebox_client import HomeboxError, NoPlaceType, ParentNotFound, PlaceExists
+from whatsit.homebox_client import HomeboxError, NoPlaceType, ParentNotFound, PlaceExists, TooDeep
 from whatsit.schemas import Collections, Place, PlaceIn
 
 router = APIRouter(prefix="/api/v1/collections")
@@ -40,7 +40,9 @@ async def create_place(
     await memberships.require(user, collection_id)
     client = await memberships.client(user, collection_id)
     try:
-        return await client.create_place(body.name, body.parent_id)
+        # One at a time per collection, so two people adding the same place make one.
+        async with memberships.place_lock(collection_id):
+            return await client.create_place(body.name, body.parent_id)
     except PlaceExists as exc:
         raise ApiError(409, "place_exists", f"{exc.name} already exists there.") from None
     except NoPlaceType:
@@ -48,6 +50,12 @@ async def create_place(
             409,
             "no_place_type",
             "Homebox has no location type in this collection. Add one there first.",
+        ) from None
+    except TooDeep:
+        raise ApiError(
+            409,
+            "too_deep",
+            "Homebox shows places only 11 levels deep, so nothing can be added inside this one.",
         ) from None
     except ParentNotFound:
         raise ApiError(404, "not_found", "That place no longer exists.") from None

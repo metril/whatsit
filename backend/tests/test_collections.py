@@ -1,3 +1,5 @@
+import asyncio
+
 import httpx
 import pytest
 from conftest import age_memberships, connect_other
@@ -88,7 +90,7 @@ async def test_create_that_never_arrived_says_it_may_have_been_made(hb):
     assert "may have been made" in r.json()["error"]["message"]
 
 
-@pytest.mark.parametrize("name", ["", "   ", "x" * 256, "a\nb", None, 5])
+@pytest.mark.parametrize("name", ["", "   ", "\u00a0", "x" * 256, "a\nb", "a\x00b", None, 5])
 async def test_place_name_limits(hb, name):
     r = await hb.client.post(_url(hb), json={"name": name})
     assert r.status_code == 422 and r.json()["error"]["code"] == "validation_error"
@@ -105,3 +107,30 @@ async def test_nothing_from_homebox_reaches_an_error(hb):
     await age_memberships(hb.app, 99999)
     r = await hb.client.get(_url(hb))
     assert "secret" not in r.text and "alex-key" not in r.text
+
+
+@pytest.mark.parametrize("name", ["a\u200db", "x\u200cy", "tool\u00a0box", "👩\u200d🔧 shed", "ça"])
+async def test_names_with_joiners_and_odd_spaces_are_fine(hb, name):
+    r = await hb.client.post(_url(hb), json={"name": name})
+    assert r.status_code == 201 and r.json()["name"] == name
+
+
+async def test_two_people_creating_the_same_place_make_one(hb):
+    results = await asyncio.gather(
+        *(hb.client.post(_url(hb), json={"name": "Shed"}) for _ in range(2))
+    )
+    assert sorted(r.status_code for r in results) == [201, 409]
+    assert len(hb.fake.posts) == 1
+
+
+async def test_below_the_last_level_is_409_too_deep(hb):
+    node = hb.fake.place("L11")
+    for i in range(10, 0, -1):
+        node = hb.fake.place(f"L{i}", [node])
+    hb.fake.trees[hb.collection] = [node]
+    deepest = node
+    for _ in range(10):
+        deepest = deepest["children"][0]
+    r = await hb.client.post(_url(hb), json={"name": "x", "parent_id": deepest["id"]})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "too_deep"
+    assert hb.fake.posts == []

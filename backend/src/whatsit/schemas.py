@@ -1,3 +1,4 @@
+import unicodedata
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -253,7 +254,7 @@ class PlaceIn(BaseModel):
         value = value.strip()
         if not value or len(value) > 255:
             raise ValueError("must be 1 to 255 characters")
-        if not value.isprintable():
+        if any(unicodedata.category(ch) == "Cc" for ch in value):
             raise ValueError("must not contain control characters")
         return value
 

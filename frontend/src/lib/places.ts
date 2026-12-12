@@ -57,3 +57,32 @@ export function searchPlaces(tree: Place[], query: string): Flat[] {
 }
 
 export const showPath = (path: string[]) => path.join(SEPARATOR);
+
+/** The ids of the places above this one, from the top down; [] for a top-level place or an unknown id. */
+export function ancestorIds(tree: Place[], id: string): string[] {
+  const walk = (level: Place[], above: string[]): string[] | null => {
+    for (const place of level) {
+      if (place.id === id) return above;
+      const found = walk(place.children, [...above, place.id]);
+      if (found) return found;
+    }
+    return null;
+  };
+  return walk(tree, []) ?? [];
+}
+
+/** What is directly inside a place (null: the top level); [] for an unknown id. */
+export function childrenOf(tree: Place[], id: string | null): Place[] {
+  if (id === null) return tree;
+  const walk = (level: Place[]): Place | null => {
+    for (const place of level) {
+      if (place.id === id) return place;
+      const found = walk(place.children);
+      if (found) return found;
+    }
+    return null;
+  };
+  return walk(tree)?.children ?? [];
+}
+
+export const MAX_LEVELS = 11; // Homebox shows the tree only this deep

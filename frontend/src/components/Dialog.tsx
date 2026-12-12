@@ -24,7 +24,9 @@ export function Dialog({
 
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
-    const items = () => [...(box.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])];
+    // In page order (a selector list does not promise it everywhere).
+    const items = () =>
+      [...(box.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
     const target = box.current?.querySelector<HTMLElement>("[data-autofocus]") ?? items()[0];
     (target ?? box.current)?.focus();
 

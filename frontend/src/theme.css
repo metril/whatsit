@@ -245,9 +245,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .scrim-tall { place-items: end center; padding: 0; }
 .dialog-tall { width: min(34rem, 100%); height: min(92dvh, 46rem); grid-template-rows: auto minmax(0, 1fr); border-radius: 8px 8px 0 0; padding: 20px 16px calc(16px + env(safe-area-inset-bottom)); }
 @media (min-width: 900px) { .scrim-tall { place-items: center; padding: 24px; } .dialog-tall { border-radius: 6px; padding: 28px; } }
-.picker { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 14px; min-height: 0; align-content: start; }
-.picker > form, .picker > .problem, .picker > .skeleton { grid-row: 1 / -1; align-content: start; }
-.picker-scroll { overflow: auto; overscroll-behavior: contain; border-block: 1px solid var(--line); margin-inline: -4px; padding: 6px 4px; display: grid; align-content: start; gap: 4px; }
+.picker { display: flex; flex-direction: column; gap: 14px; min-height: 0; height: 100%; }
+.picker > .skeleton { flex: none; }
+.picker-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; border-block: 1px solid var(--line); margin-inline: -4px; padding: 6px 4px; display: grid; align-content: start; gap: 4px; }
 .picker-none { justify-content: flex-start; text-decoration: none; border: 2px dashed var(--line); }
 .picker-none[data-current] { border-style: solid; border-color: var(--ink); }
 .picker-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
@@ -256,11 +256,13 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .picker-row { display: flex; align-items: stretch; min-height: 44px; border-radius: var(--radius); position: relative; }
 .picker-row[data-chosen] { background: var(--field); }
 .picker-row[data-chosen]::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 4px; background: var(--accent); border-radius: 2px; }
-.picker-twist { flex: none; width: 44px; display: grid; place-items: center; background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 1.125rem; }
-.picker-twist:is(button):hover { color: var(--ink); }
-.picker-name { flex: 1; display: grid; align-content: center; gap: 2px; text-align: left; background: none; border: 0; padding: 6px 12px 6px 4px; min-height: 44px; cursor: pointer; font-weight: 600; overflow-wrap: anywhere; border-radius: var(--radius); }
-.picker-name:hover { background: var(--field); }
+.picker-twist { flex: none; width: 44px; display: grid; place-items: center; color: var(--muted); cursor: pointer; font-size: 1.125rem; }
+.picker-name { flex: 1; display: grid; align-content: center; gap: 2px; text-align: left; padding: 6px 12px 6px 4px; min-height: 44px; cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
+.picker-row:hover { background: var(--field); }
+[role="treeitem"]:focus-visible, [role="option"]:focus-visible { outline: none; }
+[role="treeitem"]:focus-visible > .picker-row, [role="option"]:focus-visible > .picker-row { outline: 3px solid var(--ink); outline-offset: -3px; background: var(--field); }
 .picker-row[data-chosen] .picker-name { font-weight: 700; }
+.picker > .problem { flex: none; }
 .picker-found .picker-name { padding-left: 14px; }
 .picker-where { font-weight: 500; font-size: .875rem; color: var(--muted); }
 .picker-foot { display: grid; gap: 12px; }

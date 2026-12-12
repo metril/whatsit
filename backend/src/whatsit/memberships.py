@@ -5,6 +5,7 @@ kept per person, so nobody ever sees or reaches a collection that Homebox did no
 """
 
 import asyncio
+import time
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -25,6 +26,8 @@ from whatsit.settings import SettingsStore, same_server
 
 FRESH_S = 600  # a confirmation this recent is trusted
 STALE_S = 43_200  # the length of a sign-in: when Homebox cannot be asked, this old still counts
+RECHECK_S = 30  # a collection that is not listed, or the list itself, is looked at again after this
+BACKOFF_S = 30  # after a failed check, Homebox is not asked again for this long
 
 type Found = list[Collection]
 
@@ -49,21 +52,32 @@ class Memberships:
         self._box = box
         self._settings = settings
         self._locks: dict[int, asyncio.Lock] = {}  # one check at a time per person
+        self._place_locks: dict[str, asyncio.Lock] = {}
+        self._failed: dict[int, tuple[float, str, str]] = {}  # when, key, server of a failed check
+        self._clock = time.monotonic
 
     async def list(self, user: User) -> tuple[Found, bool]:
         """(collections, stale): stale when Homebox could not be asked and an old answer is used."""
-        return await self._ensure(user)
+        return await self._ensure(user, RECHECK_S)
 
     async def require(self, user: User, collection_id: str) -> Collection:
-        collections, _ = await self._ensure(user)
         try:
             wanted = str(UUID(collection_id))
         except ValueError:
             raise _NOT_FOUND from None
+        collections, _ = await self._ensure(user)
+        for collection in collections:
+            if collection.id == wanted:
+                return collection
+        # Not listed: it may have been shared a moment ago, so ask again unless just asked.
+        collections, _ = await self._ensure(user, RECHECK_S)
         for collection in collections:
             if collection.id == wanted:
                 return collection
         raise _NOT_FOUND  # someone else's collection looks like it does not exist
+
+    def place_lock(self, collection_id: str) -> asyncio.Lock:
+        return self._place_locks.setdefault(collection_id, asyncio.Lock())
 
     async def client(self, user: User, collection_id: str) -> HomeboxClient:
         """A client for a collection that require() allowed. Refuses a key Homebox turned down."""
@@ -101,15 +115,15 @@ class Memberships:
 
     # -- the check ----------------------------------------------------------------------------
 
-    async def _ensure(self, user: User) -> tuple[Found, bool]:
+    async def _ensure(self, user: User, max_age: float = FRESH_S) -> tuple[Found, bool]:
         rows, age = await self._rows(user.id)
-        if rows and age <= FRESH_S:
+        if rows and 0 <= age <= max_age:
             return rows, False
         async with self._locks.setdefault(user.id, asyncio.Lock()):
             for _ in range(3):
                 # A check that finished while this one waited has already refreshed the rows.
                 rows, age = await self._rows(user.id)
-                if rows and age <= FRESH_S:
+                if rows and 0 <= age <= max_age:
                     return rows, False
                 url, ciphertext, rejected = await self._account(user.id)
                 if not url:
@@ -118,21 +132,54 @@ class Memberships:
                     raise _NOT_CONNECTED
                 failure = _RECONNECT
                 if not rejected:
-                    client = self._make_client(user.id, url, ciphertext, None)
-                    try:
-                        found = await client.collections()
-                    except HomeboxUnauthorized:
-                        failure = _RECONNECT
-                    except HomeboxError:
-                        failure = _UNAVAILABLE
-                    else:
-                        if await self._replace(user.id, url, ciphertext, found):
-                            return found, False
-                        continue  # the key or the server changed meanwhile: ask again
-                if rows and age <= STALE_S:
+                    failure = _UNAVAILABLE
+                    if not self._recently_failed(user.id, url, ciphertext):
+                        client = self._make_client(user.id, url, ciphertext, None)
+                        try:
+                            found = await self._ask(client, rows)
+                        except HomeboxUnauthorized:
+                            failure = _RECONNECT
+                        except HomeboxError:
+                            self._failed[user.id] = (self._clock(), ciphertext, url)
+                        else:
+                            self._failed.pop(user.id, None)
+                            if await self._replace(user.id, url, ciphertext, found):
+                                return found, False
+                            continue  # the key or the server changed meanwhile: ask again
+                if rows and 0 <= age <= STALE_S:
                     return rows, True
                 raise failure
             raise _UNAVAILABLE
+
+    def _recently_failed(self, user_id: int, url: str, ciphertext: str) -> bool:
+        """A check failed moments ago for this very key and server: do not wait for Homebox again.
+
+        A new key or a different server is a different (key, server) pair, so connecting,
+        disconnecting and a server change all start fresh without clearing anything.
+        """
+        failed = self._failed.get(user_id)
+        if failed is None:
+            return False
+        when, key, server = failed
+        return (
+            key == ciphertext and same_server(server, url) and 0 <= self._clock() - when < BACKOFF_S
+        )
+
+    @staticmethod
+    async def _ask(client: HomeboxClient, saved: Found) -> Found:
+        """Homebox's collection list. A key with no usable default collection gets a 403 from it,
+        so ask again from inside each saved collection; only when every one refuses is the
+        person out. Any other trouble on the way means "could not tell", never "removed"."""
+        try:
+            return await client.collections()
+        except HomeboxForbidden:
+            pass
+        for collection in saved:
+            try:
+                return await client.collections(via=collection.id)
+            except HomeboxForbidden:
+                continue
+        return []
 
     def _make_client(
         self, user_id: int, url: str, ciphertext: str, collection_id: str | None

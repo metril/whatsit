@@ -8,6 +8,12 @@ from whatsit.homebox_client import HomeboxClient, HomeboxUnauthorized
 from whatsit.memberships import FRESH_S, STALE_S
 
 
+def _clock(hb):
+    now = [1000.0]
+    hb.app.state.memberships._clock = lambda: now[0]
+    return now
+
+
 async def _rows(app, user_id):
     return await app.state.db.fetchall(
         "SELECT collection_id FROM memberships WHERE user_id = ?", (user_id,)
@@ -76,6 +82,7 @@ async def test_a_403_from_homebox_ends_access_at_once(hb):
 
 
 async def test_stale_membership_used_when_homebox_down(hb):
+    now = _clock(hb)
     await hb.client.get("/api/v1/collections")
     await age_memberships(hb.app, FRESH_S + STALE_S / 2)
     hb.fake.down = True
@@ -86,6 +93,7 @@ async def test_stale_membership_used_when_homebox_down(hb):
     r = await hb.client.get(f"/api/v1/collections/{hb.collection}/places")
     assert r.status_code == 503 and r.json()["error"]["code"] == "homebox_unavailable"
     hb.fake.down = False
+    now[0] += 31  # a failed check is remembered for 30 s
     r = await hb.client.get("/api/v1/collections")
     assert r.json()["stale"] is False
 
@@ -227,3 +235,121 @@ async def test_memberships_follow_the_user_when_deleted(hb):
     await hb.client.get("/api/v1/collections")
     await hb.app.state.db.execute("DELETE FROM users WHERE id = ?", (hb.user.id,))
     assert await _rows(hb.app, hb.user.id) == []
+
+
+async def test_removed_from_the_only_collection_ends_access_at_the_next_check(hb):
+    await hb.client.get("/api/v1/collections")
+    hb.fake.keys[hb.key] = []  # Homebox now answers 403 to the collections list
+    await age_memberships(hb.app, FRESH_S + 5)
+    r = await hb.client.get("/api/v1/collections")
+    assert r.status_code == 200 and r.json() == {"collections": [], "stale": False}
+    assert await _rows(hb.app, hb.user.id) == []
+    assert (await hb.client.get(f"/api/v1/collections/{hb.collection}/places")).status_code == 404
+
+
+async def test_removed_from_the_default_collection_still_lists_the_rest(hb):
+    second = hb.fake.collection(hb.key, "Second")
+    await hb.client.get("/api/v1/collections")
+    hb.fake.keys[hb.key] = [c for c in hb.fake.keys[hb.key] if c["id"] == second]
+    hb.fake.no_default.add(hb.key)
+    await age_memberships(hb.app, FRESH_S + 5)
+    r = await hb.client.get("/api/v1/collections")
+    assert r.json() == {"collections": [{"id": second, "name": "Second"}], "stale": False}
+    assert [row["collection_id"] for row in await _rows(hb.app, hb.user.id)] == [second]
+
+
+async def test_a_refusal_followed_by_an_outage_is_not_removal(hb):
+    await hb.client.get("/api/v1/collections")
+    hb.fake.no_default.add(hb.key)
+    hb.fake.tenant_retry_down = True
+    await age_memberships(hb.app, FRESH_S + 5)
+    r = await hb.client.get("/api/v1/collections")
+    assert r.status_code == 200 and r.json()["stale"] is True
+    assert len(await _rows(hb.app, hb.user.id)) == 1
+
+
+async def test_a_new_member_does_not_wait_ten_minutes(hb):
+    await hb.client.get("/api/v1/collections")
+    added = hb.fake.collection(hb.key, "Added")
+    r = await hb.client.get(f"/api/v1/collections/{added}/places")
+    assert r.status_code == 404  # checked a moment ago: not asked again
+    await age_memberships(hb.app, 31)
+    assert (await hb.client.get(f"/api/v1/collections/{added}/places")).status_code == 200
+    # the list is asked again after 30 s too
+    again = hb.fake.collection(hb.key, "Again")
+    await age_memberships(hb.app, 31)
+    names = [c["name"] for c in (await hb.client.get("/api/v1/collections")).json()["collections"]]
+    assert "Again" in names and again
+
+
+async def test_a_confirmation_from_the_future_is_not_fresh(hb):
+    await hb.client.get("/api/v1/collections")
+    await age_memberships(hb.app, -3600)  # the clock was moved back
+    hb.fake.calls.clear()
+    await hb.client.get("/api/v1/collections")
+    assert [c[1] for c in hb.fake.calls] == ["/v1/groups/all"]
+
+
+async def test_a_failed_check_is_remembered_for_30_seconds(hb):
+    now = _clock(hb)
+    await hb.client.get("/api/v1/collections")
+    await age_memberships(hb.app, FRESH_S + 5)
+    hb.fake.down = True
+    assert (await hb.client.get("/api/v1/collections")).json()["stale"] is True
+    hb.fake.calls.clear()
+    for _ in range(3):
+        assert (await hb.client.get("/api/v1/collections")).json()["stale"] is True
+    assert hb.fake.calls == []  # no new waits on a Homebox that is down
+    now[0] += 31
+    await hb.client.get("/api/v1/collections")
+    assert len(hb.fake.calls) == 1
+    # a new key is a new start
+    hb.fake.calls.clear()
+    hb.fake.down = False
+    hb.fake.keys["new-key-0003"] = [{"id": hb.collection, "name": "Home"}]
+    await hb.client.put("/api/v1/me/connections/homebox", json={"token": "new-key-0003"})
+    hb.fake.down = True
+    hb.fake.calls.clear()
+    await hb.client.get("/api/v1/collections")
+    assert len([c for c in hb.fake.calls if c[1] == "/v1/groups/all"]) == 1
+
+
+async def test_waiting_requests_do_not_each_wait_for_a_hung_homebox(hb):
+    await hb.client.get("/api/v1/collections")
+    await age_memberships(hb.app, FRESH_S + 5)
+    hb.fake.down = True
+    hb.fake.calls.clear()
+    results = await asyncio.gather(*(hb.client.get("/api/v1/collections") for _ in range(5)))
+    assert all(r.json()["stale"] for r in results)
+    assert len([c for c in hb.fake.calls if c[1] == "/v1/groups/all"]) == 1
+
+
+async def _blocked_by_settings_lock(hb, make_request):
+    """The request must wait while the settings lock is held, and finish once it is let go."""
+    gate = asyncio.Event()
+    started = asyncio.Event()
+
+    async def hold():
+        started.set()
+        await gate.wait()
+
+    holder = asyncio.ensure_future(hb.app.state.settings.run_exclusive(hold))
+    await started.wait()
+    task = asyncio.ensure_future(make_request())
+    await asyncio.sleep(0.1)
+    waited = not task.done()
+    gate.set()
+    await holder
+    return waited, await task
+
+
+async def test_saving_a_check_waits_for_the_settings_lock(hb):
+    waited, r = await _blocked_by_settings_lock(hb, lambda: hb.client.get("/api/v1/collections"))
+    assert waited and r.status_code == 200
+
+
+async def test_disconnect_waits_for_the_settings_lock(hb):
+    waited, r = await _blocked_by_settings_lock(
+        hb, lambda: hb.client.delete("/api/v1/me/connections/homebox")
+    )
+    assert waited and r.status_code == 204

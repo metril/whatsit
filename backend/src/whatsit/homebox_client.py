@@ -11,13 +11,14 @@ from typing import Any
 from uuid import UUID
 
 from whatsit.schemas import Collection, Place, normal_name, uuid_text
-from whatsit.services import SendFailed, parse_json, send
+from whatsit.services import MAX_LIST_BYTES, SendFailed, parse_json, send
 
 log = logging.getLogger(__name__)
 
 NAME = "Homebox"
 MAX_DEPTH = 20  # Homebox itself stops about 10 levels down
 MAX_NODES = 50_000
+TREE_LEVELS = 11  # Homebox's tree stops here, so nothing below can be seen
 _NO_TENANT = ("/v1/groups/all", "/v1/users/self")
 _WRITES = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
@@ -64,6 +65,10 @@ class ParentNotFound(HomeboxError):
     pass
 
 
+class TooDeep(HomeboxError):
+    pass
+
+
 def _fields(body: Any) -> dict[str, str]:
     fields = body.get("fields") if isinstance(body, dict) else None
     if not isinstance(fields, dict):
@@ -71,31 +76,42 @@ def _fields(body: Any) -> dict[str, str]:
     return {str(k)[:100]: v[:300] for k, v in fields.items() if isinstance(v, str)}
 
 
+def _odd() -> HomeboxUnavailable:
+    return HomeboxUnavailable("The response did not look like it came from Homebox.")
+
+
 def _rows(data: Any) -> list[Any]:
-    """A list reply, bare or wrapped as {"items": [...]}."""
-    if isinstance(data, dict):
-        data = data.get("items")
-    return data if isinstance(data, list) else []
+    """A list reply. Anything else is not an answer: an empty list is the only way to say none."""
+    if not isinstance(data, list):
+        raise _odd()
+    return data
 
 
 def _tree(data: Any) -> list[Place]:
-    """Places from a tree reply, built without recursion; unreadable nodes are dropped."""
+    """Places from a tree reply, built without recursion. One unreadable node spoils the reply:
+    a partial tree would look like places that were removed."""
     root: list[Place] = []
     stack: list[tuple[Any, list[Place], int]] = [(row, root, 1) for row in reversed(_rows(data))]
-    count = 0
-    while stack and count < MAX_NODES:
+    seen: set[str] = set()
+    while stack:
         node, into, depth = stack.pop()
         if not isinstance(node, dict) or not isinstance(node.get("name"), str):
-            continue
+            raise _odd()
         try:
             place_id = uuid_text(str(node.get("id")))
         except ValueError:
+            raise _odd() from None
+        children = node.get("children")
+        if children is not None and not isinstance(children, list):
+            raise _odd()
+        if place_id in seen:
             continue
-        count += 1
+        seen.add(place_id)
+        if len(seen) > MAX_NODES:
+            raise _odd()
         place = Place(id=place_id, name=node["name"], children=[])
         into.append(place)
-        children = node.get("children")
-        if depth < MAX_DEPTH and isinstance(children, list):
+        if depth < MAX_DEPTH and children:
             stack.extend((child, place.children, depth + 1) for child in reversed(children))
     _sort(root)
     return root
@@ -109,13 +125,14 @@ def _sort(places: list[Place]) -> None:
         stack.extend(p.children for p in level)
 
 
-def find(tree: list[Place], place_id: str) -> Place | None:
-    stack = list(tree)
+def find(tree: list[Place], place_id: str) -> tuple[Place, int] | None:
+    """The place and its level (the top level is 1)."""
+    stack = [(p, 1) for p in tree]
     while stack:
-        place = stack.pop()
+        place, level = stack.pop()
         if place.id == place_id:
-            return place
-        stack.extend(place.children)
+            return place, level
+        stack.extend((c, level + 1) for c in place.children)
     return None
 
 
@@ -144,11 +161,15 @@ class HomeboxClient:
         params: dict[str, str] | None = None,
         json: Any = None,
         timeout: float = 10.0,
+        tenant: str | None = None,
     ) -> Any:
+        """`tenant` overrides the collection, for the one call that is made outside any."""
         method = method.upper()
         write = method in _WRITES
         headers = {"Authorization": f"Bearer {self._token}"}
-        if path not in _NO_TENANT:
+        if tenant is not None:
+            headers["X-Tenant"] = str(UUID(tenant))
+        elif path not in _NO_TENANT:
             if self._collection_id is None:
                 raise ValueError("this call needs a collection")
             headers["X-Tenant"] = self._collection_id
@@ -163,6 +184,7 @@ class HomeboxClient:
                     params=params,
                     json=json,
                     timeout=timeout,
+                    max_bytes=MAX_LIST_BYTES,
                 )
         except SendFailed as exc:
             raise HomeboxUnavailable(str(exc), maybe_done=write and exc.sent) from None
@@ -195,15 +217,19 @@ class HomeboxClient:
             raise HomeboxRejected(f"Homebox refused the request (HTTP {status}).", _fields(data))
         return data
 
-    async def collections(self) -> list[Collection]:
-        found = []
-        for row in _rows(await self.request("GET", "/v1/groups/all")):
-            if isinstance(row, dict) and isinstance(row.get("name"), str):
-                try:
-                    found.append(Collection(id=uuid_text(str(row.get("id"))), name=row["name"]))
-                except ValueError:
-                    continue
-        return found
+    async def collections(self, via: str | None = None) -> list[Collection]:
+        """What the key can reach. `via` asks from inside one collection (see Memberships)."""
+        found: dict[str, Collection] = {}
+        for row in _rows(await self.request("GET", "/v1/groups/all", tenant=via)):
+            if not isinstance(row, dict) or not isinstance(row.get("name"), str):
+                raise _odd()
+            try:
+                found.setdefault(
+                    (cid := uuid_text(str(row.get("id")))), Collection(id=cid, name=row["name"])
+                )
+            except ValueError:
+                raise _odd() from None
+        return list(found.values())
 
     async def places(self) -> list[Place]:
         return await asyncio.to_thread(_tree, await self.request("GET", "/v1/entities/tree"))
@@ -211,13 +237,18 @@ class HomeboxClient:
     async def create_place(self, name: str, parent_id: str | None) -> Place:
         """Create a place, unless one with that name is already there. Writes at most once."""
         types = _rows(await self.request("GET", "/v1/entity-types"))
+        for t in types:
+            if not isinstance(t, dict) or not isinstance(t.get("isLocation"), bool):
+                raise _odd()
+            try:
+                uuid_text(str(t.get("id")))
+            except ValueError:
+                raise _odd() from None
         kind = next(
             (
                 t["id"]
                 for t in types
-                if isinstance(t, dict)
-                and t.get("isLocation") is True
-                and isinstance(t.get("id"), str)
+                if t.get("isLocation") is True and isinstance(t.get("id"), str)
             ),
             None,
         )
@@ -226,10 +257,12 @@ class HomeboxClient:
         tree = await self.places()
         siblings = tree
         if parent_id is not None:
-            parent = find(tree, parent_id)
-            if parent is None:
+            hit = find(tree, parent_id)
+            if hit is None:
                 raise ParentNotFound("That place no longer exists.")
-            siblings = parent.children
+            if hit[1] >= TREE_LEVELS:
+                raise TooDeep("Homebox does not show places this deep.")
+            siblings = hit[0].children
         wanted = normal_name(name)
         for place in siblings:
             if normal_name(place.name) == wanted:
@@ -262,8 +295,8 @@ class HomeboxClient:
             tree = await self.places()
         except HomeboxError:
             return None
-        parent = None if parent_id is None else find(tree, parent_id)
-        for place in tree if parent_id is None else (parent.children if parent else []):
+        hit = None if parent_id is None else find(tree, parent_id)
+        for place in tree if parent_id is None else (hit[0].children if hit else []):
             if normal_name(place.name) == wanted:
                 return place
         return None
