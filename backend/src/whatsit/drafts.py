@@ -263,6 +263,28 @@ async def edit(
     tags: list[Tag] | None = None,
     homebox_url: str | None = None,
 ) -> Draft:
+    """The duplicate check writes `checks` and `duplicates` without a new revision, so a change
+    that lost to it is made again from what it left, as long as the revision is still the one the
+    person saw."""
+    for _ in range(3):
+        try:
+            return await _edit(db, draft, change, user, tags=tags, homebox_url=homebox_url)
+        except ApiError as exc:
+            row = await db.fetchone("SELECT revision FROM drafts WHERE id = ?", (draft.id,))
+            if exc.code != "draft_changed" or row is None or row["revision"] != change.revision:
+                raise
+    return await _edit(db, draft, change, user, tags=tags, homebox_url=homebox_url)
+
+
+async def _edit(
+    db: Database,
+    draft: DraftRow,
+    change: DraftEdit,
+    user: User,
+    *,
+    tags: list[Tag] | None = None,
+    homebox_url: str | None = None,
+) -> Draft:
     """`tags` are already checked against the collection. `ai_value` is never touched."""
     given = change.model_fields_set
     value = json.loads(draft.value)
@@ -274,7 +296,13 @@ async def edit(
         value["quantity"] = change.quantity
     if tags is not None:
         value["tags"] = [{"id": t.id, "name": t.name} for t in tags]
-    checks = list(draft.checks)
+    # Read now, and written back only if still so: the check may have written since `draft`.
+    now = await db.fetchone(
+        "SELECT checks, duplicates, dismissed FROM drafts WHERE id = ?", (draft.id,)
+    )
+    if now is None:
+        raise NOT_FOUND
+    checks = json.loads(now["checks"])
     if "size" in given:
         checks = [c for c in checks if c != "size_unconfirmed"]
         if value["size"]:
@@ -304,16 +332,12 @@ async def edit(
         sets["checks"] = json.dumps(checks)
         sets["checked_rev"] = None
     if change.dup_action == "different":
-        row = await db.fetchone(
-            "SELECT duplicates, dismissed FROM drafts WHERE id = ?", (draft.id,)
-        )
-        if row is not None:
-            shown = [d["id"] for d in json.loads(row["duplicates"])]
-            kept = list(dict.fromkeys([*json.loads(row["dismissed"]), *shown]))
-            sets["dismissed"] = json.dumps(kept)
-            sets["duplicates"] = "[]"
-            checks = [c for c in checks if c != "duplicate"]
-            sets["checks"] = json.dumps(checks)
+        shown = [d["id"] for d in json.loads(now["duplicates"])]
+        kept = list(dict.fromkeys([*json.loads(now["dismissed"]), *shown]))
+        sets["dismissed"] = json.dumps(kept)
+        sets["duplicates"] = "[]"
+        checks = [c for c in checks if c != "duplicate"]
+        sets["checks"] = json.dumps(checks)
     if "photo_id" in given and change.photo_id != draft.photo_id:
         mine = await db.fetchone(
             "SELECT 1 FROM photos WHERE id = ? AND group_id = ? AND state = 'ready' "
@@ -326,7 +350,14 @@ async def edit(
     if "crop" in given:
         sets["crop"] = None if change.crop is None else json.dumps(change.crop)
     return await _change(
-        db, draft, change.revision, sets, OPEN, also=f"AND {PARTLY}", homebox_url=homebox_url
+        db,
+        draft,
+        change.revision,
+        sets,
+        OPEN,
+        also=f"AND {PARTLY} AND checks = ? AND duplicates = ? AND dismissed = ?",
+        also_params=(now["checks"], now["duplicates"], now["dismissed"]),
+        homebox_url=homebox_url,
     )
 
 

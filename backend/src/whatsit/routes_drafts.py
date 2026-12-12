@@ -21,9 +21,8 @@ async def _picked(
     request: Request, user: CurrentUser, draft: DraftRow, ids: list[str]
 ) -> list[Tag]:
     """Tags of the collection, or ones the draft already has (Homebox may have lost them since)."""
-    known = {
-        t.id: t for t in await tags_for(request.app.state, user, draft.collection_id, for_ai=False)
-    }
+    listed = await tags_for(request.app.state, user, draft.collection_id, for_ai=False)
+    known = {t.id: t for t in listed or []}
     for t in json.loads(draft.value).get("tags", []):
         known.setdefault(t["id"], Tag(**t))
     picked: list[Tag] = []
@@ -79,7 +78,7 @@ async def reopen_draft(did: UUID, body: RevisionIn, request: Request, user: Curr
 async def session_tags(sid: UUID, request: Request, user: CurrentUser) -> list[Tag]:
     """For the tag picker: the collection's tags, whether or not the AI is told them."""
     row = await require_session(request, sid, user)
-    return await tags_for(request.app.state, user, row.collection_id, for_ai=False)
+    return await tags_for(request.app.state, user, row.collection_id, for_ai=False) or []
 
 
 @router.post("/sessions/{sid}/save", status_code=202)

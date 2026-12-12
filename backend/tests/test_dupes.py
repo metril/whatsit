@@ -275,3 +275,33 @@ async def test_checker_never_writes_to_homebox(world):
     tree = ast.parse((SRC / "dupes.py").read_text())
     called = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
     assert not called & WRITES
+
+
+async def test_edit_after_a_check_keeps_the_result(world):
+    w = world
+    [did] = await w.seed()
+    await prep(w, did, name="Hammer", serial_number="SN-7")
+    stock(w, "Hammer", serialNumber="SN-7")
+    old = await find_draft(w.db, did)  # what a route loaded before the check finished
+    await checker(w).check(did)
+    user = User(id=w.people["Alex"], name="Alex", email=None, is_admin=False)
+    await drafts.edit(w.db, old, DraftEdit(revision=old.revision, description="Heavy."), user)
+    dupes, checks, rev = await result(w, did)
+    assert rev is not None and "unchecked" not in checks
+    assert "duplicate" in checks and len(dupes) == 1
+
+
+async def test_different_after_a_check_dismisses_the_match(world):
+    w = world
+    [did] = await w.seed()
+    await prep(w, did, name="Hammer", serial_number="SN-7")
+    other = stock(w, "Hammer", serialNumber="SN-7")
+    old = await find_draft(w.db, did)
+    await checker(w).check(did)
+    user = User(id=w.people["Alex"], name="Alex", email=None, is_admin=False)
+    out = await drafts.edit(
+        w.db, old, DraftEdit(revision=old.revision, dup_action="different"), user
+    )
+    assert "duplicate" not in out.checks and "unchecked" not in out.checks
+    assert out.duplicates == [] and (await result(w, did))[2] is not None
+    assert json.loads((await w.draft(did))["dismissed"]) == [other]

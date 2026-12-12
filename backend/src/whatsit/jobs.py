@@ -576,7 +576,7 @@ class Jobs:
             (json.dumps([s.id for s in sent]), job["id"]),
         )
         person = await get_user(db, job["person_id"]) if job["person_id"] is not None else None
-        tags = await tags_for(state, person, session.collection_id) if person else []
+        tags = await tags_for(state, person, session.collection_id) if person else None
         try:
             items = await read(
                 state.ai, pictures, tags, person_id=job["person_id"], group_id=group.id

@@ -17,7 +17,7 @@ __all__ = ["SENDS", "Item", "read", "read_pairs", "tags_for"]
 async def read(
     ai: Ai,
     photos: list[tuple[str, bytes]],
-    tags: list[Tag],
+    tags: list[Tag] | None,
     *,
     person_id: int | None,
     group_id: str | None,
@@ -30,7 +30,7 @@ async def read(
 async def read_pairs(
     ai: Ai,
     photos: list[tuple[str, bytes]],
-    tags: list[Tag],
+    tags: list[Tag] | None,
     *,
     person_id: int | None,
     group_id: str | None,

@@ -56,7 +56,7 @@ def clean_found(f: Found, known: dict[str, Tag] | None = None) -> Item | None:
         if tag is not None and tag not in tags:
             tags.append(tag)
     new_tags: list[str] = []
-    if known:  # without the list of tags, "a tag the list lacks" means nothing
+    if known is not None:  # without the list of tags, "a tag the list lacks" means nothing
         by_name = {t.name.casefold(): t for t in known.values()}
         for raw in f.new_tags:
             word = clean_text(raw, NEW_TAG_LENGTH)

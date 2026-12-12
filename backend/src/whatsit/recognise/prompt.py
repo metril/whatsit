@@ -49,13 +49,15 @@ def label(n: int, image: AiImage) -> AiImage:
     return replace(image, label=f"Photo {n}, {image.width} x {image.height} pixels:")
 
 
-def build(tags: list[Tag]) -> tuple[Prompt, dict[str, Tag]]:
+def build(tags: list[Tag] | None) -> tuple[Prompt, dict[str, Tag] | None]:
     """The prompt (its user text follows the pictures), and the codes ("t1") that stand for the
     tags. A tag's id is never sent."""
+    if tags is None:  # no list is sent: nothing to propose against
+        return Prompt(f"{TASK}\n\n{RULES}\n{NO_NEW_TAGS}", "Tags: none."), None
     codes = {f"t{n}": tag for n, tag in enumerate(tags, 1)}
     text = (
         "Tags, as JSON: " + json.dumps({c: t.name for c, t in codes.items()}, ensure_ascii=True)
         if codes
         else "Tags: none."
     )
-    return Prompt(f"{TASK}\n\n{RULES}\n{NEW_TAGS if codes else NO_NEW_TAGS}", text), codes
+    return Prompt(f"{TASK}\n\n{RULES}\n{NEW_TAGS}", text), codes

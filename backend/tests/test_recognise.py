@@ -87,7 +87,9 @@ async def rig(tmp_path):
 
 async def go(ai, photos=None, tags=()):
     photos = photos or [("p1", jpeg())]
-    return await read(ai, photos, list(tags), person_id=None, group_id=None)
+    return await read(
+        ai, photos, None if tags is None else list(tags), person_id=None, group_id=None
+    )
 
 
 async def test_unknown_tag_ids_dropped(rig):
@@ -168,7 +170,7 @@ async def test_no_tags_sent_when_switched_off(rig):
     tags = await tags_for(state, user, "11111111-2222-3333-4444-555555555555")
     ai, script = rig([found()])
     await go(ai, tags=tags)
-    assert tags == [] and script.asked[0][0].user == "Tags: none."
+    assert tags is None and script.asked[0][0].user == "Tags: none."
 
 
 async def test_schema_is_accepted_shape():
@@ -275,6 +277,16 @@ async def test_hostile_new_tag_is_cleaned(rig):
 
 async def test_no_new_tags_without_the_tag_list(rig):
     ai, script = rig([found(new_tags=["Anything"])])
-    [item] = await go(ai)
+    [item] = await go(ai, tags=None)
     assert item.new_tags == [] and "new_tag" not in item.checks
     assert "new_tags: always []." in script.asked[0][0].system
+
+
+async def test_empty_collection_may_propose_new_tags(rig):
+    ai, script = rig([found(new_tags=["Brand new"])])
+    [item] = await go(ai, tags=[])
+    assert item.new_tags == ["Brand new"] and "new_tag" in item.checks
+    assert NEW_TAGS in script.asked[0][0].system
+    ai, _ = rig([found(new_tags=["Brand new"])])
+    [item] = await read(ai, [("p1", jpeg())], None, person_id=None, group_id=None)
+    assert item.new_tags == []  # no list was sent
