@@ -29,7 +29,7 @@ export function PhotosSection({ settings }: { settings: Settings }) {
   const changes: SettingsIn = only({ photo_keep_days: days !== null && days !== settings.photo_keep_days ? days : undefined });
   const dirty = Object.keys(changes).length > 0;
   return (
-    <Section title="Photos" intro="Photos on this server are deleted some days after their items are saved. Homebox keeps its own copies.">
+    <Section title="Photos" intro="Photos on this server are deleted some days after their items are saved.">
       <SaveForm
         dirty={dirty}
         invalid={days === null}
@@ -39,13 +39,13 @@ export function PhotosSection({ settings }: { settings: Settings }) {
         }}
       >
         <Field
-          label="Keep photos for (days after saving)"
+          label="Keep photos for"
           inputMode="numeric"
           autoComplete="off"
           value={text}
           onChange={(e) => set("days", e.target.value)}
           error={days === null ? `Enter a whole number of days from ${KEEP_MIN} to ${KEEP_MAX}.` : null}
-          hint={days === null ? undefined : `${KEEP_MIN} to ${KEEP_MAX} days. Photos of items that were never saved are never deleted.`}
+          hint={days === null ? undefined : `days after saving (${KEEP_MIN} to ${KEEP_MAX}). Homebox keeps its own copies. Photos of items that were never saved are never deleted.`}
         />
       </SaveForm>
     </Section>

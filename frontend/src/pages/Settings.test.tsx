@@ -203,7 +203,7 @@ describe("Settings: photos", () => {
     const photos = await section("Photos");
     const input = photos.getByLabelText(/Keep photos for/);
     expect(input).toHaveValue("30");
-    expect(photos.getByText(/1 to 365 days/)).toBeInTheDocument();
+    expect(photos.getByText(/days after saving \(1 to 365\)\. Homebox keeps its own copies/)).toBeInTheDocument();
     await user.clear(input);
     await user.type(input, "400");
     expect(photos.getByText("Enter a whole number of days from 1 to 365.")).toBeInTheDocument();

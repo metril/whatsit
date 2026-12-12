@@ -285,9 +285,17 @@ async def delete_photo(pid: UUID, request: Request, user: CurrentUser) -> Respon
     return Response(status_code=204)
 
 
+def _removed(photo) -> ApiError:
+    if photo.deleted_at is not None:  # never saved to Homebox because of this deletion
+        return ApiError(410, "photo_removed", "Removed some days after it was deleted.")
+    return ApiError(410, "photo_removed", "Removed after saving. Homebox has a copy.")
+
+
 @router.post("/photos/{pid}/restore", status_code=204)
 async def restore_photo(pid: UUID, request: Request, user: CurrentUser) -> Response:
     photo = await require_photo(request, pid, user)
+    if photo.purged_at is not None:
+        raise _removed(photo)
     await request.app.state.db.execute(
         "UPDATE photos SET deleted_at = NULL WHERE id = ?", (photo.id,)
     )
@@ -305,7 +313,7 @@ async def photo_image(
     """Only the re-encoded pictures are ever sent. There is no route to an original."""
     photo = await require_photo(request, pid, user)
     if photo.purged_at is not None:
-        raise ApiError(410, "photo_removed", "Removed after saving. Homebox has a copy.")
+        raise _removed(photo)
     if photo.deleted_at is not None or photo.state != "ready":
         raise NOT_FOUND
     data = await request.app.state.photos.read_picture(photo, size)

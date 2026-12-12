@@ -49,6 +49,10 @@ class Cleaner:
     async def sweep(self) -> int:
         """Delete what is due. Returns how many photos were removed."""
         cutoff = stamp(self._clock() - timedelta(days=self._state.settings.get().photo_keep_days))
+        try:
+            await self._state.photos.finish_purges()  # what an interrupted purge left behind
+        except OSError:
+            log.warning("could not delete some removed photos' files; trying again later")
         removed = 0
         for row in await self._db.fetchall(
             "SELECT DISTINCT session_id FROM photos WHERE purged_at IS NULL"
@@ -77,17 +81,21 @@ class Cleaner:
             due = [pid for pid in due if pid not in held]
         if await self._saved_before(session_id, cutoff):
             due += [p["id"] for p in photos if p["deleted_at"] is None]
-        removed = 0
-        for pid in dict.fromkeys(due):
-            photo = await find_photo(self._db, pid)
-            if photo is not None and photo.purged_at is None:
-                await self._state.photos.purge(photo)
-                removed += 1
-        return removed
+        found = [await find_photo(self._db, pid) for pid in dict.fromkeys(due)]
+        gone = [p for p in found if p is not None and p.purged_at is None]
+        if gone:
+            await self._state.photos.purge(gone)
+        return len(gone)
 
     async def _saved_before(self, session_id: str, cutoff: str) -> bool:
         session = await find_session(self._db, session_id)
         if session is None:
+            return False
+        # Whatever the view shows or hides: an item still to be saved keeps every photo.
+        unsaved = await self._db.fetchone(
+            f"SELECT 1 FROM drafts WHERE session_id = ? AND state IN {OPEN_DRAFT}", (session_id,)
+        )
+        if unsaved is not None:
             return False
         view = await drafts_view(self._db, self._state.jobs, session)
         states = [d.state for d in view.drafts]

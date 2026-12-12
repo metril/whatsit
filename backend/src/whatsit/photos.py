@@ -202,6 +202,7 @@ class PhotoStore:
         """Before the first request: drop unfinished `.part` files, and say what looks wrong."""
         rows = await self._db.fetchall("SELECT id, session_id FROM photos WHERE purged_at IS NULL")
         known = {(r["session_id"], r["id"]) for r in rows}
+        await self.finish_purges()
         parts, orphans, missing = await self.thread(self._scan, known)
         if parts:
             log.info("removed %d unfinished upload file(s)", parts)
@@ -299,14 +300,14 @@ class PhotoStore:
                 if have is not None:
                     if have.session_id != row.session_id:
                         raise ApiError(404, "not_found", "Not found")
-                    if have.purged_at is not None:  # removed on purpose; Homebox has its copy
-                        return receipt, False
                     if (have.sha256, have.bytes) != (digest, size):
                         raise ApiError(
                             409,
                             "photo_conflict",
                             "A different photo was already kept under this id.",
                         )
+                    if have.purged_at is not None:  # the same photo, removed on purpose
+                        return receipt, False
                     # The row alone proves nothing: look at the file, and mend it from these bytes.
                     if not await self.thread(_checked_and_synced, orig, size, digest):
                         await self._mend(row, part, orig)
@@ -360,19 +361,42 @@ class PhotoStore:
             if entry[1] == 0:
                 del self._locks[photo_id]
 
-    async def purge(self, row: PhotoRef) -> None:
-        """Delete a photo's files and keep its row, marked as removed. Marked first: a kill in
-        between leaves files nobody reads, never a row that promises files that are gone."""
-        async with self._lock(row.id):
-            await self._db.execute(
-                "UPDATE photos SET purged_at = ? WHERE id = ? AND purged_at IS NULL",
-                (utcnow(), row.id),
+    async def purge(self, rows: list[PhotoRef]) -> None:
+        """Mark photos as removed, all together, then delete their files. Marked first, so no row
+        promises files that are gone; a kill in between leaves files that `finish_purges` removes
+        (at start-up and at every sweep)."""
+        now = utcnow()
+        await self._db.execute_atomic(
+            [
+                ("UPDATE photos SET purged_at = ? WHERE id = ? AND purged_at IS NULL", (now, r.id))
+                for r in rows
+            ]
+        )
+        await self.finish_purges(rows)
+
+    async def finish_purges(self, rows: list[PhotoRef] | None = None) -> None:
+        """Delete the files of photos already marked as removed."""
+        if rows is None:
+            found = await self._db.fetchall(
+                "SELECT id, session_id FROM photos WHERE purged_at IS NOT NULL"
             )
-            for kind in ("orig", "view", "thumb"):
-                await self.thread(self.path(row, kind).unlink, True)
+            rows = [_Ref(r["id"], r["session_id"]) for r in found]
+        paths = [self.path(r, kind) for r in rows for kind in _SUFFIX]
+        await self.thread(_unlink_all, paths)
 
     async def read_picture(self, row: PhotoRef, kind: Kind) -> bytes | None:
         return await self.thread(_read, self.path(row, kind))
+
+
+@dataclass(frozen=True)
+class _Ref:
+    id: str
+    session_id: str
+
+
+def _unlink_all(paths: list[Path]) -> None:
+    for path in paths:
+        path.unlink(missing_ok=True)
 
 
 def _read(path: Path) -> bytes | None:

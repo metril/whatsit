@@ -160,3 +160,82 @@ async def test_purged_photo_is_not_missing_and_not_remade_by_a_retry(hb, caplog)
     r = await put_photo(hb.client, sid, gid, jpeg(), pid=pid)
     assert r.status_code in (200, 201)
     assert on_disk(hb, pid) == []
+
+
+async def test_interrupted_purge_finishes_on_the_next_sweep(hb, monkeypatch):
+    sid, gid, pid, _ = await saved_session(hb)
+    r = await put_photo(hb.client, sid, gid, jpeg(), seq=2)
+    assert await pictures_done(hb.app, r.pid) == "ready"
+    await finish_reading(hb)
+    await hb.app.state.db.execute(
+        "UPDATE photos SET uploaded_at = ? WHERE session_id = ?", (utcnow(), sid)
+    )
+    await add_draft(hb.app.state.db, sid, gid, r.pid)
+    await hb.app.state.db.execute(
+        "UPDATE drafts SET state = 'saved', saved_at = ? WHERE photo_id = ?", (utcnow(), r.pid)
+    )
+    store = hb.app.state.photos
+    real = store.thread
+
+    async def dying(fn, *a):
+        if getattr(fn, "__name__", "") == "_unlink_all":
+            raise OSError("killed")
+        return await real(fn, *a)
+
+    monkeypatch.setattr(store, "thread", dying)
+    try:
+        await cleaner(hb, 31).sweep()
+    except OSError:
+        pass
+    monkeypatch.undo()
+    # every photo of the session was marked together; files are left over
+    assert await purged(hb, pid) and await purged(hb, r.pid)
+    assert on_disk(hb, pid) and on_disk(hb, r.pid)
+    jobs_before = await hb.app.state.db.fetchone("SELECT COUNT(*) AS n FROM jobs")
+    await cleaner(hb, 31).sweep()
+    assert on_disk(hb, pid) == [] and on_disk(hb, r.pid) == []
+    jobs_after = await hb.app.state.db.fetchone("SELECT COUNT(*) AS n FROM jobs")
+    assert jobs_after["n"] == jobs_before["n"]
+
+
+async def test_start_up_finishes_purges_and_is_quiet(hb, caplog):
+    _, _, pid, _ = await saved_session(hb)
+    await hb.app.state.db.execute("UPDATE photos SET purged_at = ?", (utcnow(),))
+    assert on_disk(hb, pid)
+    caplog.clear()
+    await hb.app.state.photos.recover()
+    assert on_disk(hb, pid) == []
+    assert "no record" not in caplog.text
+
+
+async def test_retry_of_a_purged_photo_with_other_bytes_is_refused(hb):
+    sid, gid, pid, _ = await saved_session(hb)
+    await cleaner(hb, 31).sweep()
+    other = jpeg((500, 500))
+    r = await put_photo(hb.client, sid, gid, other, pid=pid)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "photo_conflict"
+
+
+async def test_unsaved_draft_keeps_photos_whatever_the_view_shows(hb):
+    sid, gid, pid, _ = await saved_session(hb)
+    r = await put_photo(hb.client, sid, gid, jpeg(), seq=2)
+    assert await pictures_done(hb.app, r.pid) == "ready"
+    await finish_reading(hb)
+    await add_draft(hb.app.state.db, sid, gid, r.pid)  # open, and its photo is then deleted
+    await hb.client.delete(f"/api/v1/photos/{r.pid}")
+    await hb.app.state.db.execute(
+        "UPDATE drafts SET state = 'approved' WHERE photo_id = ?", (r.pid,)
+    )
+    await cleaner(hb, 400).sweep()
+    assert not await purged(hb, pid)
+
+
+async def test_deleted_then_purged_photo_says_so_neutrally(hb):
+    _, _, pid, _ = await shoot_one(hb)
+    assert await pictures_done(hb.app, pid) == "ready"
+    await hb.client.delete(f"/api/v1/photos/{pid}")
+    await cleaner(hb, 31).sweep()
+    r = await hb.client.get(f"/api/v1/photos/{pid}/image")
+    assert r.status_code == 410 and "Homebox" not in r.json()["error"]["message"]
+    r = await hb.client.post(f"/api/v1/photos/{pid}/restore")
+    assert r.status_code == 410 and "Homebox" not in r.json()["error"]["message"]
