@@ -12,6 +12,8 @@ MAX_ITEMS = 30
 LIMITS = {"name": 255, "manufacturer": 255, "model_number": 255, "serial_number": 255,
           "description": 1000, "notes": 1000, "size": 60}  # fmt: skip
 MAX_QUANTITY = 100_000
+MAX_NEW_TAGS = 2
+NEW_TAG_LENGTH = 50
 
 
 def clean_text(text: str, limit: int) -> str:
@@ -53,6 +55,20 @@ def clean_found(f: Found, known: dict[str, Tag] | None = None) -> Item | None:
         tag = (known or {}).get(code.strip())
         if tag is not None and tag not in tags:
             tags.append(tag)
+    new_tags: list[str] = []
+    if known:  # without the list of tags, "a tag the list lacks" means nothing
+        by_name = {t.name.casefold(): t for t in known.values()}
+        for raw in f.new_tags:
+            word = clean_text(raw, NEW_TAG_LENGTH)
+            if not word or word.casefold() in {n.casefold() for n in new_tags}:
+                continue
+            if (old := by_name.get(word.casefold())) is not None:
+                if old not in tags:
+                    tags.append(old)
+            elif len(new_tags) < MAX_NEW_TAGS:
+                new_tags.append(word)
+    if new_tags:
+        checks.append("new_tag")
     return Item(
         name=name,
         description=sizes.strip_sizes(text["description"], size, fastener),
@@ -62,6 +78,7 @@ def clean_found(f: Found, known: dict[str, Tag] | None = None) -> Item | None:
         size=size,
         quantity=min(max(f.quantity, 1), MAX_QUANTITY),
         tags=tags,
+        new_tags=new_tags,
         notes=sizes.strip_sizes(text["notes"], size, fastener),
         photo_id=None,
         box=None,

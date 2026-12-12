@@ -9,12 +9,14 @@ from whatsit.crops import crop_of
 from whatsit.db import Database, utcnow
 from whatsit.errors import ApiError
 from whatsit.jobs import YOUNG, in_order, version_of
+from whatsit.recognise.rules import clean_text
 from whatsit.recognise.sizes import is_fastener
-from whatsit.schemas import Draft, DraftEdit, DraftsOut, GroupAi, Tag, User
+from whatsit.schemas import Draft, DraftEdit, DraftsOut, Duplicate, GroupAi, Tag, User
 from whatsit.sessions import NOT_FOUND, DraftRow, GroupRow, SessionRow
 from whatsit.spending import stamp
 
 FIELDS = ("name", "description", "manufacturer", "model_number", "serial_number", "size", "notes")
+IDENTITY = ("name", "manufacturer", "model_number", "serial_number", "size")  # edit: check again
 OPEN = ("ready", "approved", "save_failed")  # states a person may still change
 
 WITH_APPROVER = (
@@ -40,15 +42,18 @@ def draft_of(row: Any, homebox_url: str | None = None) -> Draft:
         **{f: str(value.get(f, "")) for f in FIELDS},
         quantity=int(value.get("quantity", 1)),
         tags=[Tag(**t) for t in value.get("tags", [])],
+        new_tags=[str(n) for n in value.get("new_tags", [])],
         photo_id=row["photo_id"],
         box=box,
         checks=json.loads(row["checks"]),
+        duplicates=[Duplicate(**d) for d in json.loads(row["duplicates"])],
         state=row["state"],
         revision=row["revision"],
         approved_by=row["approver"],
         problem=row["problem"],
         crop=crop_of(box, crop),
         homebox_url=link,
+        note=row["note"],
     )
 
 
@@ -63,7 +68,7 @@ async def add_by_hand(db: Database, group: GroupRow, name: str, quantity: int) -
     await db.execute(
         "INSERT INTO drafts (id, session_id, group_id, job_id, position, ai_value, value, "
         "photo_id, box, checks, touched_at, created_at) "
-        "VALUES (?, ?, ?, NULL, ?, NULL, ?, NULL, NULL, '[]', ?, ?)",
+        "VALUES (?, ?, ?, NULL, ?, NULL, ?, NULL, NULL, '[\"unchecked\"]', ?, ?)",
         (made, group.session_id, group.id, row["next"], value, now, now),
     )
     saved = await db.fetchone(f"{WITH_APPROVER} WHERE d.id = ?", (made,))
@@ -239,6 +244,16 @@ async def _change(
     return await _fresh(db, draft.id, homebox_url)
 
 
+def _new_tags(names: list[str]) -> list[str]:
+    """What a person typed or kept: clean, no repeats, a few."""
+    seen: dict[str, str] = {}
+    for name in names:
+        text = clean_text(name, 50)
+        if text:
+            seen.setdefault(text.casefold(), text)
+    return list(seen.values())[:10]
+
+
 async def edit(
     db: Database,
     draft: DraftRow,
@@ -251,6 +266,7 @@ async def edit(
     """`tags` are already checked against the collection. `ai_value` is never touched."""
     given = change.model_fields_set
     value = json.loads(draft.value)
+    before = dict(value)
     for name in FIELDS:
         if name in given:
             value[name] = getattr(change, name)
@@ -271,6 +287,9 @@ async def edit(
         checks = [c for c in checks if c not in ("size_needed", "size_unconfirmed")]
     elif change.size_action == "confirm":
         checks = [c for c in checks if c != "size_unconfirmed"]
+    if "new_tags" in given:
+        value["new_tags"] = _new_tags(change.new_tags)
+        checks = [c for c in checks if c != "new_tag"] + (["new_tag"] if value["new_tags"] else [])
     sets: dict[str, Any] = {
         "value": json.dumps(value),
         "checks": json.dumps(checks),
@@ -279,6 +298,22 @@ async def edit(
         "approved_by": None,
         "approved_at": None,
     }
+    if any(value.get(f) != before.get(f) for f in IDENTITY):
+        if "unchecked" not in checks:
+            checks.append("unchecked")  # what was checked is not what is there now
+        sets["checks"] = json.dumps(checks)
+        sets["checked_rev"] = None
+    if change.dup_action == "different":
+        row = await db.fetchone(
+            "SELECT duplicates, dismissed FROM drafts WHERE id = ?", (draft.id,)
+        )
+        if row is not None:
+            shown = [d["id"] for d in json.loads(row["duplicates"])]
+            kept = list(dict.fromkeys([*json.loads(row["dismissed"]), *shown]))
+            sets["dismissed"] = json.dumps(kept)
+            sets["duplicates"] = "[]"
+            checks = [c for c in checks if c != "duplicate"]
+            sets["checks"] = json.dumps(checks)
     if "photo_id" in given and change.photo_id != draft.photo_id:
         mine = await db.fetchone(
             "SELECT 1 FROM photos WHERE id = ? AND group_id = ? AND state = 'ready' "

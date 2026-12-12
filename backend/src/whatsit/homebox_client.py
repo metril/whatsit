@@ -105,6 +105,15 @@ def _id_of(value: Any) -> Any:
     return value.get("id") if isinstance(value, dict) else None
 
 
+def _is_place(row: dict) -> bool:
+    kind = row.get("entityType")
+    return (
+        row.get("isLocation") is True
+        or row.get("type") == "location"
+        or (isinstance(kind, dict) and kind.get("isLocation") is True)
+    )
+
+
 def put_body(current: dict, changes: dict) -> dict:
     """What PUT must carry: everything the item has, in the shape PUT reads, then the changes."""
     body = {k: v for k, v in current.items() if k not in _DROPPED}
@@ -428,6 +437,29 @@ class HomeboxClient:
         if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
             raise _odd()
         return rows
+
+    async def search_items(self, q: str, limit: int = 10) -> list[dict]:
+        """The best `limit` matches of a search. Places are left out. Rows may lack fields that
+        `item` has (serial, model, maker)."""
+        data = await self.request(
+            "GET",
+            "/v1/entities",
+            params={"q": q, "page": "1", "pageSize": str(limit), "includeArchived": "true"},
+        )
+        rows = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            raise _odd()
+        return [r for r in rows if not _is_place(r)]
+
+    async def create_tag(self, name: str) -> Tag:
+        """Make a tag. A lost answer is maybe_done: the caller looks at the tags before again."""
+        made = await self.request("POST", "/v1/tags", json={"name": name})
+        try:
+            return Tag(id=uuid_text(str(_id_of(made))), name=name)
+        except ValueError:
+            raise HomeboxUnavailable(
+                "The response did not look like it came from Homebox.", maybe_done=True
+            ) from None
 
     async def attach_photo(self, item_id: str, name: str, jpeg: bytes, *, primary: bool) -> None:
         await self.request(

@@ -8,7 +8,7 @@ from whatsit.ai.client import Ai
 from whatsit.ai.types import AiError, Reply
 from whatsit.db import Database
 from whatsit.recognise import SENDS, read
-from whatsit.recognise.prompt import RULES, TASK
+from whatsit.recognise.prompt import NEW_TAGS, RULES, TASK
 from whatsit.recognise.schema import Recognised
 from whatsit.schemas import Tag
 from whatsit.settings import SettingsValues
@@ -35,6 +35,7 @@ def found(**over) -> dict:
         quantity=1,
         assortment=False,
         tags=[],
+        new_tags=[],
         notes="",
         sure=True,
         photo=1,
@@ -144,7 +145,7 @@ async def test_prompt_sends_only_what_it_says(rig):
         "Photo 1, 400 x 300 pixels:",
         "Photo 2, 200 x 100 pixels:",
     ]
-    assert prompt.system == f"{TASK}\n\n{RULES}"
+    assert prompt.system == f"{TASK}\n\n{RULES}\n{NEW_TAGS}"
     assert len(images) == 2 and SENDS and all(isinstance(s, str) for s in SENDS)
 
 
@@ -246,3 +247,34 @@ async def test_no_box_when_the_service_gives_none(rig):
 async def test_enum_words_ignore_case():
     got = Recognised.model_validate({"items": [found(size_source=" LABEL ")]})
     assert got.items[0].size_source == "label"
+
+
+WORKSHOP = [Tag(id="id-1", name="Workshop")]
+
+
+async def test_new_tag_matches_existing_case_insensitive(rig):
+    ai, _ = rig([found(new_tags=["  workSHOP ", "Brand new"])])
+    [item] = await go(ai, tags=WORKSHOP)
+    assert item.tags == WORKSHOP  # the tag we have is used, not proposed again
+    assert item.new_tags == ["Brand new"] and "new_tag" in item.checks
+
+
+async def test_at_most_two_new_tags(rig):
+    ai, _ = rig([found(new_tags=["One", "Two", "Three", "one"])])
+    [item] = await go(ai, tags=WORKSHOP)
+    assert item.new_tags == ["One", "Two"]
+
+
+async def test_hostile_new_tag_is_cleaned(rig):
+    evil = "Bad\x00\x07tag‮\n" + "x" * 200
+    ai, _ = rig([found(new_tags=[evil, "\x00\x01", "   "])])
+    [item] = await go(ai, tags=WORKSHOP)
+    [name] = item.new_tags
+    assert len(name) <= 50 and name.startswith("Badtag x") and name.isprintable()
+
+
+async def test_no_new_tags_without_the_tag_list(rig):
+    ai, script = rig([found(new_tags=["Anything"])])
+    [item] = await go(ai)
+    assert item.new_tags == [] and "new_tag" not in item.checks
+    assert "new_tags: always []." in script.asked[0][0].system

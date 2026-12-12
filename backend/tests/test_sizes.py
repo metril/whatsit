@@ -18,6 +18,7 @@ def found(**over) -> Found:
         quantity=1,
         assortment=False,
         tags=[],
+        new_tags=[],
         notes="",
         sure=True,
         photo=1,

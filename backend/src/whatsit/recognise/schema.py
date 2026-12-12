@@ -34,6 +34,7 @@ class Found(BaseModel):
     quantity: int
     assortment: bool
     tags: list[str]
+    new_tags: list[str]
     notes: str
     sure: bool
     photo: int
@@ -58,6 +59,7 @@ class Item:
     size: str
     quantity: int
     tags: list[Tag]
+    new_tags: list[str]
     notes: str
     photo_id: str | None
     box: Box | None

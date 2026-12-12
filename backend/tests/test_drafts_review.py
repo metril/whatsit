@@ -78,7 +78,7 @@ async def test_parallel_approvals_one_wins(hb):
 async def test_typed_size_clears_size_checks(hb):
     _, _, _, did = await seed(hb, checks=["size_needed", "size_unconfirmed", "ai_unsure"])
     r = await patch(hb, did, size="M6 x 20 mm")
-    assert r.json()["size"] == "M6 x 20 mm" and r.json()["checks"] == ["ai_unsure"]
+    assert r.json()["size"] == "M6 x 20 mm" and r.json()["checks"] == ["ai_unsure", "unchecked"]
 
 
 async def test_no_size_button_clears_size_needed(hb):
@@ -97,17 +97,17 @@ async def test_cleared_fastener_size_needs_size_again(hb):
     assert is_fastener("Hex bolt")
     _, _, _, did = await seed(hb, name="Hex bolt", size="M6 x 20 mm")
     r = await patch(hb, did, size="")
-    assert r.json()["checks"] == ["size_needed"]
+    assert r.json()["checks"] == ["size_needed", "unchecked"]
     _, _, _, other = await seed(hb, name="Mallet", size="1 kg")
-    assert (await patch(hb, other, size="")).json()["checks"] == []
+    assert (await patch(hb, other, size="")).json()["checks"] == ["unchecked"]
     _, _, _, mixed = await seed(hb, name="Hex bolt", size="M6", checks=["assortment"])
-    assert (await patch(hb, mixed, size="")).json()["checks"] == ["assortment"]
+    assert (await patch(hb, mixed, size="")).json()["checks"] == ["assortment", "unchecked"]
 
 
 async def test_renaming_to_a_fastener_without_a_size_needs_a_size(hb):
     _, _, _, did = await seed(hb, name="Mallet", size="")
     r = await patch(hb, did, name="M4 screw")
-    assert r.json()["checks"] == ["size_needed"]
+    assert r.json()["checks"] == ["size_needed", "unchecked"]
     assert (await act(hb, did, "approve", 2)).status_code == 422
 
 

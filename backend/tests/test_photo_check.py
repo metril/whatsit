@@ -19,7 +19,7 @@ def found(**over) -> dict:
     base = dict(
         name="Hammer", description="", manufacturer="", model_number="", serial_number="",
         size="", size_source="none", size_text="", needs_size=False, quantity=1,
-        assortment=False, tags=[], notes="", sure=True, photo=1, box=[10, 10, 100, 80],
+        assortment=False, tags=[], new_tags=[], notes="", sure=True, photo=1, box=[10, 10, 100, 80],
     )  # fmt: skip
     return {**base, **over}
 

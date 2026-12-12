@@ -40,9 +40,12 @@ async def patch_draft(did: UUID, body: DraftEdit, request: Request, user: Curren
     tags = (
         await _picked(request, user, draft, body.tags) if "tags" in body.model_fields_set else None
     )
-    return await drafts.edit(
+    made = await drafts.edit(
         request.app.state.db, draft, body, user, tags=tags, homebox_url=_link(request)
     )
+    if checker := getattr(request.app.state, "checker", None):
+        checker.wake()
+    return made
 
 
 @router.post("/drafts/{did}/approve")
