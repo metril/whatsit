@@ -305,7 +305,7 @@ export async function aiScreens(page: Page, env: Env, onScreen: OnScreen): Promi
   env.ai.setMode("answer");
   await expect(sheetOf(page).getByText("Reading the new photo…")).toHaveCount(0, { timeout: 60_000 });
 
-  // The details of one item, with its box on the photo, from the keyboard.
+  // The editor for one item, with its crop on the photo, from the keyboard.
   await frames.nth(1).focus();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("dialog").getByRole("group", { name: "Photo and size" }).first()).toBeVisible(); // the editor: the items found are fields now

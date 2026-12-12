@@ -125,46 +125,6 @@ export function FrameResult({ id, ...p }: ResultProps & { id?: string }) {
   );
 }
 
-const FIELDS: [keyof Draft, string][] = [
-  ["description", "Description"],
-  ["manufacturer", "Maker"],
-  ["model_number", "Model number"],
-  ["serial_number", "Serial number"],
-  ["size", "Size"],
-  ["notes", "Notes"],
-];
-
-/** Every item found, with the details that could be read. What could not be read is left out. */
-function Items({ drafts, dim }: { drafts: Draft[]; dim: boolean }) {
-  return (
-    <ol className={`items${dim ? " dim" : ""}`} data-stale={dim || undefined} aria-label="Items found">
-      {drafts.map((d) => {
-        const rows = FIELDS.filter(([k]) => d[k] !== "").map(([k, label]) => [label, String(d[k])] as const);
-        if (d.tags.length > 0) rows.push(["Tags", d.tags.map((t) => t.name).join(", ")]);
-        return (
-          <li key={d.id}>
-            <h3 className="fr-name">
-              <span>{d.name}</span>
-              {d.quantity > 1 && <span className="fr-qty"> × {d.quantity}</span>}
-            </h3>
-            <Marks drafts={[d]} />
-            {rows.length > 0 && (
-              <dl>
-                {rows.map(([label, value]) => (
-                  <div key={label}>
-                    <dt>{label}</dt>
-                    <dd>{value}</dd>
-                  </div>
-                ))}
-              </dl>
-            )}
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
-
 /** The selected item: all that was found, how many photos were read, and Read again. */
 export function Details({ photos, editors, ...p }: ResultProps & { photos: number; editors?: ReactNode }) {
   const { ai, drafts, canRead, onRead } = p;
@@ -172,7 +132,7 @@ export function Details({ photos, editors, ...p }: ResultProps & { photos: numbe
   const status = drafts.length === 0 || ai.state !== "done";
   return (
     <div className="detail" data-state={ai.state}>
-      {drafts.length > 0 && (editors ?? <Items drafts={drafts} dim={ai.stale} />)}
+      {drafts.length > 0 && editors}
       {status && <Status {...p} ai={ai} />}
       {ai.photos_read > 0 && ai.photos_read < photos && <p className="muted">AI read {ai.photos_read} of {photos} photos</p>}
       {canRead && ai.state === "done" && drafts.some((d) => d.by === "ai") && (

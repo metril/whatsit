@@ -1,6 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import { createQueryClient, useDrafts } from "../api/query.ts";
 import { draft, fakeDrafts, groupAi } from "../test/drafts.ts";
@@ -10,18 +11,24 @@ import { DraftEditor } from "./DraftEditor.tsx";
 const G = "g1";
 const photos = [photo(1), photo(2)];
 
-function Editors({ recent = [] as string[] }) {
+function Editors({ recent = [] as string[], stale = false }) {
   const q = useDrafts(SID);
-  return <>{q.data?.drafts.map((d) => <DraftEditor key={d.id} draft={d} photos={photos} sessionId={SID} recent={recent} />)}</>;
+  const [shown, setShown] = useState(true);
+  return (
+    <>
+      <button type="button" onClick={() => setShown(false)}>close editor</button>
+      {shown && q.data?.drafts.map((d) => <DraftEditor key={d.id} draft={d} photos={photos} sessionId={SID} recent={recent} stale={stale} />)}
+    </>
+  );
 }
-function setup(over: Parameters<typeof draft>[2] = {}, recent: string[] = []) {
+function setup(over: Parameters<typeof draft>[2] = {}, recent: string[] = [], stale = false) {
   const s = fakeDrafts();
   s.groups = { [G]: groupAi("done") };
   s.drafts = [draft(G, "Wood screws", { photo_id: photos[0].id, ...over })];
   s.tags = [{ id: "t1", name: "Hardware" }, { id: "t2", name: "Garden" }];
   const view = render(
     <QueryClientProvider client={createQueryClient()}>
-      <Editors recent={recent} />
+      <Editors recent={recent} stale={stale} />
     </QueryClientProvider>,
   );
   return { s, ...view };
@@ -153,5 +160,34 @@ describe("the editor", () => {
     expect(await screen.findByDisplayValue('<img src=x onerror="alert(1)">')).toBeInTheDocument();
     expect(await screen.findByRole("checkbox", { name: "<b>x</b>" })).toBeInTheDocument();
     expect(container.querySelector("img[src=x], b")).toBeNull();
+  });
+
+  it("closing the editor sends what was not sent yet", async () => {
+    const { s } = setup();
+    const user = userEvent.setup();
+    const area = await screen.findByRole("group", { name: /Crop/ });
+    area.focus();
+    await user.keyboard("{Shift>}{ArrowLeft}{/Shift}"); // a crop change, still waiting for its pause
+    await user.click(screen.getByRole("button", { name: "close editor" }));
+    await waitFor(() => expect(patches(s)).toHaveLength(1));
+    expect(patches(s)[0].body).toEqual({ revision: 1, crop: [0, 0, 0.99, 1] });
+    const typed = setup();
+    const name = await screen.findAllByLabelText("Name");
+    await user.type(name[name.length - 1], "x");
+    await user.click(screen.getAllByRole("button", { name: "close editor" })[1]);
+    await waitFor(() => expect(patches(typed.s)).toHaveLength(1));
+  });
+
+  it("a size refusal takes focus to the size field", async () => {
+    const { s } = setup({ checks: ["size_needed"] });
+    const user = userEvent.setup();
+    s.refuse = { status: 422, code: "needs_size", message: "Choose a size." };
+    await user.click(await screen.findByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(screen.getByLabelText("Size")).toHaveFocus());
+  });
+
+  it("an item being read again says so", async () => {
+    setup({}, [], true);
+    expect(await screen.findByText(/being read again/i)).toBeInTheDocument();
   });
 });

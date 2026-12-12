@@ -503,8 +503,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .crop-frame { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .crop-dim { fill: rgb(0 0 0 / .5); }
 .crop-line { fill: none; stroke: var(--accent); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
-.crop-area { position: absolute; inset: 0; touch-action: none; }
-.crop-area:focus-visible { outline: 3px solid var(--on-film); outline-offset: -3px; }
+.crop-area { position: absolute; inset: 0; }
+.crop-area:focus-visible { outline: 3px solid var(--ink); outline-offset: -3px; box-shadow: inset 0 0 0 6px var(--on-film); }
 .crop-box { position: absolute; cursor: move; touch-action: none; }
 .crop-handle { position: absolute; width: 44px; height: 44px; touch-action: none; }
 .crop-handle::before { content: ""; position: absolute; inset: 15px; background: var(--accent); border: 2px solid #fff; border-radius: 2px; }
@@ -530,3 +530,4 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .save-done:empty { display: none; }
 .save-bar .field-error { color: #ffb4ad; }
 @media (min-width: 900px) { .save-bar { left: var(--rail); } }
+.draft-editor[data-stale] .de-fields, .draft-editor[data-stale] .de-photo { color: var(--muted); }

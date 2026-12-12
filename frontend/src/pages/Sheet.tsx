@@ -252,13 +252,14 @@ export function Sheet({ user }: { user: User }) {
     onHand: () => setHand({ group: g, n }),
   });
   const all = results.data?.drafts ?? [];
-  const editorsOf = (g: Group) => {
+  const editorsOf = (g: Group, followId?: string) => {
+    const stale = results.data?.groups[g.id]?.stale === true;
     const mine = byGroup.get(g.id) ?? [];
     if (mine.length === 0) return undefined;
     return (
       <div className="editors">
         {mine.map((d) => (
-          <DraftEditor key={d.id} draft={d} photos={g.photos.filter((p) => p.state === "ready" || p.id === d.photo_id)} sessionId={sessionId} recent={recentSizes(all, d.id)} />
+          <DraftEditor key={d.id} draft={d} photos={g.photos.filter((p) => p.state === "ready" || p.id === d.photo_id)} sessionId={sessionId} recent={recentSizes(all, d.id)} stale={stale} followId={followId} />
         ))}
       </div>
     );
@@ -366,7 +367,7 @@ export function Sheet({ user }: { user: User }) {
           }}
           aside={(s) => {
             const g = movingFor(s);
-            return g ? <Details photos={g.photos.length} editors={editorsOf(g)} {...resultOf(g, s.item)} /> : null;
+            return g ? <Details photos={g.photos.length} editors={editorsOf(g, s.photo.id)} {...resultOf(g, s.item)} /> : null;
           }}
           onIndex={(i) => {
             setViewing(i);

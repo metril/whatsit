@@ -53,6 +53,8 @@ export function PhotoViewer({
     if (next >= 0 && next < shown.length) onIndex(next);
   };
   const onKey = (e: KeyboardEvent) => {
+    // Arrow keys belong to a field's caret and to the crop box, not to the viewer.
+    if (e.defaultPrevented || (e.target as HTMLElement).closest("input, textarea, select, [role=group]")) return;
     if (e.key === "ArrowLeft") step(-1);
     else if (e.key === "ArrowRight") step(1);
     else return;

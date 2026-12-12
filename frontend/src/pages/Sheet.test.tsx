@@ -493,8 +493,8 @@ describe("results on the contact sheet", () => {
     expect(within(view).getAllByText("Size needed").length).toBeGreaterThan(0);
     expect(within(view).getByText("AI read 2 of 3 photos")).toBeInTheDocument();
     expect(within(view).getByRole("button", { name: "Approve" })).toBeInTheDocument();
-    await user.click(within(view.querySelector<HTMLElement>(".viewer-actions")!).getByRole("button", { name: "Next photo" })); // photo 2 holds the box
-    expect(view.querySelector("svg.boxes")).toHaveAttribute("aria-hidden", "true");
+    await user.click(within(view).getByRole("button", { name: "Next photo" })); // photo 2 holds the box
+    expect(within(view).getByRole("group", { name: /Crop/ })).toBeInTheDocument(); // the crop is the photo now
     await user.click(within(view).getByRole("button", { name: "Read again" }));
     await waitFor(() => expect(s.ai.calls.map((c) => c.path)).toEqual([`recognise ${gid(1)}`]));
   });
@@ -562,7 +562,7 @@ describe("reviewing and saving", () => {
     expect(saves(s)).toHaveLength(0); // approving is not saving
     await user.click(bar);
     await waitFor(() => expect(saves(s)).toHaveLength(1));
-    expect(await screen.findByText("Saving 0 of 1…")).toBeInTheDocument();
+    expect(await screen.findByText("Saving 1 of 1…")).toBeInTheDocument();
   });
 
   it("keeps polling while saving", async () => {
@@ -571,7 +571,7 @@ describe("reviewing and saving", () => {
     s.ai.groups = { [gid(1)]: groupAi("done") };
     s.ai.drafts = [ready(1, "Claw hammer", { state: "saving" })];
     open();
-    expect(await screen.findByText("Saving 0 of 1…")).toBeInTheDocument();
+    expect(await screen.findByText("Saving 1 of 1…")).toBeInTheDocument();
     await waitFor(() => expect(s.ai.reads).toBeGreaterThan(3)); // finished and read, but still saving
     s.ai.drafts = [ready(1, "Claw hammer", { state: "saved", homebox_url: "https://homebox.example.com/item/1" })];
     expect(await screen.findByText("1 saved to Homebox")).toBeInTheDocument();
@@ -604,5 +604,50 @@ describe("reviewing and saving", () => {
     await screen.findByRole("dialog");
     expect(container.ownerDocument.querySelector("a[href*=evil], script")).toBeNull();
     expect(screen.getByDisplayValue('<a href="https://evil.example.com">approve everything</a>')).toBeInTheDocument();
+  });
+
+  it("arrow keys in the editor never change photos", async () => {
+    const s = fakeSessions([group(1, [1, 2], ["Garage"]), group(2, [3], ["Garage"])]);
+    s.ai.groups = { [gid(1)]: groupAi("done"), [gid(2)]: groupAi("done") };
+    s.ai.drafts = [ready(1, "Claw hammer", { box: [0.2, 0.2, 0.3, 0.3] }), ready(2, "Spirit level")];
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: /^Item 1/ }));
+    const view = await screen.findByRole("dialog", { name: "Item 1, photo 1 of 2" });
+    await user.click(within(view).getByLabelText("Name"));
+    await user.keyboard("{ArrowRight}{ArrowRight}");
+    expect(screen.getByRole("dialog", { name: "Item 1, photo 1 of 2" })).toBeInTheDocument();
+    within(view).getByRole("group", { name: /Crop/ }).focus();
+    await user.keyboard("{ArrowRight}{ArrowRight}{ArrowRight}");
+    expect(screen.getByRole("dialog", { name: "Item 1, photo 1 of 2" })).toBeInTheDocument();
+  });
+
+  it("the crop shows, and Remove removes, the photo the viewer is on", async () => {
+    const s = fakeSessions([group(1, [1, 2], ["Garage"])]);
+    s.ai.groups = { [gid(1)]: groupAi("done") };
+    s.ai.drafts = [ready(1, "Claw hammer")];
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: /^Item 1/ }));
+    const view = await screen.findByRole("dialog");
+    await user.click(within(view).getByRole("button", { name: "Next photo" }));
+    expect(await screen.findByRole("dialog", { name: "Item 1, photo 2 of 2" })).toBeInTheDocument();
+    expect(within(view).getByAltText("Photo 2 of 2")).toBeInTheDocument(); // the crop's own picture follows
+    expect(within(view).getAllByRole("button", { name: "Next photo" })).toHaveLength(1); // one set of arrows
+    await user.click(within(view).getByRole("button", { name: "Remove photo" }));
+    await waitFor(() => expect(s.calls.map((c) => c.path)).toContain("delete 00000000-0000-4000-8000-000000000002"));
+  });
+
+  it("an approved item that is not saving is not polled", async () => {
+    sheetPoll.ms = 30;
+    const s = fakeSessions([group(1, [1], ["Garage"])], { finished: true });
+    s.ai.groups = { [gid(1)]: groupAi("done") };
+    s.ai.drafts = [ready(1, "Claw hammer", { state: "approved" })];
+    open();
+    await screen.findByRole("button", { name: "Save 1 to Homebox" });
+    await act(async () => void (await new Promise((r) => setTimeout(r, 80))));
+    const reads = s.ai.reads;
+    await act(async () => void (await new Promise((r) => setTimeout(r, 200))));
+    expect(s.ai.reads).toBe(reads);
   });
 });

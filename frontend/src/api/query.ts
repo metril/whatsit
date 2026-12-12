@@ -48,7 +48,7 @@ export const useSession = (sessionId: string) =>
 /** Results are still on their way: a group is waiting, reading or held. */
 export const resultsPending = (d: DraftsOut | undefined) =>
   Object.values(d?.groups ?? {}).some((g) => g.state === "waiting" || g.state === "reading" || g.state === "paused") ||
-  (d?.drafts ?? []).some((x) => x.state === "approved" || x.state === "saving"); // saving goes on after the person leaves it alone
+  (d?.drafts ?? []).some((x) => x.state === "saving"); // saving goes on after the person leaves it alone
 
 /** Puts an answer from the server into the list at once, so nothing waits for the next poll. */
 export function putDraft(client: QueryClient, sessionId: string, made: Draft) {

@@ -24,17 +24,28 @@ describe("the save bar", () => {
     expect(live).toHaveAttribute("aria-live", "polite");
     expect(live).toHaveTextContent("");
     rerender(<SaveBar drafts={many(["saved", "saved", "saving", "approved", "approved"])} onSave={onSave} />);
-    expect(screen.getByText("Saving 2 of 5…")).toBeInTheDocument();
+    expect(screen.getByText("Saving 3 of 5…")).toBeInTheDocument(); // the one being saved now
     expect(live).toHaveTextContent(""); // progress is not read out
     rerender(<SaveBar drafts={many(["saved", "saved", "saved", "saved", "save_failed"])} onSave={onSave} />);
     expect(screen.getByText("1 didn't save")).toBeInTheDocument();
-    expect(live).toHaveTextContent("");
+    expect(live).toHaveTextContent("1 didn't save"); // a failure is read out too
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(onSave).toHaveBeenCalledTimes(2);
     rerender(<SaveBar drafts={many(["saved", "saved", "saved", "saved", "saved"])} onSave={onSave} />);
     expect(live).toHaveTextContent("5 saved to Homebox");
     rerender(<SaveBar drafts={many(["saved", "saved", "saved", "saved", "saved"])} onSave={onSave} />);
     expect(screen.getAllByText("5 saved to Homebox")).toHaveLength(1); // said once, in the one place that is read out
+  });
+
+  it("never says saved when nothing was", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<SaveBar drafts={many(["approved"])} onSave={async () => {}} />);
+    rerender(<SaveBar drafts={many(["ready"])} onSave={async () => {}} />); // approved, then reopened
+    expect(screen.queryByText(/saved to Homebox/)).not.toBeInTheDocument();
+    rerender(<SaveBar drafts={many(["approved", "approved"])} onSave={async () => {}} />);
+    await user.click(screen.getByRole("button", { name: "Save 2 to Homebox" }));
+    rerender(<SaveBar drafts={many(["saved", "ready"])} onSave={async () => {}} />); // one saved, one reopened
+    expect(screen.getByRole("status")).toHaveTextContent("1 saved to Homebox");
   });
 
   it("says why a press did nothing", async () => {

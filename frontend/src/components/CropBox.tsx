@@ -35,6 +35,7 @@ export function CropBox({
   onUsePhoto,
   polled,
   readOnly,
+  followId,
 }: {
   photos: Photo[];
   /** The photo the item is cut from; null while the item has none. */
@@ -46,8 +47,16 @@ export function CropBox({
   onUsePhoto: (photoId: string) => void;
   polled?: number;
   readOnly?: boolean;
+  /** Something else (the photo viewer) chooses which photo is shown: this follows it and has no arrows of its own. */
+  followId?: string;
 }) {
   const [at, setAt] = useState(() => Math.max(0, photos.findIndex((p) => p.id === photoId)));
+  const [followed, setFollowed] = useState(followId);
+  if (followId !== followed) {
+    setFollowed(followId);
+    const i = photos.findIndex((p) => p.id === followId);
+    if (i >= 0) setAt(i);
+  }
   const stage = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<{ grab: Grab; x: number; y: number; from: Box; live: Box } | null>(null);
   const shown = photos[Math.min(at, photos.length - 1)];
@@ -64,6 +73,7 @@ export function CropBox({
     const d = by[e.key];
     if (!d) return;
     e.preventDefault();
+    e.stopPropagation();
     const [l, t, w, h] = box;
     if (e.shiftKey) onChange([l, t, r4(clamp(w + d[0], MIN, 1 - l)), r4(clamp(h + d[1], MIN, 1 - t))]);
     else onChange([r4(clamp(l + d[0], 0, 1 - w)), r4(clamp(t + d[1], 0, 1 - h)), w, h]);
@@ -122,7 +132,7 @@ export function CropBox({
         </div>
       </div>
       <div className="crop-buttons">
-        {photos.length > 1 && (
+        {photos.length > 1 && followId === undefined && (
           <>
             <Button onClick={() => setAt((i) => Math.max(0, i - 1))} unavailable={at === 0} aria-label="Previous photo">←</Button>
             <Button onClick={() => setAt((i) => Math.min(photos.length - 1, i + 1))} unavailable={at === photos.length - 1} aria-label="Next photo">→</Button>

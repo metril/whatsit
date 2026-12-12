@@ -43,7 +43,7 @@ const SIZE_CODES = new Set(["needs_size", "check_size"]);
  * One item found in a photo, to check and change. The crop and the size are side by side, before
  * Approve. Fields save when they lose focus; only what was touched is sent, with the revision seen.
  */
-export function DraftEditor({ draft, photos, sessionId, recent }: { draft: Draft; photos: Photo[]; sessionId: string; recent: string[] }) {
+export function DraftEditor({ draft, photos, sessionId, recent, stale, followId }: { draft: Draft; photos: Photo[]; sessionId: string; recent: string[]; stale?: boolean; followId?: string }) {
   const client = useQueryClient();
   const tags = useSessionTags(sessionId, true);
   const { draft: touched, set, settle } = useTouched<Touched>();
@@ -55,11 +55,21 @@ export function DraftEditor({ draft, photos, sessionId, recent }: { draft: Draft
   const [problem, setProblem] = useState<{ size: boolean; text: string } | null>(null);
   const [qtyError, setQtyError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const sizeInput = useRef<HTMLInputElement>(null);
+  const sendRef = useRef<() => Promise<boolean>>(async () => true);
   useEffect(() => {
     latest.current = { touched, draft };
     revision.current = Math.max(revision.current, draft.revision);
   });
-  useEffect(() => () => clearTimeout(timer.current), []);
+  // Leaving (Close, Escape, another item) sends what is still waiting: nothing typed or cropped is lost.
+  useEffect(
+    () => () => {
+      clearTimeout(timer.current);
+      const mine = latest.current.touched;
+      if (Object.keys(mine).length > 0) void sendRef.current();
+    },
+    [],
+  );
 
   const locked = draft.state === "saving" || draft.state === "saved" || draft.state === "skipped";
   const value = (k: Text) => touched[k] ?? draft[k];
@@ -119,6 +129,9 @@ export function DraftEditor({ draft, photos, sessionId, recent }: { draft: Draft
       }
     });
   }
+  useEffect(() => {
+    sendRef.current = send;
+  });
   const after = () => void send();
 
   async function act(kind: "approve" | "skip" | "reopen") {
@@ -134,7 +147,14 @@ export function DraftEditor({ draft, photos, sessionId, recent }: { draft: Draft
           if (e instanceof ApiError && e.code === "draft_changed") {
             setNote("Someone else changed this. Showing their version.");
             refresh();
-          } else if (e instanceof ApiError) setProblem({ size: SIZE_CODES.has(e.code), text: e.message });
+          } else if (e instanceof ApiError) {
+            const size = SIZE_CODES.has(e.code);
+            setProblem({ size, text: e.message });
+            if (size) {
+              sizeInput.current?.focus(); // on a phone the size is far above Approve
+              sizeInput.current?.scrollIntoView?.({ block: "center" });
+            }
+          }
           else setProblem({ size: false, text: "That didn't work. Try again." });
         }
       });
@@ -169,12 +189,12 @@ export function DraftEditor({ draft, photos, sessionId, recent }: { draft: Draft
   );
   const state = draft.state;
   return (
-    <article className="draft-editor" data-state={state} aria-label={`Details: ${draft.name || "unnamed item"}`}>
+    <article className="draft-editor" data-state={state} data-stale={stale || undefined} aria-label={`Details: ${draft.name || "unnamed item"}`}>
       <div className="de-photo" role="group" aria-label="Photo and size">
-        <CropBox photos={photos} photoId={draft.photo_id} crop={crop} readOnly={locked} onChange={cropChanged} onUsePhoto={(id) => void send({ photo_id: id })} />
+        <CropBox photos={photos} photoId={draft.photo_id} crop={crop} readOnly={locked} onChange={cropChanged} followId={followId} onUsePhoto={(id) => void send({ photo_id: id })} />
         <div className="de-size">
           <Marks drafts={[draft]} />
-          {text("size", "Size", { error: sizeError, onChange: (e) => set("size", e.target.value) })}
+          {text("size", "Size", { ref: sizeInput, error: sizeError, onChange: (e) => set("size", e.target.value) })}
           {!locked && (
             <SizeButtons
               checks={draft.checks}
@@ -209,7 +229,9 @@ export function DraftEditor({ draft, photos, sessionId, recent }: { draft: Draft
       </div>
 
       <div className="de-actions">
+        {stale && <Notice tone="info">Being read again. This may change.</Notice>}
         {note && <Notice tone="info">{note}</Notice>}
+        {problem?.size && <p className="field-error">Needs a size. See Size above.</p>}
         {state === "save_failed" && draft.problem && <Notice tone="error">{draft.problem}</Notice>}
         {state === "saved" && draft.homebox_url && (
           <a className="btn" href={draft.homebox_url} target="_blank" rel="noopener noreferrer">Open in Homebox</a>
