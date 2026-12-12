@@ -359,3 +359,21 @@ async def test_logout(activate, idp):
     app, c = await activate(idp)
     assert (await c.post("/api/v1/auth/logout")).status_code == 204
     assert (await _me(c))["state"] == "signed_out"
+
+
+def test_sign_in_failure_log_cannot_forge_lines(caplog):
+    import logging
+
+    from whatsit.auth import _sign_in_failed
+
+    with caplog.at_level(logging.WARNING, logger="whatsit"):
+        _sign_in_failed("failed", "boom\nWARNING forged line\r\x1b[2J")
+    message = caplog.records[-1].getMessage()
+    assert "\n" not in message and "\r" not in message and "\x1b" not in message
+    assert "forged line" in message  # still readable, just escaped
+
+
+async def test_callback_while_oidc_inactive_redirects_home(make_client):
+    _, c = await make_client()
+    r = await c.get("/api/v1/auth/callback", params={"code": "x", "state": "y"})
+    assert (r.status_code, r.headers["location"]) == (302, "/")

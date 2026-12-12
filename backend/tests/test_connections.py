@@ -1,0 +1,163 @@
+import httpx
+import pytest
+import respx
+from conftest import login_as
+
+HB = "https://homebox.example.com"
+PL = "https://paperless.example.com"
+
+
+def hb_ok(mock, version="0.27.1", name="Alex"):
+    mock.get(f"{HB}/api/v1/status").mock(
+        return_value=httpx.Response(200, json={"build": {"version": version}})
+    )
+    return mock.get(f"{HB}/api/v1/users/self").mock(
+        return_value=httpx.Response(200, json={"item": {"name": name}})
+    )
+
+
+@pytest.fixture
+async def setup(make_client):
+    app, c = await make_client()
+    await app.state.settings.update({"homebox_url": HB, "paperless_url": PL})
+    user = await login_as(c, admin=False)
+    return app, c, user
+
+
+async def _row(app, user_id=None):
+    return await app.state.db.fetchone(
+        "SELECT homebox_token, homebox_account, paperless_token, paperless_account "
+        "FROM users WHERE id = ?",
+        (user_id,),
+    )
+
+
+async def test_connections_require_sign_in(make_client):
+    _, c = await make_client()
+    for method in ("GET", "PUT", "DELETE"):
+        path = "/api/v1/me/connections" + ("" if method == "GET" else "/homebox")
+        assert (await c.request(method, path, json={"token": "t"})).status_code == 401
+
+
+async def test_connections_default_and_server_configured(make_client):
+    app, c = await make_client()
+    await login_as(c, admin=False)
+    empty = {"server_configured": False, "connected": False, "account": None}
+    assert (await c.get("/api/v1/me/connections")).json() == {"homebox": empty, "paperless": empty}
+    await app.state.settings.update({"homebox_url": HB})
+    body = (await c.get("/api/v1/me/connections")).json()
+    assert body["homebox"]["server_configured"] is True and HB not in str(body)
+
+
+async def test_connection_saved_only_when_valid(setup):
+    app, c, user = setup
+    with respx.mock() as mock:
+        hb_ok(mock)
+        r = await c.put("/api/v1/me/connections/homebox", json={"token": "good-tok"})
+        assert r.json()["ok"] is True
+        row = await _row(app, user.id)
+        assert row["homebox_account"] == "Alex"
+        assert row["homebox_token"] != "good-tok" and "good-tok" not in row["homebox_token"]
+        assert app.state.box.decrypt(row["homebox_token"]) == "good-tok"
+        assert "good-tok" not in (await c.get("/api/v1/me/connections")).text
+        assert (await c.get("/api/v1/me/connections")).json()["homebox"] == {
+            "server_configured": True, "connected": True, "account": "Alex"}  # fmt: skip
+        # A failing check returns 200 ok=false and leaves the working connection alone.
+        mock.get(f"{HB}/api/v1/users/self").mock(return_value=httpx.Response(401, json={}))
+        r = await c.put("/api/v1/me/connections/homebox", json={"token": "bad-tok"})
+        assert r.status_code == 200 and r.json()["ok"] is False
+        row = await _row(app, user.id)
+        assert app.state.box.decrypt(row["homebox_token"]) == "good-tok"
+        assert row["homebox_account"] == "Alex"
+
+
+async def test_failed_first_connection_saves_nothing(setup):
+    app, c, user = setup
+    with respx.mock() as mock:
+        mock.get(f"{PL}/api/ui_settings/").mock(return_value=httpx.Response(403, json={}))
+        r = await c.put("/api/v1/me/connections/paperless", json={"token": "bad"})
+    assert r.json()["ok"] is False
+    assert (await _row(app, user.id))["paperless_token"] is None
+
+
+async def test_paperless_connection_saved(setup):
+    app, c, user = setup
+    with respx.mock() as mock:
+        mock.get(f"{PL}/api/ui_settings/").mock(
+            return_value=httpx.Response(200, json={"user": {"username": "sam"}})
+        )
+        r = await c.put("/api/v1/me/connections/paperless", json={"token": "ptok"})
+    assert r.json()["ok"] is True
+    row = await _row(app, user.id)
+    assert (
+        row["paperless_account"] == "sam"
+        and app.state.box.decrypt(row["paperless_token"]) == "ptok"
+    )
+
+
+async def test_connections_are_per_user(setup):
+    app, a, user_a = setup
+    with respx.mock() as mock:
+        route = hb_ok(mock)
+        await a.put("/api/v1/me/connections/homebox", json={"token": "tok-of-a"})
+    from conftest import new_client
+
+    async with new_client(app) as b:
+        user_b = await login_as(b, admin=True)
+        assert user_b.id != user_a.id
+        assert (await b.get("/api/v1/me/connections")).json()["homebox"]["connected"] is False
+        with respx.mock() as mock:
+            route = hb_ok(mock)
+            mock.get(f"{HB}/api/v1/users/self").mock(return_value=httpx.Response(401, json={}))
+            await b.put("/api/v1/me/connections/homebox", json={"token": "tok-of-b"})
+            for call in mock.calls:
+                assert "tok-of-a" not in call.request.headers.get("authorization", "")
+            assert route is not None
+        assert (await b.delete("/api/v1/me/connections/homebox")).status_code == 204
+    assert (await a.get("/api/v1/me/connections")).json()["homebox"]["connected"] is True
+
+
+async def test_disconnect_removes_token(setup):
+    app, c, user = setup
+    with respx.mock() as mock:
+        hb_ok(mock)
+        await c.put("/api/v1/me/connections/homebox", json={"token": "t"})
+    r = await c.delete("/api/v1/me/connections/homebox")
+    assert r.status_code == 204
+    row = await _row(app, user.id)
+    assert row["homebox_token"] is None and row["homebox_account"] is None
+    assert (await c.delete("/api/v1/me/connections/homebox")).status_code == 204
+
+
+async def test_connect_without_server_url_is_409(make_client):
+    _, c = await make_client()
+    await login_as(c, admin=False)
+    r = await c.put("/api/v1/me/connections/homebox", json={"token": "t"})
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "server_not_configured")
+
+
+async def test_unknown_service_and_bad_body(setup):
+    _, c, _ = setup
+    assert (await c.put("/api/v1/me/connections/nope", json={"token": "t"})).status_code == 404
+    assert (await c.delete("/api/v1/me/connections/nope")).status_code == 404
+    for body in ({}, {"token": ""}, {"token": "  "}, {"token": "t", "x": 1}):
+        r = await c.put("/api/v1/me/connections/homebox", json=body)
+        assert r.status_code == 422
+
+
+async def test_token_not_saved_if_server_changed_during_check(setup):
+    app, c, user = setup
+
+    async def server_moves(request):
+        # The admin points Homebox at a different server while the check is in flight.
+        await app.state.settings.update({"homebox_url": "https://moved.example.com"})
+        return httpx.Response(200, json={"build": {"version": "0.27.1"}})
+
+    with respx.mock() as mock:
+        mock.get(f"{HB}/api/v1/status").mock(side_effect=server_moves)
+        mock.get(f"{HB}/api/v1/users/self").mock(
+            return_value=httpx.Response(200, json={"item": {"name": "Alex"}})
+        )
+        r = await c.put("/api/v1/me/connections/homebox", json={"token": "tok"})
+    assert r.status_code == 200 and r.json()["ok"] is False
+    assert (await _row(app, user.id))["homebox_token"] is None

@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, FastAPI
 from fastapi.responses import FileResponse
 
-from whatsit import auth, logs
+from whatsit import auth, logs, routes_connections, routes_settings
 from whatsit.db import Database
 from whatsit.errors import ApiError, install_error_handlers
 from whatsit.secretbox import SecretBox
@@ -46,6 +46,8 @@ async def encrypted_samples(db: Database) -> list[str]:
 def _include_routers(app: FastAPI, extra: Sequence[APIRouter]) -> None:
     """The one place feature routers are added; it must run before the catch-alls below."""
     app.include_router(auth.router)
+    app.include_router(routes_settings.router)
+    app.include_router(routes_connections.router)
     for router in extra:
         app.include_router(router)
 

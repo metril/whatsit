@@ -189,7 +189,7 @@ def _sign_in_failed(code: str, detail: str = "") -> RedirectResponse:
 
     The detail (already free of codes and secrets) is kept in the server log only.
     """
-    log.warning("sign-in failed (%s): %s", code, detail)
+    log.warning("sign-in failed (%s): %r", code, detail)  # %r: provider text cannot forge lines
     return RedirectResponse(f"/?{urlencode({'sign_in_error': code})}", status_code=302)
 
 
@@ -218,6 +218,8 @@ async def callback(request: Request) -> RedirectResponse:
             return _test_result(False, "That sign-in response did not match the test in progress.")
         request.session.pop(TEST_KEY, None)
         return await _finish_test(request, test_id)
+    if not request.app.state.settings.get().oidc_active:  # a navigation: never answer JSON
+        return RedirectResponse("/", status_code=302)
     client, values = _active_client(request)
     if not _state_known(request):
         return _sign_in_failed("expired", "state missing or not started by this browser")

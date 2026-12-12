@@ -40,6 +40,14 @@ class SettingsValues:
     session_secret: str | None = _secret()
 
 
+# What a server address vouches for. Changing the address to a different server drops these in the
+# same transaction, so a credential is never sent to a server its owner did not hand it to.
+USER_TOKENS = {
+    "homebox_url": "homebox",
+    "paperless_url": "paperless",
+}  # users.<name>_token/_account
+ADMIN_SECRETS = {"labelmaker_url": "labelmaker_key", "compat_url": "compat_key"}  # ollama has none
+
 SECRET_KEYS = frozenset(f.name for f in fields(SettingsValues) if f.metadata.get("secret"))
 _KNOWN = {f.name for f in fields(SettingsValues)}
 
@@ -51,6 +59,8 @@ class SettingsStore:
         self._db = db
         self._box = box
         self._values = values
+        # Writers, and anything that must see a stable server address, take turns on this.
+        self.lock = asyncio.Lock()
 
     @classmethod
     async def load(cls, db: Database, box: SecretBox) -> "SettingsStore":
@@ -81,9 +91,33 @@ class SettingsStore:
             raise ApiError(422, "validation_error", describe_errors(exc.errors())) from None
 
     async def _write(self, parsed: SettingsIn) -> None:
+        async with self.lock:
+            await self._write_locked(parsed)
+
+    async def _write_locked(self, parsed: SettingsIn) -> None:
         # Validation already passed for every key; now write all in one transaction.
         changed = parsed.model_dump(exclude_unset=True)
         statements: list[tuple[str, tuple[object, ...]]] = []
+        old = self._values
+        for url_key, service in USER_TOKENS.items():
+            if url_key in changed and changed[url_key] != getattr(old, url_key):
+                statements.append(
+                    (
+                        f"UPDATE users SET {service}_token = NULL, {service}_account = NULL "
+                        f"WHERE {service}_token IS NOT NULL OR {service}_account IS NOT NULL",
+                        (),
+                    )
+                )
+        for url_key, secret_key in ADMIN_SECRETS.items():
+            before = getattr(old, url_key)
+            # A key saved before any address existed was never sent anywhere: keep it.
+            if (
+                url_key in changed
+                and before is not None
+                and changed[url_key] != before
+                and secret_key not in changed
+            ):
+                changed[secret_key] = None
         for key, value in changed.items():
             if value is None:
                 statements.append(("DELETE FROM settings WHERE key = ?", (key,)))

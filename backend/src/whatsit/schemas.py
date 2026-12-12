@@ -111,3 +111,69 @@ class OidcIn(BaseModel):
     def _issuer(cls, value: str) -> str:
         # Exactly as entered: the provider's issuer is compared character for character.
         return check_url(value) or value
+
+
+class TestResult(BaseModel):
+    __test__ = False  # not a pytest class, despite the name
+
+    ok: bool
+    message: str
+    models: list[str] | None = None
+
+
+class TokenIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    token: Secret
+
+    @field_validator("token")
+    @classmethod
+    def _required(cls, value: str | None) -> str:
+        if not value:
+            raise ValueError("a token is required")
+        return value
+
+
+class SecretState(BaseModel):
+    set: bool
+
+
+class OidcOut(BaseModel):
+    issuer: str | None
+    client_id: str | None
+    client_secret: SecretState
+    admin_group: str | None
+    active: bool
+
+
+class AiOut(BaseModel):
+    provider: Provider | None
+    model: str | None
+    monthly_limit_usd: float | None
+    anthropic_key: SecretState
+    openai_key: SecretState
+    gemini_key: SecretState
+    ollama_url: str | None
+    compat_url: str | None
+    compat_key: SecretState
+
+
+class Settings(BaseModel):
+    public_url: str | None
+    oidc: OidcOut
+    homebox_url: str | None
+    paperless_url: str | None
+    labelmaker_url: str | None
+    labelmaker_key: SecretState
+    ai: AiOut
+
+
+class Conn(BaseModel):
+    server_configured: bool
+    connected: bool
+    account: str | None
+
+
+class Connections(BaseModel):
+    homebox: Conn
+    paperless: Conn
