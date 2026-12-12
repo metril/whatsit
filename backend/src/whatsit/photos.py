@@ -1,0 +1,342 @@
+"""Original photos on disk, kept so safely that the phone may delete its copy once we answer.
+
+An answer (the receipt) is only sent when the original is fully written, flushed, renamed into
+place, its folder flushed, and its row committed with a full sync. A kill or power cut at any
+earlier step leaves only things that are harmless and that a retry from the phone fixes:
+
+- a `.part` file: removed at the next start
+- a `.orig` without a row: never trusted. A retry writes its own, checked bytes over it
+- a row without its file (or with a damaged one): a retry with the same bytes repairs it
+"""
+
+import asyncio
+import errno
+import hashlib
+import logging
+import os
+import secrets
+import sqlite3
+from collections.abc import AsyncIterator, Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, Protocol
+from uuid import UUID
+
+from whatsit.db import Database, utcnow
+from whatsit.errors import ApiError
+from whatsit.schemas import Receipt
+from whatsit.sessions import find_photo
+
+log = logging.getLogger(__name__)
+
+MAX_BYTES = 50 * 1024 * 1024
+FLUSH_BYTES = 1024 * 1024  # bytes gathered before a trip to a writer thread
+_NO_SPACE = (errno.ENOSPC, errno.EDQUOT)
+
+type Kind = Literal["orig", "view", "thumb"]
+_SUFFIX = {"orig": ".orig", "view": ".view.jpg", "thumb": ".thumb.jpg"}
+
+
+class PhotoRef(Protocol):
+    id: str
+    session_id: str
+
+
+@dataclass(frozen=True)
+class NewPhoto:
+    id: str
+    session_id: str
+    group_id: str
+    seq: int
+    taken_at: str
+    uploaded_by: int
+    content_length: int | None = None
+
+
+def _full(exc: BaseException) -> bool:
+    if isinstance(exc, OSError):
+        return exc.errno in _NO_SPACE
+    return isinstance(exc, sqlite3.OperationalError) and (
+        getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL or "disk is full" in str(exc)
+    )
+
+
+def _server_full() -> ApiError:
+    return ApiError(
+        507,
+        "server_full",
+        "The whatsit server is out of space. Your photos are safe on this phone.",
+    )
+
+
+def _fsync_dir(folder: Path) -> None:
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+class _Sink:
+    """The `.part` file, hashed as it is written. Its methods run on writer threads."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.digest = hashlib.sha256()
+        self.fd: int | None = None
+
+    def open(self) -> None:
+        folder = self.path.parent
+        if not folder.exists():
+            folder.mkdir(parents=True, exist_ok=True)
+            _fsync_dir(folder.parent)  # the new folder's own entry must survive a power cut too
+        self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+
+    def write(self, data: bytes) -> None:
+        assert self.fd is not None
+        self.digest.update(data)
+        view = memoryview(data)
+        while view:
+            view = view[os.write(self.fd, view) :]
+
+    def finish(self) -> None:
+        assert self.fd is not None
+        os.fsync(self.fd)
+        self.close()
+
+    def close(self) -> None:
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            os.close(fd)
+
+
+def _hash_file(path: Path) -> tuple[int, str] | None:
+    """Size and checksum of what is on disk now, or None if it cannot be read."""
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with open(path, "rb") as f:
+            while chunk := f.read(FLUSH_BYTES):
+                digest.update(chunk)
+                size += len(chunk)
+    except OSError:
+        return None
+    return size, digest.hexdigest()
+
+
+def _install(part: Path, target: Path) -> None:
+    os.replace(part, target)  # over a leftover `.orig` that no row vouches for, or a damaged one
+    _fsync_dir(target.parent)
+
+
+class PhotoStore:
+    """Files in `<root>/<session>/`: `<photo>.orig`, `.view.jpg` and `.thumb.jpg`.
+
+    Temporary files live beside them, never in /tmp, so a rename stays on one filesystem.
+    """
+
+    def __init__(self, db: Database, root: Path) -> None:
+        self._db = db
+        self.root = root
+        self._io = ThreadPoolExecutor(4, thread_name_prefix="whatsit-io")
+        self._locks: dict[str, list[Any]] = {}  # photo id -> [lock, users]: one writer per photo
+        self._settling: set[asyncio.Task[Any]] = set()
+
+    def path(self, row: PhotoRef, kind: Kind) -> Path:
+        # Only canonical UUIDs reach a path: anything else raises here.
+        return self.root / str(UUID(row.session_id)) / (str(UUID(row.id)) + _SUFFIX[kind])
+
+    async def thread[T](self, fn: Callable[..., T], *args: Any) -> T:
+        """Run blocking work on a writer thread. A cancel is held back until the work is done, so
+        a file is never closed or renamed under a thread that is still using it."""
+        work = asyncio.get_running_loop().run_in_executor(self._io, fn, *args)
+        cancelled = False
+        while not work.done():
+            try:
+                await asyncio.shield(work)
+            except asyncio.CancelledError:
+                cancelled = True
+            except Exception:
+                break  # the work failed: its error is raised below
+        if cancelled:
+            if not work.cancelled():
+                work.exception()  # seen, so it is not reported as never retrieved
+            raise asyncio.CancelledError
+        return work.result()
+
+    async def close(self) -> None:
+        if self._settling:
+            await asyncio.gather(*self._settling, return_exceptions=True)
+        self._io.shutdown(wait=False)
+
+    # -- start-up ---------------------------------------------------------------------------
+
+    async def recover(self) -> None:
+        """Before the first request: drop unfinished `.part` files, and say what looks wrong."""
+        rows = await self._db.fetchall("SELECT id, session_id FROM photos")
+        known = {(r["session_id"], r["id"]) for r in rows}
+        parts, orphans, missing = await self.thread(self._scan, known)
+        if parts:
+            log.info("removed %d unfinished upload file(s)", parts)
+        if orphans:
+            log.warning(
+                "%d original(s) have no record. They were never confirmed, so the phone "
+                "still has them and will send them again",
+                orphans,
+            )
+        if missing:
+            log.warning(
+                "%d recorded photo(s) have no original on disk. Sending the same photo "
+                "again from the phone repairs them",
+                missing,
+            )
+
+    def _scan(self, known: set[tuple[str, str]]) -> tuple[int, int, int]:
+        self.root.mkdir(parents=True, exist_ok=True)
+        _fsync_dir(self.root.parent)
+        parts = orphans = 0
+        seen: set[tuple[str, str]] = set()
+        for folder in self.root.iterdir():
+            if not folder.is_dir():
+                continue
+            for entry in folder.iterdir():
+                if entry.name.endswith(".part"):
+                    entry.unlink(missing_ok=True)
+                    parts += 1
+                elif entry.name.endswith(".orig"):
+                    key = (folder.name, entry.name.removesuffix(".orig"))
+                    seen.add(key)
+                    if key not in known:
+                        orphans += 1
+        return parts, orphans, len(known - seen)
+
+    # -- keeping a photo --------------------------------------------------------------------
+
+    async def keep(self, row: NewPhoto, body: AsyncIterator[bytes]) -> tuple[Receipt, bool]:
+        """Store the original and return (receipt, created). Nothing is answered before the row is
+        committed. Created is False when the same bytes were already kept under this id."""
+        part = self.root / row.session_id / f"{row.id}.{secrets.token_hex(8)}.part"
+        try:
+            digest, size = await self._receive(part, row, body)
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
+        # From here the work finishes even if this request is cancelled: it leaves either a kept
+        # photo (the phone's retry then gets the same receipt) or nothing the retry cannot redo.
+        task = asyncio.ensure_future(self._settle(row, part, digest, size))
+        self._settling.add(task)
+        task.add_done_callback(self._settling.discard)
+        return await asyncio.shield(task)
+
+    async def _receive(
+        self, part: Path, row: NewPhoto, body: AsyncIterator[bytes]
+    ) -> tuple[str, int]:
+        sink = _Sink(part)
+        pending = bytearray()
+        total = 0
+        try:
+            await self.thread(sink.open)
+            async for chunk in body:
+                total += len(chunk)
+                if total > MAX_BYTES:
+                    raise ApiError(413, "photo_too_large", "That photo is over 50 MB.")
+                pending += chunk
+                if len(pending) >= FLUSH_BYTES:
+                    data = bytes(pending)
+                    pending.clear()
+                    await self.thread(sink.write, data)
+            if pending:
+                await self.thread(sink.write, bytes(pending))
+            if row.content_length is not None and total != row.content_length:
+                raise ApiError(400, "upload_incomplete", "The photo did not arrive in full.")
+            if total == 0:
+                raise ApiError(422, "empty_photo", "That photo is empty.")
+            await self.thread(sink.finish)
+        except OSError as exc:
+            if _full(exc):
+                raise _server_full() from None
+            raise
+        finally:
+            sink.close()  # no writer thread is running: thread() never lets go of a pending one
+        return sink.digest.hexdigest(), total
+
+    async def _settle(
+        self, row: NewPhoto, part: Path, digest: str, size: int
+    ) -> tuple[Receipt, bool]:
+        receipt = Receipt(id=row.id, sha256=digest, bytes=size)
+        orig = self.path(row, "orig")
+        try:
+            async with self._lock(row.id):
+                have = await find_photo(self._db, row.id)
+                if have is not None:
+                    if have.session_id != row.session_id:
+                        raise ApiError(404, "not_found", "Not found")
+                    if (have.sha256, have.bytes) != (digest, size):
+                        raise ApiError(
+                            409,
+                            "photo_conflict",
+                            "A different photo was already kept under this id.",
+                        )
+                    # The row alone proves nothing: look at the file, and mend it from these bytes.
+                    if await self.thread(_hash_file, orig) != (size, digest):
+                        await self._mend(row, part, orig)
+                    return receipt, False
+                await self.thread(_install, part, orig)
+                await self._db.execute(
+                    "INSERT INTO photos (id, session_id, group_id, sha256, bytes, state, seq, "
+                    "taken_at, uploaded_at, uploaded_by) "
+                    "VALUES (?, ?, ?, ?, ?, 'stored', ?, ?, ?, ?)",
+                    (
+                        row.id,
+                        row.session_id,
+                        row.group_id,
+                        digest,
+                        size,
+                        row.seq,
+                        row.taken_at,
+                        utcnow(),
+                        row.uploaded_by,
+                    ),
+                )
+                return receipt, True
+        except (OSError, sqlite3.OperationalError) as exc:
+            if _full(exc):
+                raise _server_full() from None
+            raise
+        finally:
+            part.unlink(missing_ok=True)  # already gone once it was renamed into place
+
+    async def _mend(self, row: NewPhoto, part: Path, orig: Path) -> None:
+        log.warning("original of photo %s was missing or damaged; replaced from a retry", row.id)
+        await self.thread(_install, part, orig)
+        # Pictures made from the damaged file are not to be trusted: make them again.
+        for kind in ("view", "thumb"):
+            await self.thread(self.path(row, kind).unlink, True)
+        await self._db.execute(
+            "UPDATE photos SET state = 'stored', width = NULL, height = NULL WHERE id = ?",
+            (row.id,),
+        )
+
+    @asynccontextmanager
+    async def _lock(self, photo_id: str) -> AsyncIterator[None]:
+        entry = self._locks.setdefault(photo_id, [asyncio.Lock(), 0])
+        entry[1] += 1
+        try:
+            async with entry[0]:
+                yield
+        finally:
+            entry[1] -= 1
+            if entry[1] == 0:
+                del self._locks[photo_id]
+
+    async def read_picture(self, row: PhotoRef, kind: Kind) -> bytes | None:
+        return await self.thread(_read, self.path(row, kind))
+
+
+def _read(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None

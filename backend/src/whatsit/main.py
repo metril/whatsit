@@ -12,10 +12,18 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from whatsit import auth, routes_collections, routes_connections, routes_settings
+from whatsit import (
+    auth,
+    routes_collections,
+    routes_connections,
+    routes_sessions,
+    routes_settings,
+)
 from whatsit.db import Database
 from whatsit.errors import ApiError, install_error_handlers
 from whatsit.memberships import Memberships
+from whatsit.photos import PhotoStore
+from whatsit.pictures import PictureWorker
 from whatsit.secretbox import SecretBox
 from whatsit.session import SessionMiddleware
 from whatsit.settings import SettingsStore
@@ -120,6 +128,7 @@ def _include_routers(app: FastAPI, extra: Sequence[APIRouter]) -> None:
     app.include_router(routes_settings.router)
     app.include_router(routes_connections.router)
     app.include_router(routes_collections.router)
+    app.include_router(routes_sessions.router)
     for router in extra:
         app.include_router(router)
 
@@ -142,6 +151,9 @@ def create_app(
             app.state.box = box
             app.state.settings = await SettingsStore.load(db, box)
             app.state.memberships = Memberships(db, box, app.state.settings)
+            app.state.photos = PhotoStore(db, data_dir / "photos")
+            app.state.pictures = PictureWorker(db, app.state.photos)
+            await app.state.photos.recover()
             if not app.state.settings.get().session_secret:
                 await app.state.settings.update_internal(
                     {"session_secret": secrets.token_urlsafe(48)}
@@ -149,7 +161,12 @@ def create_app(
             app.state.setup = auth.SetupState()
             if not app.state.settings.get().oidc_active:
                 log.info("Setup code: %s", app.state.setup.code)
-            yield
+            await app.state.pictures.start()
+            try:
+                yield
+            finally:
+                await app.state.pictures.stop()
+                await app.state.photos.close()
         finally:
             await db.close()
 
