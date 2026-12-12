@@ -170,7 +170,10 @@ async def test_check_counts_towards_the_limit(rig, fake, data_dir):
     await db.close()
     assert len(rows) == 3 and {r["task"] for r in rows} == {"Photo check"}
     assert all(r["state"] == "settled" and r["cost_micro"] > 0 for r in rows)
-    assert model(results(rig))["cost"]["real_usd"] > 0
+    cost = model(results(rig))["cost"]
+    assert cost["real_usd"] > 0
+    assert model(results(rig))["photos"] == 4 and model(results(rig))["groups"] == 3
+    assert cost["per_photo_usd"] == pytest.approx(cost["real_usd"] / 4)  # photos, not groups
     # a limit already used up stops the calls, and the check says why
     await seed(data_dir, monthly_limit_usd=0.0001)
     fake.calls.clear()
@@ -239,3 +242,21 @@ async def test_cli_runs_the_check(rig, fake, capsys):
     assert await asyncio.to_thread(cli.main, argv) == 0
     assert (out / "report.html").is_file()
     assert cli.parse_args(argv).model == [HAIKU]
+
+
+async def test_blank_answers_are_refused_before_asking(rig, fake):
+    photos = rig[0]
+    answers(photos, "a.jpg,,,,,", "b,,,,,")
+    asked = []
+    with pytest.raises(SystemExit, match="Fill in"):
+        await check(rig, yes=False, ask=lambda q: asked.append(q) or "y")
+    assert not asked and not fake.calls
+
+
+async def test_answers_not_saved_as_utf8_are_explained(rig, fake):
+    (rig[0] / "answers.csv").write_bytes(
+        "photo,name,maker,model,size,quantity\na.jpg,caf\xe9\n".encode("cp1252")
+    )
+    with pytest.raises(SystemExit, match="UTF-8"):
+        await check(rig)
+    assert not fake.calls

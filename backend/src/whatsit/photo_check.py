@@ -10,6 +10,7 @@ import base64
 import csv
 import dataclasses
 import html
+import io
 import json
 import re
 import statistics
@@ -117,32 +118,37 @@ def write_blank_answers(path: Path, groups: list[Group]) -> None:
 def read_answers(path: Path, groups: list[Group]) -> dict[str, list[Answer]]:
     known = {g.name for g in groups}
     out: dict[str, list[Answer]] = {g.name: [] for g in groups}
-    with path.open(newline="", encoding="utf-8-sig") as fh:
-        reader = csv.DictReader(fh)
-        if reader.fieldnames != COLUMNS:
-            raise SystemExit(f"{path} must start with the columns {','.join(COLUMNS)}.")
-        for n, row in enumerate(reader, 2):
-            photo, name = (row["photo"] or "").strip(), (row["name"] or "").strip()
-            if not photo and not name:
-                continue
-            if photo not in known:
-                raise SystemExit(f"{path} line {n}: no photo or folder called {photo!r}.")
-            if not name:
-                continue  # a row left blank: nothing to find in this photo yet
-            try:
-                quantity = int((row["quantity"] or "").strip() or 1)
-            except ValueError:
-                raise SystemExit(f"{path} line {n}: quantity must be a whole number.") from None
-            names = [a.strip() for a in name.split("|") if a.strip()]
-            out[photo].append(
-                Answer(
-                    names,
-                    (row["maker"] or "").strip(),
-                    (row["model"] or "").strip(),
-                    (row["size"] or "").strip(),
-                    quantity,
-                )  # fmt: skip
-            )
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        raise SystemExit(f"{path} must be saved as a UTF-8 CSV file.") from None
+    reader = csv.DictReader(io.StringIO(text, newline=""))
+    if reader.fieldnames != COLUMNS:
+        raise SystemExit(f"{path} must start with the columns {','.join(COLUMNS)}.")
+    for n, row in enumerate(reader, 2):
+        photo, name = (row["photo"] or "").strip(), (row["name"] or "").strip()
+        if not photo and not name:
+            continue
+        if photo not in known:
+            raise SystemExit(f"{path} line {n}: no photo or folder called {photo!r}.")
+        if not name:
+            continue  # a row left blank: nothing to find in this photo yet
+        try:
+            quantity = int((row["quantity"] or "").strip() or 1)
+        except ValueError:
+            raise SystemExit(f"{path} line {n}: quantity must be a whole number.") from None
+        names = [a.strip() for a in name.split("|") if a.strip()]
+        out[photo].append(
+            Answer(
+                names,
+                (row["maker"] or "").strip(),
+                (row["model"] or "").strip(),
+                (row["size"] or "").strip(),
+                quantity,
+            )  # fmt: skip
+        )
+    if not any(out.values()):
+        raise SystemExit(f"Fill in {path} first: no photo has a name yet.")
     return out
 
 
@@ -292,7 +298,9 @@ def score_group(expected: list[Answer], seen: list[tuple[str, Item]]) -> Counter
     return c
 
 
-def summarise(provider: Provider, runs: list[GroupRun], answers, cost: tuple[int, bool]) -> dict:
+def summarise(
+    provider: Provider, runs: list[GroupRun], answers, cost: tuple[int, bool], files: dict[str, int]
+) -> dict:
     c: Counter = Counter()
     errors: Counter = Counter()
     times = []
@@ -305,7 +313,8 @@ def summarise(provider: Provider, runs: list[GroupRun], answers, cost: tuple[int
     if not any(run.error is None for run in runs):
         times = []
     micro_cost, priced = cost
-    per_photo = micro_cost / 1e6 / len(runs) if runs and priced else None
+    sent = sum(files[r.name] for r in runs if r.error != "unreadable_photo")
+    per_photo = micro_cost / 1e6 / sent if sent and priced else None
     median = round(statistics.median(times)) if times else None
 
     def size(when: str) -> dict:
@@ -317,7 +326,8 @@ def summarise(provider: Provider, runs: list[GroupRun], answers, cost: tuple[int
     summary = {
         "provider": provider.name,
         "model": provider.model,
-        "photos": len(runs),
+        "photos": sum(files[r.name] for r in runs),
+        "groups": len(runs),
         "items": {k: c[k] for k in ("expected", "found", "missed", "extra")},
         "names_right": c["names_right"],
         "makers": trio("maker"),
@@ -460,8 +470,9 @@ async def _run_checked(db, store, groups, answers, photos, out, models, yes, ask
         *(run_model(Ai(spending, store, provider_for=lambda _v, p=p: p), loaded) for p in providers)
     )
     paid = await spent(db, row["m"])
+    files = {g.name: len(g.files) for g in groups}
     summaries = [
-        summarise(p, runs, answers, paid.get((p.name, p.model), (0, True)))
+        summarise(p, runs, answers, paid.get((p.name, p.model), (0, True)), files)
         for p, runs in zip(providers, all_runs, strict=True)
     ]
     try:
