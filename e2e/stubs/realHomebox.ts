@@ -26,6 +26,8 @@ export interface RealHomebox {
   b: RealPerson;
   /** Another person with a collection and a key of their own, so that a test can use one nobody else touches. */
   newPerson: (who: string) => Promise<RealPerson>;
+  /** A second key for a person already made (Homebox limits how many people can register), so that a test can delete one nobody else uses. */
+  newKey: (who: RealPerson) => Promise<RealPerson>;
   /** Deletes a person's key, as they would in Homebox. */
   deleteKey: (who: RealPerson) => Promise<void>;
   stop: () => Promise<void>;
@@ -51,7 +53,13 @@ async function call(base: string, method: string, path: string, init: { bearer?:
     headers["content-type"] = "application/x-www-form-urlencoded";
     body = new URLSearchParams(init.form).toString();
   }
-  const res = await fetch(`${base}/api/v1${path}`, { method, headers, body });
+  // Homebox limits how fast people can register and sign in: when it says so, wait for the limit to lift.
+  const deadline = Date.now() + 120_000;
+  let res = await fetch(`${base}/api/v1${path}`, { method, headers, body });
+  while (res.status === 429 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 2000));
+    res = await fetch(`${base}/api/v1${path}`, { method, headers, body });
+  }
   const text = await res.text();
   if (!res.ok) throw new Error(`Homebox ${method} ${path} answered ${res.status}: ${text.slice(0, 200)}`);
   return text ? (JSON.parse(text) as unknown) : undefined;
@@ -98,6 +106,10 @@ export async function startRealHomebox(): Promise<RealHomebox> {
       a,
       b,
       newPerson: person,
+      newKey: async (who) => {
+        const made = (await call(url, "POST", "/users/self/api-keys", { bearer: who.bearer, json: { name: "whatsit-e2e-extra" } })) as { id: string; token: string };
+        return { ...who, key: made.token, keyId: made.id };
+      },
       deleteKey: async (who) => {
         const r = await fetch(`${url}/api/v1/users/self/api-keys/${who.keyId}`, { method: "DELETE", headers: { authorization: who.bearer } });
         if (!r.ok) throw new Error(`Homebox did not delete the key: ${r.status}`);

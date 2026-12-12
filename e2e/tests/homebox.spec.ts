@@ -19,7 +19,7 @@ interface Entity {
 
 test("whatsit and the real Homebox agree on collections, places and keys @contract", async ({ page, env, browser, realHomebox: hb }) => {
   test.setTimeout(180_000);
-  const me = await hb.newPerson("Cleo"); // not the worker-shared person: this test deletes her key
+  const me = await hb.newKey(hb.a); // a key of its own: this test deletes it, and the worker-shared one must stay
   const raw = async (key: string, path: string, tenant?: string, init: RequestInit = {}) =>
     fetch(`${hb.url}/api/v1${path}`, { ...init, headers: { authorization: `Bearer ${key}`, ...(tenant ? { "x-tenant": tenant } : {}), ...init.headers } });
 
