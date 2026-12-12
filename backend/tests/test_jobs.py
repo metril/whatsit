@@ -865,3 +865,18 @@ async def test_a_job_due_while_the_loop_looks_ahead_is_not_slept_through(make):
     looked = w.clock()  # what the tick sees: the job is not due yet
     w.clock.advance(0.02)  # by the look ahead it is
     assert await w.jobs._delay(looked) <= 0.1
+
+
+async def test_an_unreadable_photo_never_leaves_a_group_waiting(make):
+    w = await make(Fake())
+    lone = await w.group()
+    await w.photo(lone, state="unreadable")
+    mixed = await w.group()
+    await w.photo(mixed)
+    await w.photo(mixed, state="unreadable")
+    pending = await w.group()
+    await w.photo(pending, state="stored")
+    view = await w.drafts()
+    assert lone not in view.groups  # nothing in it can be read
+    assert view.groups[mixed].state == "unread"
+    assert view.groups[pending].state == "waiting"  # still being made ready

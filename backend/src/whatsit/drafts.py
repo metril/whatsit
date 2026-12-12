@@ -67,7 +67,7 @@ async def drafts_view(db: Database, jobs, session: SessionRow) -> DraftsOut:
             gone.add(p["id"])
         elif p["state"] == "ready":
             ready.setdefault(p["group_id"], []).append(p)
-        else:
+        elif p["state"] == "stored":  # still being made ready; an unreadable one never will be
             unready.add(p["group_id"])
     job_rows: dict[str, list[Any]] = {}
     for j in await db.fetchall(
