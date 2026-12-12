@@ -161,7 +161,7 @@ export const api = {
   removePhoto: (pid: string) => request<void>("DELETE", `/photos/${enc(pid)}`),
   restorePhoto: (pid: string) => request<void>("POST", `/photos/${enc(pid)}/restore`),
   aiStatus: () => request<AiStatus>("GET", "/ai/status"),
-  drafts: (sid: string) => request<DraftsOut>("GET", `/sessions/${enc(sid)}/drafts`),
+  drafts: (sid: string, quiet = false) => request<DraftsOut>("GET", `/sessions/${enc(sid)}/drafts`, undefined, { quiet }),
   recogniseGroup: (gid: string) => request<void>("POST", `/groups/${enc(gid)}/recognise`),
   recogniseSession: (sid: string) => request<void>("POST", `/sessions/${enc(sid)}/recognise`),
   handDraft: (gid: string, body: { name: string; quantity: number }) => request<Draft>("POST", `/groups/${enc(gid)}/drafts`, body),

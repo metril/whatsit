@@ -51,12 +51,14 @@ export const resultsPending = (d: DraftsOut | undefined) => Object.values(d?.gro
  * What the AI found, a request of its own: photos never wait for it and it never waits for photos.
  * It goes on while the session is open or a group is still being read, even after the session is finished.
  * `lenient`: the session may not be on the server yet (the shoot screen), so a 404 is tried again.
+ * `quiet`: a refusal never changes sign-in state, and it is never retried (the shoot screen).
  */
-export const useDrafts = (sessionId: string, opts: { finished?: boolean; enabled?: boolean; lenient?: boolean } = {}) =>
+export const useDrafts = (sessionId: string, opts: { finished?: boolean; enabled?: boolean; lenient?: boolean; quiet?: boolean } = {}) =>
   useQuery({
     queryKey: ["drafts", sessionId],
-    queryFn: () => api.drafts(sessionId),
+    queryFn: () => api.drafts(sessionId, opts.quiet),
     enabled: opts.enabled ?? true,
+    retry: false,
     refetchInterval: (q) => {
       const e = q.state.error;
       if (e instanceof ApiError && (e.status === 401 || (e.status === 404 && !opts.lenient))) return false;

@@ -2,6 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { hooks } from "../api/client.ts";
 import { sheetPoll } from "../api/query.ts";
 import { CAMERA_KEY } from "../capture/camera.ts";
 import { outbox } from "../capture/outbox.ts";
@@ -142,6 +143,23 @@ describe("the shoot screen", () => {
     await waitFor(() => expect(asked.n).toBeGreaterThan(0)); // it was asked, and never answered
     expect(screen.getByRole("button", { name: /Done/ })).toHaveTextContent("Done (6)");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument(); // no AI errors, banners or spinners here
+  });
+
+  it("a refused results request does not sign anyone out", async () => {
+    fakeCamera();
+    hung();
+    sheetPoll.ms = 20;
+    const asked = results(() => HttpResponse.json({ error: { code: "unauthorised", message: "no" } }, { status: 401 }));
+    const user = userEvent.setup();
+    renderApp("/shoot");
+    const out = vi.fn();
+    hooks.onUnauthorized = out;
+    await screen.findByLabelText("Camera");
+    await waitFor(() => expect(isOff(shutter())).toBe(false));
+    await press(user);
+    await total(1);
+    await waitFor(() => expect(asked.n).toBeGreaterThan(0));
+    expect(out).not.toHaveBeenCalled();
   });
 
   it("tray shows the name when it arrives", async () => {

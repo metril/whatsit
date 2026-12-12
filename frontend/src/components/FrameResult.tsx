@@ -49,12 +49,10 @@ function Status({ ai, drafts, canRead, onRead, onHand }: ResultProps & { ai: Gro
   const both = (text: string) => (
     <>
       <p>{text}</p>
-      {canRead && (
-        <div className="fr-actions">
-          <Button onClick={onRead}>Try again</Button>
-          <Button onClick={onHand}>Fill in by hand</Button>
-        </div>
-      )}
+      <div className="fr-actions">
+        {canRead && <Button onClick={onRead}>Try again</Button>}
+        <Button onClick={onHand}>Fill in by hand</Button>
+      </div>
     </>
   );
   switch (ai.state) {

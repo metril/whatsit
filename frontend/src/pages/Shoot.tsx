@@ -158,7 +158,7 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
   const [frames, setFrames] = useState<Frame[]>([]);
   const [count, setCount] = useState(0);
   // Names found by the AI, shown under the tray. A request of its own: no retries, and nothing here ever waits for it or says it failed.
-  const found = useDrafts(sessionId, { enabled: count > 0, lenient: true });
+  const found = useDrafts(sessionId, { enabled: count > 0, lenient: true, quiet: true });
   const named = useMemo(() => {
     const first = new Map<string, string>();
     for (const d of found.data?.drafts ?? []) if (!first.has(d.group_id)) first.set(d.group_id, d.name);

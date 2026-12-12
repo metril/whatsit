@@ -519,4 +519,15 @@ describe("results on the contact sheet", () => {
     expect(screen.queryByRole("button", { name: /^Read/ })).not.toBeInTheDocument();
     expect(screen.queryByText(/of 2 read/)).not.toBeInTheDocument();
   });
+
+  it("with AI off a failed or empty group can still be filled in by hand", async () => {
+    const b = fakeBackend();
+    b.aiStatus = { on: false, provider: null, sends: b.aiStatus.sends, paused: { reason: "ai_off", message: "AI isn't set up, so photos aren't read. Your photos are safe." } };
+    const s = fakeSessions([group(1, [1]), group(2, [2])]);
+    s.ai.groups = { [gid(1)]: groupAi("failed", { message: "This couldn't be read." }), [gid(2)]: groupAi("done") };
+    open();
+    expect(await screen.findByText("Nothing found")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Fill in by hand" })).toHaveLength(2);
+  });
 });
