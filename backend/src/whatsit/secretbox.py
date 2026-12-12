@@ -1,8 +1,9 @@
 import contextlib
 import os
+import tempfile
 from pathlib import Path
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 
 KEY_FILE = "secret.key"
 
@@ -22,18 +23,45 @@ class SecretBox:
                     f"Restore {KEY_FILE} from a backup; a new key would make them unreadable."
                 )
             cls._create(path)
-        return cls(path.read_bytes().strip())
+        try:
+            return cls(path.read_bytes().strip())
+        except ValueError:
+            raise RuntimeError(
+                f"{path} is empty or not a valid key. Restore {KEY_FILE} from a backup."
+            ) from None
 
     @staticmethod
     def _create(path: Path) -> None:
-        # O_EXCL + mode: never readable by others, and never overwrites a concurrent writer's key.
-        with contextlib.suppress(FileExistsError):
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        # Write and fsync a private temp file, then link it into place: the key file never
+        # exists half-written, and an existing key is never overwritten.
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{KEY_FILE}.")
+        try:
             with os.fdopen(fd, "wb") as f:
                 f.write(Fernet.generate_key())
+                f.flush()
+                os.fsync(f.fileno())
+            with contextlib.suppress(FileExistsError):
+                os.link(tmp, path)
+        finally:
+            os.unlink(tmp)
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
 
     def encrypt(self, plaintext: str) -> str:
         return self._fernet.encrypt(plaintext.encode()).decode()
 
     def decrypt(self, token: str) -> str:
         return self._fernet.decrypt(token.encode()).decode()
+
+    def verify(self, token: str) -> None:
+        """Raise if this key cannot read a value already stored in the database."""
+        try:
+            self.decrypt(token)
+        except InvalidToken:
+            raise RuntimeError(
+                f"{KEY_FILE} cannot decrypt values stored in the database. "
+                f"It is not the key they were encrypted with; restore the original {KEY_FILE}."
+            ) from None

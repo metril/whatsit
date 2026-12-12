@@ -1,39 +1,55 @@
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 Provider = Literal["anthropic", "openai", "gemini", "ollama", "openai_compat"]
 
 
-def clean_url(value: str | None) -> str | None:
+def check_url(value: str | None) -> str | None:
+    # Messages must never include the value: it ends up in API responses and logs.
     if value is None:
         return None
     parts = urlsplit(value)
     if parts.scheme not in ("http", "https") or not parts.netloc or any(c.isspace() for c in value):
         raise ValueError("must be an http(s) URL, e.g. https://example.com")
-    return value.rstrip("/")
+    return value
+
+
+def clean_url(value: str | None) -> str | None:
+    value = check_url(value)
+    return value.rstrip("/") if value else value
+
+
+def _not_blank(value: str | None) -> str | None:
+    if value is not None and not value.strip():
+        raise ValueError("must not be blank; send null to clear")
+    return value
+
+
+# Secret fields: never shown in a repr, and a blank value is an error (only null clears).
+Secret = Annotated[str | None, Field(repr=False), AfterValidator(_not_blank)]
 
 
 class SettingsIn(BaseModel):
     """What the settings API may change. null clears; unknown keys are rejected."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     public_url: str | None = None
     homebox_url: str | None = None
     paperless_url: str | None = None
     labelmaker_url: str | None = None
-    labelmaker_key: str | None = None
+    labelmaker_key: Secret = None
     ai_provider: Provider | None = None
     ai_model: str | None = None
     monthly_limit_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
-    anthropic_key: str | None = None
-    openai_key: str | None = None
-    gemini_key: str | None = None
+    anthropic_key: Secret = None
+    openai_key: Secret = None
+    gemini_key: Secret = None
     ollama_url: str | None = None
     compat_url: str | None = None
-    compat_key: str | None = None
+    compat_key: Secret = None
 
     @field_validator(
         "public_url", "homebox_url", "paperless_url", "labelmaker_url", "ollama_url", "compat_url"
@@ -48,12 +64,13 @@ class InternalSettingsIn(SettingsIn):
 
     oidc_issuer: str | None = None
     oidc_client_id: str | None = None
-    oidc_client_secret: str | None = None
+    oidc_client_secret: Secret = None
     oidc_admin_group: str | None = None
     oidc_active: bool | None = None
-    session_secret: str | None = None
+    session_secret: Secret = None
 
     @field_validator("oidc_issuer")
     @classmethod
     def _issuer(cls, value: str | None) -> str | None:
-        return clean_url(value)
+        # Kept exactly as entered: OIDC compares issuers exactly, and some end in a slash.
+        return check_url(value)

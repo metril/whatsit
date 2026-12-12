@@ -1,9 +1,11 @@
+import traceback
+
 import pytest
-from pydantic import ValidationError
 
 from whatsit.db import Database
+from whatsit.errors import ApiError
 from whatsit.secretbox import SecretBox
-from whatsit.settings import SettingsStore
+from whatsit.settings import SECRET_KEYS, SettingsStore
 
 
 @pytest.fixture
@@ -15,25 +17,29 @@ async def store(tmp_path):
 
 async def test_update_is_all_or_nothing(store):
     await store.update({"ai_model": "m1"})
-    with pytest.raises(ValidationError):
+    with pytest.raises(ApiError):
         await store.update({"ai_model": "m2", "homebox_url": "ftp://nope"})
     assert store.get().ai_model == "m1"
 
 
 async def test_unknown_setting_rejected(store):
-    with pytest.raises(ValidationError):
+    with pytest.raises(ApiError):
         await store.update({"nonsense": 1})
 
 
 async def test_public_update_refuses_oidc_and_session_fields(store):
     for key in ("oidc_issuer", "oidc_client_secret", "oidc_active", "session_secret"):
-        with pytest.raises(ValidationError):
+        with pytest.raises(ApiError):
             await store.update({key: "x"})
     await store.update_internal(
         {"oidc_issuer": "https://id.example.com/", "oidc_active": True, "session_secret": "s"}
     )
     v = store.get()
-    assert (v.oidc_issuer, v.oidc_active, v.session_secret) == ("https://id.example.com", True, "s")
+    assert (v.oidc_issuer, v.oidc_active, v.session_secret) == (
+        "https://id.example.com/",
+        True,
+        "s",
+    )
 
 
 async def test_null_clears(store):
@@ -54,12 +60,48 @@ async def test_urls_are_http_and_lose_trailing_slash(store):
     await store.update({"homebox_url": "https://h.example.com/base//"})
     assert store.get().homebox_url == "https://h.example.com/base"
     for bad in ("ftp://x.example.com", "javascript:alert(1)", "https://", "example.com", ""):
-        with pytest.raises(ValidationError):
+        with pytest.raises(ApiError):
             await store.update({"paperless_url": bad})
 
 
 async def test_monthly_limit_must_not_be_negative(store):
-    with pytest.raises(ValidationError):
+    with pytest.raises(ApiError):
         await store.update({"monthly_limit_usd": -1})
     await store.update({"monthly_limit_usd": 0})
     assert store.get().monthly_limit_usd == 0
+
+
+async def test_issuer_keeps_trailing_slash_other_urls_lose_it(store):
+    await store.update_internal({"oidc_issuer": "https://id.example.com/app/"})
+    assert store.get().oidc_issuer == "https://id.example.com/app/"
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+async def test_blank_secret_rejected_only_null_clears(store, blank):
+    for key in sorted(SECRET_KEYS):
+        with pytest.raises(ApiError):
+            await store.update_internal({key: blank})
+
+
+async def test_validation_error_names_field_not_input(store):
+    with pytest.raises(ApiError) as ei:
+        await store.update({"homebox_url": "ftp://leakme.example.com", "labelmaker_key": " "})
+    assert ei.value.status == 422 and ei.value.code == "validation_error"
+    assert "homebox_url" in ei.value.message and "labelmaker_key" in ei.value.message
+    assert "leakme" not in ei.value.message
+    assert ei.value.__suppress_context__
+    assert ei.value.__cause__ is None
+    assert "leakme" not in "".join(traceback.format_exception_only(ei.value))
+
+
+async def test_secrets_hidden_from_repr(store):
+    await store.update({"anthropic_key": "topsecret1", "ai_model": "m"})
+    await store.update_internal({"session_secret": "topsecret2"})
+    v = store.get()
+    for text in (repr(v), str(v)):
+        assert "topsecret" not in text and "ai_model='m'" in text
+
+
+def test_secret_keys_come_from_field_metadata():
+    assert {"session_secret", "oidc_client_secret", "labelmaker_key"} <= SECRET_KEYS
+    assert "oidc_issuer" not in SECRET_KEYS

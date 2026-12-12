@@ -1,21 +1,18 @@
 import json
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
+from typing import Any
+
+from pydantic import ValidationError
 
 from whatsit.db import Database
+from whatsit.errors import ApiError, describe_errors
 from whatsit.schemas import InternalSettingsIn, SettingsIn
 from whatsit.secretbox import SecretBox
 
-SECRET_KEYS = frozenset(
-    {
-        "labelmaker_key",
-        "anthropic_key",
-        "openai_key",
-        "gemini_key",
-        "compat_key",
-        "oidc_client_secret",
-        "session_secret",
-    }
-)
+
+def _secret() -> Any:
+    # repr=False keeps it out of logs and tracebacks; the metadata decides encryption in the table.
+    return field(default=None, repr=False, metadata={"secret": True})
 
 
 @dataclass(frozen=True)
@@ -24,24 +21,25 @@ class SettingsValues:
     homebox_url: str | None = None
     paperless_url: str | None = None
     labelmaker_url: str | None = None
-    labelmaker_key: str | None = None
+    labelmaker_key: str | None = _secret()
     ai_provider: str | None = None
     ai_model: str | None = None
     monthly_limit_usd: float | None = None
-    anthropic_key: str | None = None
-    openai_key: str | None = None
-    gemini_key: str | None = None
+    anthropic_key: str | None = _secret()
+    openai_key: str | None = _secret()
+    gemini_key: str | None = _secret()
     ollama_url: str | None = None
     compat_url: str | None = None
-    compat_key: str | None = None
+    compat_key: str | None = _secret()
     oidc_issuer: str | None = None
     oidc_client_id: str | None = None
-    oidc_client_secret: str | None = None
+    oidc_client_secret: str | None = _secret()
     oidc_admin_group: str | None = None
     oidc_active: bool | None = None
-    session_secret: str | None = None
+    session_secret: str | None = _secret()
 
 
+SECRET_KEYS = frozenset(f.name for f in fields(SettingsValues) if f.metadata.get("secret"))
 _KNOWN = {f.name for f in fields(SettingsValues)}
 
 
@@ -68,11 +66,18 @@ class SettingsStore:
 
     async def update(self, changes: dict[str, object]) -> None:
         """Public path (settings API): oidc_* and session_secret are rejected as unknown."""
-        await self._write(SettingsIn.model_validate(changes))
+        await self._write(self._parse(SettingsIn, changes))
 
     async def update_internal(self, changes: dict[str, object]) -> None:
         """Auth flow only: update() plus oidc_* and session_secret."""
-        await self._write(InternalSettingsIn.model_validate(changes))
+        await self._write(self._parse(InternalSettingsIn, changes))
+
+    @staticmethod
+    def _parse[M: SettingsIn](model: type[M], changes: dict[str, object]) -> M:
+        try:
+            return model.model_validate(changes)
+        except ValidationError as exc:
+            raise ApiError(422, "validation_error", describe_errors(exc.errors())) from None
 
     async def _write(self, parsed: SettingsIn) -> None:
         # Validation already passed for every key; now write all in one transaction.

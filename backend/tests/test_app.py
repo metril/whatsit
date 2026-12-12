@@ -1,11 +1,10 @@
 import pytest
+from cryptography.fernet import Fernet
+from fastapi import APIRouter, Request
 
+from whatsit.db import Database
 from whatsit.main import create_app
-
-
-def _first(app):
-    # Routes added after create_app sit behind the catch-alls; move the newest to the front.
-    app.router.routes.insert(0, app.router.routes.pop())
+from whatsit.secretbox import SecretBox
 
 
 async def test_health(make_client):
@@ -32,33 +31,106 @@ async def test_unknown_api_path_is_json_404(make_client, static_dir, with_spa):
         assert r.json() == {"error": {"code": "not_found", "message": "Not found"}}
 
 
-async def test_validation_error_uses_error_shape(make_client):
-    _, c = await make_client()
-    app, c = await make_client()
+def _routes():
+    r = APIRouter()
 
-    @app.get("/api/v1/_needs_int")
+    @r.get("/api/v1/_needs_int")
     async def needs_int(n: int):
         return n
 
-    _first(app)
-
-    r = await c.get("/api/v1/_needs_int", params={"n": "abc"})
-    assert r.status_code == 422
-    assert r.json()["error"]["code"] == "validation_error"
-
-
-async def test_unhandled_exception_does_not_leak(make_client):
-    app, c = await make_client()
-
-    @app.get("/api/v1/_boom")
+    @r.get("/api/v1/_boom")
     async def boom():
         raise RuntimeError("secret detail /etc/passwd")
 
-    _first(app)
+    @r.post("/api/v1/_set")
+    async def set_(request: Request):
+        await request.app.state.settings.update(await request.json())
 
+    return r
+
+
+async def test_validation_error_uses_error_shape(make_client):
+    _, c = await make_client(routers=[_routes()])
+    r = await c.get("/api/v1/_needs_int", params={"n": "abc"})
+    assert r.status_code == 422
+    err = r.json()["error"]
+    assert err["code"] == "validation_error"
+    assert "n:" in err["message"] and "integer" in err["message"] and "abc" not in err["message"]
+
+
+async def test_unhandled_exception_does_not_leak(make_client):
+    _, c = await make_client(routers=[_routes()])
     r = await c.get("/api/v1/_boom")
     assert r.status_code == 500
     assert r.json() == {"error": {"code": "internal_error", "message": "Internal server error"}}
+
+
+async def test_settings_validation_leaks_neither_to_client_nor_log(make_client, caplog):
+    caplog.set_level("DEBUG")
+    _, c = await make_client(routers=[_routes()])
+    r = await c.post("/api/v1/_set", json={"homebox_url": "ftp://leakme.example.com"})
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "validation_error"
+    assert "homebox_url" in r.json()["error"]["message"]
+    assert "leakme" not in r.text and "leakme" not in caplog.text
+
+
+async def test_unknown_api_head_and_bare_api_are_json_404(make_client, static_dir):
+    _, c = await make_client(static_dir)
+    for method, path in [
+        ("HEAD", "/api/v1/nope"),
+        ("GET", "/api"),
+        ("GET", "/api/"),
+        ("HEAD", "/api"),
+    ]:
+        r = await c.request(method, path)
+        assert r.status_code == 404, (method, path)
+        assert "spa" not in r.text
+    assert (await c.get("/api")).json()["error"]["code"] == "not_found"
+
+
+async def test_extra_routers_win_over_catch_alls(make_client, static_dir):
+    _, c = await make_client(static_dir, routers=[_routes()])
+    assert (await c.get("/api/v1/_needs_int", params={"n": 3})).json() == 3
+
+
+async def _seed(data_dir, *, setting=False, user_token=False, key=True):
+    db = await Database.open(data_dir / "whatsit.db")
+    box = SecretBox.open(data_dir, has_secrets=False)
+    if setting:
+        await db.execute(
+            "INSERT INTO settings (key, value, encrypted) VALUES ('anthropic_key', ?, 1)",
+            (box.encrypt("k"),),
+        )
+    if user_token:
+        await db.execute(
+            "INSERT INTO users (issuer, subject, name, homebox_token, created_at) "
+            "VALUES ('i', 's', 'n', ?, 't')",
+            (box.encrypt("tok"),),
+        )
+    await db.close()
+    return box
+
+
+@pytest.mark.parametrize("where", ["setting", "user_token"])
+async def test_missing_key_detected_from_settings_and_from_user_tokens(data_dir, where):
+    await _seed(data_dir, **{where: True})
+    (data_dir / "secret.key").unlink()
+    app = create_app(data_dir=data_dir, static_dir=None)
+    with pytest.raises(RuntimeError, match="secret.key"):
+        async with app.router.lifespan_context(app):
+            pass
+    assert not (data_dir / "secret.key").exists()
+
+
+@pytest.mark.parametrize("where", ["setting", "user_token"])
+async def test_wrong_key_stops_startup(data_dir, where):
+    await _seed(data_dir, **{where: True})
+    (data_dir / "secret.key").write_bytes(Fernet.generate_key())
+    app = create_app(data_dir=data_dir, static_dir=None)
+    with pytest.raises(RuntimeError, match="secret.key"):
+        async with app.router.lifespan_context(app):
+            pass
 
 
 async def test_spa_deep_link_serves_index(make_client, static_dir):

@@ -36,3 +36,28 @@ async def test_secret_is_not_plaintext_in_db_file(tmp_path):
     assert b"a.example.com" in raw  # proves we looked at the right bytes
     assert b"plain-secret-xyz" not in raw
     await db.close()
+
+
+def test_creation_leaves_no_temp_files(tmp_path):
+    SecretBox.open(tmp_path, has_secrets=False)
+    assert [p.name for p in tmp_path.iterdir()] == ["secret.key"]
+
+
+@pytest.mark.parametrize("content", [b"", b"  \n", b"not-a-fernet-key"])
+def test_empty_or_malformed_key_stops_startup(tmp_path, content):
+    (tmp_path / "secret.key").write_bytes(content)
+    with pytest.raises(RuntimeError, match="secret.key"):
+        SecretBox.open(tmp_path, has_secrets=False)
+
+
+def test_verify_detects_wrong_key(tmp_path):
+    a = (
+        SecretBox.open(tmp_path / "a", has_secrets=False)
+        if (tmp_path / "a").mkdir() is None
+        else None
+    )
+    (tmp_path / "b").mkdir()
+    b = SecretBox.open(tmp_path / "b", has_secrets=False)
+    a.verify(a.encrypt("x"))
+    with pytest.raises(RuntimeError, match="secret.key"):
+        b.verify(a.encrypt("x"))

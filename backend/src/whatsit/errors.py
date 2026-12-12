@@ -1,4 +1,6 @@
 import logging
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -14,6 +16,15 @@ class ApiError(Exception):
         self.status = status
         self.code = code
         self.message = message
+
+
+def describe_errors(errors: Sequence[Mapping[str, Any]]) -> str:
+    """Field and reason only: the submitted value may be a secret, so it is never echoed."""
+    parts = []
+    for e in errors:
+        loc = [str(p) for p in e["loc"] if p not in ("body", "query", "path")]
+        parts.append(f"{'.'.join(loc) or 'request'}: {e['msg']}")
+    return "; ".join(parts)
 
 
 def _body(status: int, code: str, message: str) -> JSONResponse:
@@ -33,8 +44,7 @@ def install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:
-        fields = ", ".join(".".join(str(p) for p in e["loc"][1:]) or "body" for e in exc.errors())
-        return _body(422, "validation_error", f"Invalid request: {fields}")
+        return _body(422, "validation_error", describe_errors(exc.errors()))
 
     @app.exception_handler(Exception)
     async def _unhandled(_: Request, exc: Exception) -> JSONResponse:

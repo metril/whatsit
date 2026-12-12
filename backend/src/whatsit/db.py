@@ -1,5 +1,7 @@
 import asyncio
 import re
+import sqlite3
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -14,6 +16,29 @@ def utcnow() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
 
 
+async def _transaction(conn: aiosqlite.Connection, work: Callable[[], Awaitable[None]]) -> None:
+    """BEGIN, work and COMMIT as one unit; any failure, including cancellation, rolls back."""
+    try:
+        await conn.execute("BEGIN")
+        await work()
+        await conn.execute("COMMIT")
+    except BaseException:
+        # Always send ROLLBACK, even if BEGIN was cancelled while still queued on the database
+        # thread: operations run in order, so the rollback lands after it. It must finish before
+        # the caller releases its lock, so a cancel here is deferred and re-raised afterwards.
+        rollback = asyncio.ensure_future(conn.execute("ROLLBACK"))
+        while not rollback.done():
+            try:
+                await asyncio.shield(rollback)
+            except asyncio.CancelledError:
+                continue
+            except sqlite3.OperationalError:
+                break
+        if rollback.done() and not rollback.cancelled():
+            rollback.exception()  # "no transaction is active" is expected and ignored
+        raise
+
+
 class Database:
     """One aiosqlite connection in autocommit mode; transactions are always explicit."""
 
@@ -25,14 +50,15 @@ class Database:
     @classmethod
     async def open(cls, path: Path | str, migrations_dir: Path | str | None = None) -> "Database":
         conn = await aiosqlite.connect(str(path), isolation_level=None)
-        conn.row_factory = aiosqlite.Row
-        await conn.execute("PRAGMA journal_mode=WAL")
-        await conn.execute("PRAGMA foreign_keys=ON")
-        await conn.execute("PRAGMA busy_timeout=5000")
-        db = cls(conn)
         try:
+            conn.row_factory = aiosqlite.Row
+            await conn.execute("PRAGMA journal_mode=WAL")
+            await conn.execute("PRAGMA foreign_keys=ON")
+            await conn.execute("PRAGMA busy_timeout=5000")
+            db = cls(conn)
             await db._migrate(Path(migrations_dir) if migrations_dir else _MIGRATIONS_DIR)
-        except Exception:
+        except BaseException:
+            # aiosqlite's thread is non-daemon: a leaked connection hangs the process on exit.
             await conn.close()
             raise
         return db
@@ -57,14 +83,12 @@ class Database:
     async def execute_atomic(self, statements: list[tuple[str, tuple[Any, ...]]]) -> None:
         """Run all statements in one transaction; any failure rolls everything back."""
         async with self._lock:
-            await self._conn.execute("BEGIN")
-            try:
+
+            async def work() -> None:
                 for sql, params in statements:
                     await self._conn.execute(sql, params)
-            except BaseException:
-                await self._conn.execute("ROLLBACK")
-                raise
-            await self._conn.execute("COMMIT")
+
+            await _transaction(self._conn, work)
 
     async def _migrate(self, migrations_dir: Path) -> None:
         await self._conn.execute(
@@ -77,18 +101,17 @@ class Database:
         for version, path in self._discover(migrations_dir):
             if version in applied:
                 continue
-            await self._conn.execute("BEGIN")
-            try:
-                for statement in self._split(path.read_text()):
+            statements = self._split(path.read_text())
+
+            async def work(version=version, statements=statements) -> None:
+                for statement in statements:
                     await self._conn.execute(statement)
                 await self._conn.execute(
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                     (version, utcnow()),
                 )
-            except BaseException:
-                await self._conn.execute("ROLLBACK")
-                raise
-            await self._conn.execute("COMMIT")
+
+            await _transaction(self._conn, work)
 
     @staticmethod
     def _split(sql: str) -> list[str]:

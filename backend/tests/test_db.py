@@ -1,3 +1,8 @@
+import asyncio
+import sqlite3
+import threading
+
+import aiosqlite
 import pytest
 
 from whatsit.db import Database
@@ -34,3 +39,52 @@ async def test_duplicate_migration_version_rejected(tmp_path):
     (mig / "0001_b.sql").write_text("CREATE TABLE b (x);")
     with pytest.raises(ValueError, match="duplicate migration version 1"):
         await Database.open(tmp_path / "t.db", mig)
+
+
+def _connections():
+    return [t for t in threading.enumerate() if isinstance(t, aiosqlite.Connection)]
+
+
+@pytest.mark.parametrize("atomic", [True, False])
+async def test_cancelled_write_does_not_poison_connection(tmp_path, atomic):
+    path = tmp_path / "t.db"
+    db = await Database.open(path)
+    sql = "INSERT INTO settings (key, value, encrypted) VALUES ('a', 'v', 0)"
+    task = asyncio.create_task(db.execute_atomic([(sql, ())]) if atomic else db.execute(sql))
+    await asyncio.sleep(0)  # the task is now waiting on the database thread
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await db.execute("INSERT INTO settings (key, value, encrypted) VALUES ('later', 'v', 0)")
+    await db.execute_atomic(
+        [("INSERT INTO settings (key, value, encrypted) VALUES ('x','v',0)", ())]
+    )
+    await db.close()
+    db = await Database.open(path)
+    keys = {r["key"] for r in await db.fetchall("SELECT key FROM settings")}
+    assert {"later", "x"} <= keys
+    await db.close()
+
+
+async def test_failing_second_statement_rolls_back_first(tmp_path):
+    db = await Database.open(tmp_path / "t.db")
+    with pytest.raises(sqlite3.OperationalError):
+        await db.execute_atomic(
+            [
+                ("INSERT INTO settings (key, value, encrypted) VALUES ('a', 'v', 0)", ()),
+                ("INSERT INTO nope VALUES (1)", ()),
+            ]
+        )
+    assert await db.fetchone("SELECT 1 FROM settings") is None
+    await db.execute("INSERT INTO settings (key, value, encrypted) VALUES ('b', 'v', 0)")
+    await db.close()
+
+
+async def test_opening_a_non_database_file_raises_and_closes(tmp_path):
+    path = tmp_path / "bad.db"
+    path.write_bytes(b"this is not a sqlite database " * 200)
+    before = len(_connections())
+    with pytest.raises(sqlite3.DatabaseError):
+        await asyncio.wait_for(Database.open(path), timeout=5)
+    await asyncio.sleep(0.2)
+    assert len(_connections()) == before
