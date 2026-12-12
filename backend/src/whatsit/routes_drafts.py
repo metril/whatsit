@@ -64,7 +64,7 @@ async def approve_draft(did: UUID, body: RevisionIn, request: Request, user: Cur
 async def approve_sure(sid: UUID, request: Request, user: CurrentUser) -> SureOut:
     row = await require_session(request, sid, user)
     approved, left = await drafts.approve_sure(
-        request.app.state.db, request.app.state.memberships, row, user
+        request.app.state.db, request.app.state.memberships, request.app.state.jobs, row, user
     )
     return SureOut(approved=approved, left=left)
 

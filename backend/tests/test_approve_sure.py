@@ -158,3 +158,18 @@ def test_bulk_approval_goes_through_is_sure():
         n for n in ast.walk(drafts_tree) if isinstance(n, ast.FunctionDef) and n.name == "sure_row"
     )
     assert "is_sure" in {n.id for n in ast.walk(sure_row) if isinstance(n, ast.Name)}
+
+
+async def test_approve_sure_ignores_drafts_the_sheet_hides(hb):
+    """A hand draft in a group whose photos were all removed is not on the sheet, so it is
+    neither approved nor counted in `left`."""
+    sid, gid, pid, _ = await seed(hb)
+    db = hb.app.state.db
+    await db.execute("UPDATE drafts SET state = 'skipped'")
+    hand = await sure_draft(hb, sid, gid, None, name="Hammer")
+    assert (await hb.client.delete(f"/api/v1/photos/{pid}")).is_success
+    shown = (await hb.client.get(f"/api/v1/sessions/{sid}/drafts")).json()["drafts"]
+    assert shown == []
+    r = await sure_all(hb, sid)
+    assert r.json() == {"approved": 0, "left": 0}
+    assert (await draft_row(hb, hand))["state"] == "ready"

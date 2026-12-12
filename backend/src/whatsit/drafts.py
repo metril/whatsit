@@ -444,19 +444,13 @@ def sure_row(draft: DraftRow) -> bool:
 
 
 async def approve_sure(
-    db: Database, memberships, session: SessionRow, user: User
+    db: Database, memberships, jobs, session: SessionRow, user: User
 ) -> tuple[int, int]:
     """Approve every sure draft on the sheet, each only if still as it was read: (approved, left).
     Nothing is sent to Homebox here; the key is checked once, first."""
     await memberships.client(user, session.collection_id)
-    rows = await db.fetchall(
-        "SELECT d.id FROM drafts d JOIN photo_groups g ON g.id = d.group_id "
-        "WHERE d.session_id = ? AND d.state = 'ready' AND (d.job_id IS NULL "
-        "OR d.touched_at IS NOT NULL OR d.job_id = (SELECT j.id FROM jobs j "
-        "WHERE j.group_id = d.group_id AND j.state = 'done' ORDER BY j.created_at DESC, "
-        "j.rowid DESC LIMIT 1)) ORDER BY g.created_at, d.group_id, d.position, d.created_at, d.id",
-        (session.id,),
-    )
+    shown = await drafts_view(db, jobs, session)  # exactly what the sheet shows
+    rows = [{"id": d.id} for d in shown.drafts if d.state == "ready"]
     approved = left = 0
     for r in rows:
         draft = await find_draft(db, r["id"])
