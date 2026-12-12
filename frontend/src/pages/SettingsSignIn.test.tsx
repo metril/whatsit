@@ -178,8 +178,19 @@ describe("Settings: OIDC attempts and hints", () => {
 });
 
 describe("Settings: opened at another address", () => {
-  it("turns Test sign-in off and says where to continue", async () => {
+  it("with sign-in active, says to sign in there", async () => {
     fakeBackend();
+    const origin = vi.spyOn(nav, "origin").mockReturnValue("http://localhost:8000");
+    renderApp("/settings");
+    const si = await section("Sign-in");
+    expect(si.getByText("Open whatsit at https://whatsit.example.com and sign in there.")).toBeInTheDocument();
+    expect(si.queryByText(/restart it for a new setup code/)).not.toBeInTheDocument();
+    origin.mockRestore();
+  });
+
+  it("turns Test sign-in off and says where to continue", async () => {
+    const b = fakeBackend();
+    b.settings.oidc.active = false;
     const origin = vi.spyOn(nav, "origin").mockReturnValue("http://localhost:8000");
     renderApp("/settings");
     const si = await section("Sign-in");

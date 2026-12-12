@@ -31,15 +31,20 @@ async def _transaction(conn: aiosqlite.Connection, work: Callable[[], Awaitable[
         # thread: operations run in order, so the rollback lands after it. It must finish before
         # the caller releases its lock, so a cancel here is deferred and re-raised afterwards.
         rollback = asyncio.ensure_future(conn.execute("ROLLBACK"))
+        cancelled = False
         while not rollback.done():
             try:
                 await asyncio.shield(rollback)
             except asyncio.CancelledError:
+                cancelled = True
                 continue
             except sqlite3.OperationalError:
                 break
         if rollback.done() and not rollback.cancelled():
             rollback.exception()  # "no transaction is active" is expected and ignored
+        if cancelled:
+            # The rollback is done; a cancel that arrived meanwhile wins over the original error.
+            raise asyncio.CancelledError from None
         raise
 
 
@@ -57,6 +62,7 @@ class Database:
         try:
             conn.row_factory = aiosqlite.Row
             await conn.execute("PRAGMA journal_mode=WAL")
+            await conn.execute("PRAGMA synchronous=FULL")  # a confirmed photo survives a power cut
             await conn.execute("PRAGMA foreign_keys=ON")
             await conn.execute("PRAGMA busy_timeout=5000")
             db = cls(conn)
@@ -126,7 +132,43 @@ class Database:
                     (version, utcnow()),
                 )
 
-            await _transaction(self._conn, work)
+            await self._run_migration(work)
+
+    async def _run_migration(self, work: Callable[[], Awaitable[None]]) -> None:
+        """One migration with foreign keys off, so rebuilding a parent table keeps its children.
+
+        The pragma is ignored inside a transaction, so it is set before BEGIN. The check runs
+        before COMMIT: any violation rolls the whole migration back. Foreign keys are switched
+        back on afterwards, whatever happened.
+        """
+        await self._conn.execute("PRAGMA foreign_keys=OFF")
+        try:
+
+            async def checked() -> None:
+                await work()
+                cur = await self._conn.execute("PRAGMA foreign_key_check")
+                if await cur.fetchone():
+                    raise RuntimeError(
+                        "A database upgrade left rows that break a foreign key, so it was "
+                        "rolled back and whatsit will not start. Restore a backup or report this."
+                    )
+
+            await _transaction(self._conn, checked)
+        finally:
+            # Keep trying if cancelled: the connection must never be used with checks off.
+            restore = asyncio.ensure_future(self._conn.execute("PRAGMA foreign_keys=ON"))
+            cancelled = False
+            while not restore.done():
+                try:
+                    await asyncio.shield(restore)
+                except asyncio.CancelledError:
+                    cancelled = True
+                except sqlite3.Error:
+                    break
+            if restore.done() and not restore.cancelled():
+                restore.exception()
+            if cancelled:
+                raise asyncio.CancelledError from None
 
     @staticmethod
     def _split(sql: str) -> list[str]:

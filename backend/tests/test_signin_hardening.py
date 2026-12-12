@@ -357,3 +357,33 @@ async def test_invalid_port_is_a_validation_error_not_a_500(make_client, idp, ur
 
     with pytest.raises(ApiError):
         await app.state.settings.update({"homebox_url": url})
+
+
+# phase 1a: loose ends
+
+
+async def test_unparseable_authorization_endpoint_is_explained(make_client, idp):
+    app, c = await _setup_signed_in(make_client)
+    idp.doc = {**idp.doc, "authorization_endpoint": "http://[bad/a"}
+    r = await idp.start_test(c)
+    assert r.status_code == 502 and r.json()["error"]["code"] == "oidc_unavailable"
+    assert "not an http or https address" in r.json()["error"]["message"]
+
+
+async def test_head_on_login_is_405(activate, idp):
+    app, _ = await activate(idp)
+    async with new_client(app) as c:
+        assert (await c.head("/api/v1/auth/login")).status_code == 405
+
+
+async def test_head_on_callback_keeps_pending_sign_in(activate, idp):
+    app, _ = await activate(idp)
+    async with new_client(app) as c:
+        r = await c.get("/api/v1/auth/login")
+        url = r.headers["location"]
+        state = parse_qs(urlsplit(url).query)["state"][0]
+        r = await c.head("/api/v1/auth/callback", params={"code": "c", "state": state})
+        assert r.status_code == 405
+        r = await idp.complete(c, url)
+        assert r.headers["location"] == "/"
+        assert (await _me(c))["state"] == "signed_in"

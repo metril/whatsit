@@ -110,3 +110,114 @@ async def test_database_from_a_newer_version_is_refused(tmp_path):
     # nothing was touched and a matching release still opens it
     (mig / "0002_b.sql").write_text("CREATE TABLE b (x);")
     await (await Database.open(path, mig)).close()
+
+
+import aiosqlite  # noqa: E402
+
+from whatsit import db as db_module  # noqa: E402
+
+_PARENT = "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);"
+_CHILD = (
+    "CREATE TABLE notes (id INTEGER PRIMARY KEY, "
+    "user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE);"
+    "INSERT INTO users VALUES (1, 'a'), (2, 'b');"
+    "INSERT INTO notes VALUES (1, 1), (2, 2);"
+)
+
+
+def _migrations(tmp_path, *files):
+    mig = tmp_path / "m"
+    mig.mkdir(exist_ok=True)
+    for name, sql in files:
+        (mig / name).write_text(sql)
+    return mig
+
+
+async def test_rebuilding_a_parent_table_keeps_children(tmp_path):
+    mig = _migrations(tmp_path, ("0001_a.sql", _PARENT + _CHILD))
+    path = tmp_path / "t.db"
+    await (await Database.open(path, mig)).close()
+    _migrations(
+        tmp_path,
+        (
+            "0002_rebuild.sql",
+            "CREATE TABLE users_new (id INTEGER PRIMARY KEY, name TEXT, extra TEXT);"
+            "INSERT INTO users_new (id, name) SELECT id, name FROM users;"
+            "DROP TABLE users;"
+            "ALTER TABLE users_new RENAME TO users;",
+        ),
+    )
+    db = await Database.open(path, mig)
+    assert len(await db.fetchall("SELECT * FROM notes")) == 2
+    assert await db.fetchone("SELECT extra FROM users")
+    await db.close()
+
+
+async def test_migration_leaving_orphans_is_rolled_back(tmp_path):
+    mig = _migrations(tmp_path, ("0001_a.sql", _PARENT + _CHILD))
+    path = tmp_path / "t.db"
+    await (await Database.open(path, mig)).close()
+    _migrations(tmp_path, ("0002_bad.sql", "CREATE TABLE z (x);DELETE FROM users WHERE id=1;"))
+    with pytest.raises(RuntimeError, match="foreign key"):
+        await Database.open(path, mig)
+    (mig / "0002_bad.sql").unlink()
+    db = await Database.open(path, mig)
+    assert [r["version"] for r in await db.fetchall("SELECT version FROM schema_migrations")] == [1]
+    assert await db.fetchone("SELECT 1 FROM sqlite_master WHERE name='z'") is None
+    assert len(await db.fetchall("SELECT * FROM users")) == 2
+    await db.close()
+
+
+async def test_foreign_keys_on_after_migrating(tmp_path):
+    mig = _migrations(tmp_path, ("0001_a.sql", _PARENT + _CHILD))
+    db = await Database.open(tmp_path / "t.db", mig)
+    assert (await db.fetchone("PRAGMA foreign_keys"))[0] == 1
+    await db.close()
+
+
+@pytest.mark.parametrize("failure", ["orphans", "sql error"])
+async def test_foreign_keys_on_after_a_failed_migration(tmp_path, failure):
+    sql = (
+        "DELETE FROM users WHERE id=1;" if failure == "orphans" else "INSERT INTO nope VALUES (1);"
+    )
+    mig = _migrations(tmp_path, ("0001_a.sql", _PARENT + _CHILD), ("0002_bad.sql", sql))
+    conn = await aiosqlite.connect(str(tmp_path / "t.db"), isolation_level=None)
+    conn.row_factory = aiosqlite.Row
+    await conn.execute("PRAGMA foreign_keys=ON")
+    db = Database(conn)
+    with pytest.raises((RuntimeError, sqlite3.OperationalError)):
+        await db._migrate(mig)
+    assert (await (await conn.execute("PRAGMA foreign_keys")).fetchone())[0] == 1
+    await conn.close()
+
+
+async def test_synchronous_is_full(tmp_path):
+    db = await Database.open(tmp_path / "t.db")
+    assert (await db.fetchone("PRAGMA synchronous"))[0] == 2  # FULL
+    await db.close()
+
+
+async def test_cancel_during_rollback_is_not_lost():
+    started = asyncio.Event()
+    release = asyncio.Event()
+    rolled_back = []
+
+    class Conn:
+        async def execute(self, sql):
+            if sql == "ROLLBACK":
+                started.set()
+                await release.wait()
+                rolled_back.append(True)
+
+    async def work():
+        raise ValueError("original")
+
+    task = asyncio.create_task(db_module._transaction(Conn(), work))
+    await started.wait()
+    task.cancel()
+    await asyncio.sleep(0)
+    assert not task.done()  # still waiting for the rollback to finish
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert rolled_back == [True]

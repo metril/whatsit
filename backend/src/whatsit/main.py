@@ -62,6 +62,10 @@ class SecurityHeaders:
         await self.app(scope, receive, send_wrapper)
 
 
+# These GET routes change state (a sign-in is started or used up), so HEAD must not run them.
+_NO_HEAD = frozenset({"/api/v1/auth/login", "/api/v1/auth/callback"})
+
+
 class HeadAsGet:
     """HEAD on /api runs the GET route and drops the body; plain routes would answer 405."""
 
@@ -70,7 +74,12 @@ class HeadAsGet:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
-        if scope["type"] != "http" or scope["method"] != "HEAD" or not path.startswith("/api/"):
+        if (
+            scope["type"] != "http"
+            or scope["method"] != "HEAD"
+            or not path.startswith("/api/")
+            or path in _NO_HEAD
+        ):
             await self.app(scope, receive, send)
             return
 
