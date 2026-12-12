@@ -1,0 +1,514 @@
+import logging
+
+import httpx
+import pytest
+import respx
+from fake_ai import (
+    CLAUDE,
+    COMPAT,
+    GOOD,
+    HANG,
+    HOSTILE,
+    OLLAMA,
+    SECRET,
+    SPECS,
+    FakeAi,
+    Resp,
+    down,
+    err,
+)
+
+from whatsit import services
+from whatsit.ai import AiError, AiImage, Prompt, provider_for
+from whatsit.ai.providers import forget
+from whatsit.ai.providers.claude import Claude
+from whatsit.settings import SettingsValues
+
+IDS = list(SPECS)
+IMAGE = AiImage(b"jpeg", 100, 50)
+PROMPT = Prompt("Look. {box_rule}", "What is this?")
+SCHEMA = {"type": "object"}
+PIXELS = "Give each box as [left, top, right, bottom] in pixels of the picture you were sent."
+YX = "Give each box as [ymin, xmin, ymax, xmax], each from 0 to 1000 across the picture."
+
+
+@pytest.fixture(autouse=True)
+def fresh():
+    forget()
+    yield
+    forget()
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    f = FakeAi()
+    monkeypatch.setattr(services, "exchange", f.exchange)
+    return f
+
+
+async def ask(provider, images=None):
+    return await provider.call(PROMPT, [IMAGE] if images is None else images, SCHEMA, 500)
+
+
+async def failure(provider) -> AiError:
+    with pytest.raises(AiError) as caught:
+        await ask(provider)
+    return caught.value
+
+
+# --- the whole request -----------------------------------------------------------------------
+
+DATA_URL = "data:image/jpeg;base64,anBlZw=="
+SHAPES = {
+    "anthropic": (
+        {"x-api-key": SECRET, "anthropic-version": "2026-10-21"},
+        {
+            "model": "claude-opus-4-7",
+            "max_tokens": 500,
+            "system": f"Look. {PIXELS}",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": "image/jpeg",
+                                "data": "anBlZw==",
+                            },
+                            "transformations": {"oversized_image": "error"},
+                        },
+                        {"type": "text", "text": "What is this?"},
+                    ],
+                }
+            ],
+            "output_config": {
+                "format": {"type": "json_schema", "schema": {"type": "object"}},
+                "effort": "low",
+            },
+        },
+    ),
+    "openai": (
+        {"Authorization": f"Bearer {SECRET}"},
+        {
+            "model": "gpt-5.4",
+            "store": False,
+            "instructions": f"Look. {PIXELS}",
+            "input": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "input_image", "image_url": DATA_URL, "detail": "original"},
+                        {"type": "input_text", "text": "What is this?"},
+                    ],
+                }
+            ],
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": "result",
+                    "strict": True,
+                    "schema": {"type": "object"},
+                }
+            },
+            "max_output_tokens": 500,
+            "reasoning": {"effort": "low"},
+        },
+    ),
+    "gemini": (
+        {"x-goog-api-key": SECRET, "Api-Revision": "2026-05-20"},
+        {
+            "model": "gemini-3-pro",
+            "system_instruction": f"Look. {YX}",
+            "input": [
+                {"type": "text", "text": "What is this?"},
+                {
+                    "type": "image",
+                    "data": "anBlZw==",
+                    "mime_type": "image/jpeg",
+                    "resolution": "high",
+                },
+            ],
+            "response_format": {
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": {"type": "object"},
+            },
+            "generation_config": {"max_output_tokens": 500, "thinking_level": "low"},
+            "store": False,
+        },
+    ),
+    "ollama": (
+        {},
+        {
+            "model": "llava",
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": "Look. Give no boxes."},
+                {"role": "user", "content": "What is this?", "images": ["anBlZw=="]},
+            ],
+            "format": {"type": "object"},
+            "options": {"num_predict": 500, "num_ctx": 16384},
+            "think": False,
+        },
+    ),
+    "openai_compat": (
+        {"Authorization": f"Bearer {SECRET}"},
+        {
+            "model": "local-model",
+            "messages": [
+                {"role": "system", "content": f"Look. {PIXELS}"},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": DATA_URL}},
+                        {"type": "text", "text": "What is this?"},
+                    ],
+                },
+            ],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "result", "strict": True, "schema": {"type": "object"}},
+            },
+            "max_tokens": 500,
+        },
+    ),
+}
+
+
+@pytest.mark.parametrize("pid", IDS)
+async def test_request_shape(fake, pid):
+    spec = SPECS[pid]
+    spec.install(fake)
+    await ask(spec.provider())
+    (call,) = fake.to("POST", spec.url)
+    headers, body = SHAPES[pid]
+    assert call.headers == headers
+    assert call.json == body
+
+
+def keys(node):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield k
+            yield from keys(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from keys(v)
+
+
+@pytest.mark.parametrize("pid", IDS)
+async def test_no_sampling_settings_sent(fake, pid):
+    spec = SPECS[pid]
+    spec.install(fake)
+    await ask(spec.provider())
+    sent = {k for c in fake.calls for k in keys(c.json)}
+    assert not sent & {"temperature", "top_p", "top_k", "topP", "topK"}
+
+
+# --- replies ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("pid", IDS)
+async def test_reads_answer_and_tokens(fake, pid):
+    spec = SPECS[pid]
+    spec.install(fake, spec.ok(GOOD, 115, 20))
+    reply = await ask(spec.provider())
+    assert (reply.text, reply.input_tokens, reply.output_tokens) == (GOOD, 115, 20)
+
+
+@pytest.mark.parametrize("pid", IDS)
+async def test_hostile_text_is_returned_as_plain_text(fake, pid):
+    spec = SPECS[pid]
+    spec.install(fake, spec.ok(HOSTILE, 5, 5))
+    assert (await ask(spec.provider())).text == HOSTILE
+
+
+@pytest.mark.parametrize("pid", IDS)
+async def test_unusable_replies(fake, pid):
+    spec = SPECS[pid]
+    for bad in (Resp(200, b"not json"), Resp(200, [1, 2]), Resp(200, {"unknown": True})):
+        spec.install(fake, bad)
+        assert (await failure(spec.provider())).kind == "invalid_response"
+
+
+@pytest.mark.parametrize("pid", [p for p in IDS if SPECS[p].refusals])
+async def test_refusal(fake, pid):
+    spec = SPECS[pid]
+    for refusal in spec.refusals:
+        spec.install(fake, refusal)
+        assert (await failure(spec.provider())).kind == "refusal"
+
+
+@pytest.mark.parametrize("pid", IDS)
+async def test_cut_off(fake, pid):
+    spec = SPECS[pid]
+    for cut in spec.cuts:
+        spec.install(fake, cut)
+        e = await failure(spec.provider())
+        assert (e.kind, e.tokens) == ("truncated", spec.cut_tokens)
+
+
+GENERIC = [
+    (Resp(401, {}), "auth"),
+    (Resp(403, {}), "auth"),
+    (Resp(404, {}), "unsupported"),
+    (Resp(408, {}), "connection"),
+    (Resp(409, {}), "connection"),
+    (Resp(500, {}), "connection"),
+    (Resp(503, b"<html>"), "connection"),
+    (Resp(529, {}), "connection"),
+    (Resp(429, {}), "rate_limit"),
+    (Resp(400, {"error": {"message": "bad"}}), "rejected"),
+    (Resp(413, {}), "rejected"),
+    (Resp(422, {}), "rejected"),
+]
+
+
+@pytest.mark.parametrize("pid", IDS)
+async def test_error_kinds(fake, pid):
+    spec = SPECS[pid]
+    rows = GENERIC + [(r, "credit") for r in spec.credits] + [(r, "auth") for r in spec.auths]
+    for resp, kind in rows:
+        spec.install(fake, resp)
+        e = await failure(spec.provider())
+        assert e.kind == kind, (resp.status, resp.body)
+        assert e.sent is True
+
+
+@pytest.mark.parametrize("pid", IDS)
+async def test_rate_limit_carries_retry_after(fake, pid):
+    spec = SPECS[pid]
+    spec.install(fake, Resp(429, {}, {"Retry-After": "7"}))
+    assert (await failure(spec.provider())).retry_after == 7.0
+    spec.install(fake, Resp(429, {}, {"Retry-After": "soon"}))
+    assert (await failure(spec.provider())).retry_after is None
+
+
+@pytest.mark.parametrize("pid", IDS)
+async def test_nothing_sent_is_known(fake, pid):
+    spec = SPECS[pid]
+    spec.install(fake, down(False))
+    e = await failure(spec.provider())
+    assert (e.kind, e.sent) == ("connection", False)
+
+
+@pytest.mark.parametrize("pid", IDS)
+async def test_key_never_in_errors_or_logs(fake, caplog, pid):
+    caplog.set_level(logging.DEBUG)
+    spec = SPECS[pid]
+    echoed = err(401, message=f"Incorrect API key provided: {SECRET}", code=SECRET)
+    for reply in (echoed, Resp(500, f"{SECRET}".encode()), Resp(200, {"echo": SECRET}), down()):
+        spec.install(fake, reply)
+        e = await failure(spec.provider())
+        assert SECRET not in str(e) + repr(e) + repr(e.__cause__) + repr(e.__context__)
+    spec.install(fake)
+    await ask(spec.provider())
+    assert SECRET not in caplog.text
+
+
+@pytest.mark.parametrize("pid", IDS)
+async def test_hang_ends_at_deadline(fake, pid):
+    spec = SPECS[pid]
+    spec.install(fake, HANG)
+    provider = spec.provider()
+    provider.timeout_s = 0  # the clock is the deadline itself: nothing really waits
+    e = await failure(provider)
+    assert (e.kind, e.sent) == ("connection", True)
+
+
+@respx.mock
+async def test_real_connection_error_has_no_key(caplog):
+    caplog.set_level(logging.DEBUG)
+    respx.post(f"{COMPAT}/chat/completions").mock(side_effect=httpx.ConnectError(SECRET))
+    e = await failure(SPECS["openai_compat"].provider())
+    assert (e.kind, e.sent) == ("connection", False)
+    assert SECRET not in str(e) + caplog.text
+
+
+# --- one provider's own rules ----------------------------------------------------------------
+
+
+def test_claude_fit_matches_docs():
+    new, old = Claude("claude-opus-4-7"), Claude("claude-sonnet-4-5-20250929")
+    assert new.fit(3840, 2160) == (2576, 1449)
+    assert new.image_tokens(2576, 1449) == 4784
+    assert old.fit(3840, 2160) == (1456, 819)
+    assert old.image_tokens(1456, 819) <= 1568
+    assert new.fit(800, 600) == (800, 600)  # never enlarged
+    assert Claude("claude-3-5-sonnet-20241022").limits() == (1568, 1568)
+    assert Claude("claude-sonnet-4-20250514").limits() == (1568, 1568)
+    assert Claude("claude-opus-4-7-20261001").limits() == (2576, 4784)
+
+
+async def test_claude_asks_what_the_model_supports_once(fake):
+    spec = SPECS["anthropic"]
+    spec.install(fake)
+    await ask(spec.provider())
+    await ask(spec.provider())
+    assert len(fake.to("GET", "https://api.anthropic.com/v1/models/claude-opus-4-7")) == 1
+    assert fake.calls[0].headers["x-api-key"] == SECRET
+
+
+async def test_claude_leaves_effort_out_when_unsupported(fake):
+    spec = SPECS["anthropic"]
+    caps = {"image_input": {"supported": True}, "structured_outputs": {"supported": True}}
+    fake.on(
+        "GET", spec.pre[0][1], Resp(200, {"capabilities": caps | {"effort": {"supported": False}}})
+    )
+    fake.on("POST", CLAUDE, spec.ok(GOOD, 5, 5))
+    await ask(spec.provider())
+    assert "effort" not in fake.to("POST", CLAUDE)[0].json["output_config"]
+
+
+@pytest.mark.parametrize("pid", ["anthropic", "ollama"])
+async def test_model_without_vision_is_unsupported(fake, pid):
+    spec = SPECS[pid]
+    method, url, _ = spec.pre[0]
+    if pid == "anthropic":
+        body = {"capabilities": {"image_input": {"supported": False}}}
+    else:
+        body = {"capabilities": ["completion"]}
+    fake.on(method, url, Resp(200, body))
+    fake.on("POST", spec.url, spec.ok(GOOD, 1, 1))
+    e = await failure(spec.provider())
+    assert e.kind == "unsupported"
+    assert not fake.to("POST", spec.url)
+
+
+async def test_ollama_cloud_is_unsupported(fake):
+    from whatsit.ai import Ollama
+
+    SPECS["ollama"].install(fake)
+    e = await failure(Ollama("gpt-oss:120b-cloud", url=OLLAMA))
+    assert (e.kind, e.sent) == ("unsupported", False)
+    assert not fake.calls
+
+
+async def test_ollama_sets_context_size(fake):
+    SPECS["ollama"].install(fake)
+    await ask(SPECS["ollama"].provider())
+    assert fake.to("POST", f"{OLLAMA}/api/chat")[0].json["options"]["num_ctx"] == 16384
+
+
+async def test_ollama_leaves_think_out_when_not_listed(fake):
+    spec = SPECS["ollama"]
+    fake.on("POST", f"{OLLAMA}/api/show", Resp(200, {"capabilities": ["completion", "vision"]}))
+    fake.on("POST", spec.url, spec.ok(GOOD, 1, 1))
+    await ask(spec.provider())
+    assert "think" not in fake.to("POST", spec.url)[0].json
+
+
+async def test_gemini_counts_thoughts(fake):
+    spec = SPECS["gemini"]
+    body = {
+        "outputs": [{"type": "text", "text": GOOD}],
+        "usage": {"total_input_tokens": 100, "total_output_tokens": 30, "total_thought_tokens": 70},
+    }
+    spec.install(fake, Resp(200, body))
+    reply = await ask(spec.provider())
+    assert (reply.input_tokens, reply.output_tokens) == (100, 100)
+
+
+async def test_compat_falls_back_to_json_object_once(fake):
+    spec = SPECS["openai_compat"]
+    fake.on("POST", spec.url, Resp(400, {"error": {}}), spec.ok(GOOD, 5, 5))
+    assert (await ask(spec.provider())).text == GOOD
+    first, second = (c.json for c in fake.to("POST", spec.url))
+    assert first["response_format"]["type"] == "json_schema"
+    assert second["response_format"] == {"type": "json_object"}
+    assert '"type": "object"' in second["messages"][0]["content"]
+    # remembered for this address and model: the next call goes straight to json_object
+    await ask(spec.provider())
+    third = fake.to("POST", spec.url)[2].json
+    assert third["response_format"] == {"type": "json_object"}
+    assert len(fake.to("POST", spec.url)) == 3
+
+
+async def test_compat_fallback_is_not_repeated(fake):
+    spec = SPECS["openai_compat"]
+    spec.install(fake, Resp(422, {}))
+    assert (await failure(spec.provider())).kind == "rejected"
+    assert len(fake.to("POST", spec.url)) == 2
+
+
+async def test_compat_other_errors_are_not_retried(fake):
+    spec = SPECS["openai_compat"]
+    spec.install(fake, Resp(401, {}))
+    assert (await failure(spec.provider())).kind == "auth"
+    assert len(fake.to("POST", spec.url)) == 1
+
+
+async def test_compat_without_a_key_sends_no_authorization(fake):
+    spec = SPECS["openai_compat"]
+    spec.install(fake)
+    from whatsit.ai import Compat
+
+    await ask(Compat("local-model", None, COMPAT + "/"))
+    assert fake.to("POST", spec.url)[0].headers == {}
+
+
+def test_openai_details_and_reservations():
+    from whatsit.ai import OpenAI
+
+    assert OpenAI("gpt-5.4").fit(4000, 3000) == (2048, 1536)
+    assert OpenAI("gpt-5.4").fit(800, 600) == (800, 600)
+    assert OpenAI("gpt-5.4").image_tokens(2048, 1152) == 2765  # 64 * 36 * 1.2, rounded up
+    assert OpenAI("gpt-4o").image_tokens(2048, 1152) == 5760  # 64 * 36 * 2.5
+
+
+async def test_openai_older_models_get_high_detail_and_no_reasoning(fake):
+    from whatsit.ai import OpenAI
+
+    spec = SPECS["openai"]
+    spec.install(fake)
+    await ask(OpenAI("gpt-4.1", SECRET))
+    body = fake.to("POST", spec.url)[0].json
+    assert body["input"][0]["content"][0]["detail"] == "high"
+    assert "reasoning" not in body
+
+
+def test_other_sizes():
+    assert SPECS["gemini"].provider().fit(4000, 2000) == (2048, 1024)
+    assert SPECS["gemini"].provider().image_tokens(10, 10) == 1120
+    assert SPECS["ollama"].provider().fit(4000, 2000) == (1536, 768)
+    assert SPECS["ollama"].provider().image_tokens(2000, 2000) == 0
+
+
+def test_limits_per_provider():
+    got = {i: (SPECS[i].provider().at_once, SPECS[i].provider().timeout_s) for i in IDS}
+    assert got == {
+        "anthropic": (3, 120),
+        "openai": (3, 120),
+        "gemini": (3, 120),
+        "ollama": (1, 600),
+        "openai_compat": (1, 600),
+    }
+    styles = {i: SPECS[i].provider().box_style for i in IDS}
+    assert styles["gemini"] == "yx1000" and styles["ollama"] == "none"
+    assert styles["anthropic"] == styles["openai"] == styles["openai_compat"] == "pixels"
+
+
+# --- choosing --------------------------------------------------------------------------------
+
+
+def values(**kw) -> SettingsValues:
+    return SettingsValues(**kw)
+
+
+def test_provider_for():
+    assert provider_for(values()) is None
+    assert provider_for(values(ai_provider="anthropic", ai_model="m")) is None  # no key
+    assert provider_for(values(ai_provider="anthropic", anthropic_key="k")) is None  # no model
+    assert provider_for(values(ai_provider="ollama", ai_model="m")) is None  # no address
+    assert provider_for(values(ai_provider="openai_compat", ai_model="m")) is None
+    for service, extra, name in [
+        ("anthropic", {"anthropic_key": "k"}, "anthropic"),
+        ("openai", {"openai_key": "k"}, "openai"),
+        ("gemini", {"gemini_key": "k"}, "gemini"),
+        ("ollama", {"ollama_url": "http://o.example.com"}, "ollama"),
+        ("openai_compat", {"compat_url": "http://c.example.com/v1"}, "openai_compat"),
+    ]:
+        p = provider_for(values(ai_provider=service, ai_model="m", **extra))
+        assert p is not None and (p.name, p.model) == (name, "m")

@@ -112,7 +112,7 @@ def parse_json(body: bytes) -> Any:
     return data
 
 
-async def send(
+async def exchange(
     method: str,
     url: str,
     *,
@@ -123,8 +123,8 @@ async def send(
     json: Any = None,
     timeout: float = TIMEOUT_S,
     max_bytes: int = MAX_BYTES,
-) -> tuple[int, bytes]:
-    """One request; (status, body) or SendFailed. The one place that talks to outside servers.
+) -> tuple[int, dict[str, str], bytes]:
+    """One request; (status, headers, body) or SendFailed. The one place that calls out.
 
     Redirects are not followed (a proxy sign-in page must not receive the credential), proxy
     variables are ignored (they could reroute it), compression is refused (so the size cap
@@ -137,6 +137,7 @@ async def send(
         ) as client:
             async with client.stream(method, url, headers=sent, params=params, json=json) as resp:
                 status = resp.status_code
+                reply_headers = {k.lower(): v for k, v in resp.headers.items()}
                 encoding = resp.headers.get("content-encoding", "identity").strip().lower()
                 if encoding not in ("identity", ""):
                     raise SendFailed(
@@ -168,7 +169,34 @@ async def send(
             sent=not isinstance(exc, httpx.ConnectError | httpx.PoolTimeout),
         ) from None
     log.debug("%s answered HTTP %d", name, status)
-    return status, bytes(body)
+    return status, reply_headers, bytes(body)
+
+
+async def send(
+    method: str,
+    url: str,
+    *,
+    name: str,
+    credential: str,
+    headers: dict[str, str] | None = None,
+    params: dict[str, str] | None = None,
+    json: Any = None,
+    timeout: float = TIMEOUT_S,
+    max_bytes: int = MAX_BYTES,
+) -> tuple[int, bytes]:
+    """`exchange` without the reply's headers."""
+    status, _, body = await exchange(
+        method,
+        url,
+        name=name,
+        credential=credential,
+        headers=headers,
+        params=params,
+        json=json,
+        timeout=timeout,
+        max_bytes=max_bytes,
+    )
+    return status, body
 
 
 async def get_json(

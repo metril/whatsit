@@ -1,0 +1,96 @@
+"""OpenAI Responses API."""
+
+import math
+
+from whatsit.ai.providers import (
+    SCHEMA_NAME,
+    Base,
+    count,
+    data_url,
+    fit_long_side,
+    pair,
+    version_of,
+)
+from whatsit.ai.types import AiError, AiImage, Prompt, Reply
+
+URL = "https://api.openai.com/v1/responses"
+LONG_SIDE = 32
+TILE = 32
+LISTED, UNLISTED = 1.2, 2.5  # tokens per tile for models whose size is documented, and others
+_MODEL = r"gpt-(\d+)(?:\.(\d+))?"
+
+
+def reserve(model: str, width: int, height: int) -> int:
+    version = version_of(model, _MODEL)
+    each = LISTED if version and version[0] >= 5 else UNLISTED
+    return math.ceil(math.ceil(width / TILE) * math.ceil(height / TILE) * each)
+
+
+class OpenAI(Base):
+    name = "openai"
+    credit_codes = frozenset(
+        {
+            "credit_balance_exhausted",
+            "project_spend_limit_exceeded",
+            "organization_spend_limit_exceeded",
+            "insufficient_quota",
+        }
+    )
+
+    def fit(self, width: int, height: int) -> tuple[int, int]:
+        return fit_long_side(width, height, 2048)
+
+    def image_tokens(self, width: int, height: int) -> int:
+        return reserve(self.model, width, height)
+
+    async def run(
+        self, prompt: Prompt, images: list[AiImage], schema: dict, max_output: int
+    ) -> Reply:
+        version = version_of(self.model, _MODEL)
+        detail = "original" if version and version >= (5, 4) else "high"
+        content: list[dict] = [
+            {"type": "input_image", "image_url": data_url(img), "detail": detail} for img in images
+        ]
+        content.append({"type": "input_text", "text": prompt.user})
+        body: dict = {
+            "model": self.model,
+            "store": False,
+            "instructions": self.system(prompt),
+            "input": [{"role": "user", "content": content}],
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": SCHEMA_NAME,
+                    "strict": True,
+                    "schema": schema,
+                }
+            },
+            "max_output_tokens": max_output,
+        }
+        if version and version[0] >= 5:
+            body["reasoning"] = {"effort": "low"}
+        headers = {"Authorization": f"Bearer {self.secret}"}
+        return self.read(await self.fetch("POST", URL, headers=headers, body=body))
+
+    def read(self, data: dict) -> Reply:
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        tokens_in, tokens_out = count(usage.get("input_tokens")), count(usage.get("output_tokens"))
+        known = pair(tokens_in, tokens_out)
+        text, refused = [], False
+        for item in data.get("output") if isinstance(data.get("output"), list) else []:
+            parts = item.get("content") if isinstance(item, dict) else None
+            for part in parts if isinstance(parts, list) else []:
+                kind = part.get("type") if isinstance(part, dict) else None
+                if kind == "refusal":
+                    refused = True
+                elif kind == "output_text" and isinstance(part.get("text"), str):
+                    text.append(part["text"])
+        details = data.get("incomplete_details")
+        reason = details.get("reason") if isinstance(details, dict) else None
+        if refused or reason == "content_filter":
+            raise AiError("refusal", tokens=known)
+        if data.get("status") == "incomplete":
+            raise AiError("truncated", tokens=known)
+        if not text:
+            raise AiError("invalid_response", tokens=known)
+        return Reply("".join(text), tokens_in, tokens_out)
