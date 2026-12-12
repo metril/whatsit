@@ -55,32 +55,41 @@ def is_fastener(name: str) -> bool:
     return FASTENER.search(_NOT_FASTENERS.sub(" ", name)) is not None
 
 
-def _run_found(wanted: list[str], text: str) -> bool:
+def _run_found(wanted: list[str], text: str, mixed: list[bool]) -> bool:
     """The numbers appear in the text in this order, next to each other, with only separators."""
     spans = [(m.start(), m.end(), _num(m.group())) for m in NUMBER.finditer(text)]
     for i in range(len(spans) - len(wanted) + 1):
         run = spans[i : i + len(wanted)]
         if [r[2] for r in run] != wanted:
             continue
-        if all(_joined(text, a, b) for a, b in zip(run, run[1:], strict=False)):
+        if all(
+            _joined(text, a, b, m)
+            for (a, b), m in zip(zip(run, run[1:], strict=False), mixed, strict=True)
+        ):
             return True
     return False
 
 
-def _joined(text: str, a: tuple, b: tuple) -> bool:
+def _joined(text: str, a: tuple, b: tuple, mixed: bool) -> bool:
     gap = text[a[1] : b[0]]
     if JOINER.fullmatch(gap):
         return True
-    return gap.isspace() and text[b[1] : b[1] + 1] == "/"  # a mixed fraction: 1 1/4
+    # a bare space only inside a mixed fraction (1 1/4), and only if the size itself has one there
+    return mixed and gap.isspace() and text[b[1] : b[1] + 1] == "/"
 
 
 def readable(size: str, size_text: str) -> bool:
     """The size's numbers are in `size_text` as one run; a size without numbers is a whole word."""
     if not size or not size_text:
         return False
-    wanted = [_num(m) for m in NUMBER.findall(size)]
+    found = list(NUMBER.finditer(size))
+    wanted = [_num(m.group()) for m in found]
     if wanted:
-        return _run_found(wanted, size_text)
+        mixed = [
+            size[a.end() : b.start()].isspace() and size[b.end() : b.end() + 1] == "/"
+            for a, b in zip(found, found[1:], strict=False)
+        ]
+        return _run_found(wanted, size_text, mixed)
     return re.search(rf"(?<!\w){re.escape(size)}(?!\w)", size_text, re.I) is not None
 
 

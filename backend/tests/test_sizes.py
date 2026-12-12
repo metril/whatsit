@@ -158,3 +158,10 @@ def test_numbers_of_a_size_need_a_joiner():
     for size, text in [("M3x12", "M3 x 12"), ("M3x12", "M3×12"), ("1/4-20", "1/4-20"),
                        ("3.5 mm", "3,5 mm"), ('1 1/4"', '1 1/4" long')]:  # fmt: skip
         assert check(name="Pin", size=size, size_source="label", size_text=text).size == size
+
+
+def test_a_bare_space_joins_only_a_mixed_fraction_written_as_one():
+    assert check(name="Pin", size='1 1/4"', size_source="label", size_text='1 1/4"').size
+    for size, text in [('3x1/4"', 'pack of 3 1/4" bits'), ("M6x1/2", "M6 1/2 kg"),
+                       ('100x1/4"', "100 1/4 inch"), ("M3x1/2", "M3 1/2 in")]:  # fmt: skip
+        assert check(name="Pin", size=size, size_source="label", size_text=text).size == "", size
