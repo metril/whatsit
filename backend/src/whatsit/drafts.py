@@ -263,7 +263,8 @@ async def edit(
         checks = [c for c in checks if c != "size_unconfirmed"]
         if value["size"]:
             checks = [c for c in checks if c != "size_needed"]
-        elif is_fastener(str(value.get("name", ""))) and "assortment" not in checks:
+    if ("size" in given or "name" in given) and not value["size"]:
+        if is_fastener(str(value.get("name", ""))) and "assortment" not in checks:
             checks += [] if "size_needed" in checks else ["size_needed"]
     if change.size_action == "no_size":
         value["size"] = ""

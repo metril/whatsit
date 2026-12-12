@@ -104,6 +104,13 @@ async def test_cleared_fastener_size_needs_size_again(hb):
     assert (await patch(hb, mixed, size="")).json()["checks"] == ["assortment"]
 
 
+async def test_renaming_to_a_fastener_without_a_size_needs_a_size(hb):
+    _, _, _, did = await seed(hb, name="Mallet", size="")
+    r = await patch(hb, did, name="M4 screw")
+    assert r.json()["checks"] == ["size_needed"]
+    assert (await act(hb, did, "approve", 2)).status_code == 422
+
+
 async def test_edit_returns_approved_to_ready(hb):
     _, _, _, did = await seed(hb)
     approved = await act(hb, did, "approve")
