@@ -79,6 +79,7 @@ async def rig(tmp_path):
         script = Script(items, box_style)
         return Ai(Spending(db, cfg), cfg, provider_for=lambda v: script), script
 
+    make.db = db
     yield make
     await db.close()
 
@@ -123,16 +124,50 @@ async def test_hostile_tag_name_stays_inside_json(rig):
 
 async def test_prompt_sends_only_what_it_says(rig):
     ai, script = rig([found()])
-    await go(ai, [("photo-id-77", jpeg()), ("photo-id-78", jpeg(200, 100))])
+    tags = [Tag(id="11111111-2222-hb-id", name="Workshop")]
+    from whatsit.users import upsert_user
+
+    who = await upsert_user(rig.db, "local", "s", "Alice Kitchen", None, False)
+    await read(
+        ai,
+        [("photo-id-77", jpeg()), ("photo-id-78", jpeg(200, 100))],
+        tags,
+        person_id=who.id,
+        group_id=None,
+    )
     prompt, images, schema = script.asked[0]
-    sent = json.dumps([prompt.system, prompt.user, schema])
-    for secret in ("photo-id-77", "Kitchen", "Alice", "Family", "11111111-2222"):
+    sent = json.dumps([prompt.system, prompt.user, schema, [i.label for i in images]])
+    for secret in ("photo-id-77", "Kitchen", "Alice", "11111111-2222", "hb-id"):
         assert secret not in sent
-    assert "Photo 1, 400 x 300 pixels:" in prompt.user
-    assert "Photo 2, 200 x 100 pixels:" in prompt.user
-    assert prompt.user.rstrip().endswith("Tags: none.")
+    assert "Workshop" in prompt.user
+    assert [i.label for i in images] == [
+        "Photo 1, 400 x 300 pixels:",
+        "Photo 2, 200 x 100 pixels:",
+    ]
     assert prompt.system == f"{TASK}\n\n{RULES}"
     assert len(images) == 2 and SENDS and all(isinstance(s, str) for s in SENDS)
+
+
+async def test_no_tags_sent_when_switched_off(rig):
+    from types import SimpleNamespace
+
+    from whatsit.recognise import tags_for
+    from whatsit.schemas import User
+
+    class Boom:
+        async def require(self, *a):
+            raise AssertionError("Homebox must not be asked")
+
+    state = SimpleNamespace(
+        settings=SimpleNamespace(get=lambda: SettingsValues(ai_send_tags=False)),
+        memberships=Boom(),
+        db=None,
+    )
+    user = User(id=1, name="u", email=None, is_admin=False)
+    tags = await tags_for(state, user, "11111111-2222-3333-4444-555555555555")
+    ai, script = rig([found()])
+    await go(ai, tags=tags)
+    assert tags == [] and script.asked[0][0].user == "Tags: none."
 
 
 async def test_schema_is_accepted_shape():

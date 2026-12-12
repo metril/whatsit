@@ -84,8 +84,10 @@ class Ai:
         *,
         person_id: int | None,
         group_id: str | None,
+        provider: Provider | None = None,
     ) -> AiResult[T]:
-        provider = self.provider()
+        """`provider`: the one the pictures were made for, so a settings change cannot split it."""
+        provider = provider or self.provider()
         spec = schema.model_json_schema()
         asked = Ask(task, images, spec, person_id, group_id)
         tokens_in = tokens_out = ms = 0

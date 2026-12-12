@@ -5,7 +5,7 @@ from dataclasses import replace
 
 from whatsit.ai import AiError, prepare, to_unit
 from whatsit.ai.client import Ai
-from whatsit.recognise.prompt import SENDS, build
+from whatsit.recognise.prompt import SENDS, build, label
 from whatsit.recognise.rules import clean_found, too_many
 from whatsit.recognise.schema import Item, Recognised
 from whatsit.recognise.tags import tags_for
@@ -25,9 +25,16 @@ async def read(
     """`photos` are (photo id, view JPEG). Raises AiError or Paused; an empty list is "nothing"."""
     provider = ai.provider()
     images = [await asyncio.to_thread(prepare, view, provider) for _, view in photos]
-    prompt, codes = build(images, tags)
+    images = [label(n, i) for n, i in enumerate(images, 1)]
+    prompt, codes = build(tags)
     got = await ai.generate(
-        "recognise", images, prompt, Recognised, person_id=person_id, group_id=group_id
+        "recognise",
+        images,
+        prompt,
+        Recognised,
+        person_id=person_id,
+        group_id=group_id,
+        provider=provider,
     )
     found = got.value.items
     too_many(len(found))

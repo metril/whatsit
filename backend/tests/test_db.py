@@ -288,3 +288,13 @@ async def test_cancel_during_rollback_is_not_lost():
     with pytest.raises(asyncio.CancelledError):
         await task
     assert rolled_back == [True]
+
+
+async def test_get_user_finds_a_person_by_id(tmp_path):
+    from whatsit.users import LOCAL_ISSUER, get_user, upsert_user
+
+    db = await Database.open(tmp_path / "u.db")
+    made = await upsert_user(db, LOCAL_ISSUER, "s", "Kay", None, True)
+    assert await get_user(db, made.id) == made
+    assert await get_user(db, made.id + 1) is None
+    await db.close()

@@ -25,7 +25,8 @@ from whatsit.ai.providers.claude import Claude
 from whatsit.settings import SettingsValues
 
 IDS = list(SPECS)
-IMAGE = AiImage(b"jpeg", 100, 50)
+LABEL = "Photo 1, 100 x 50 pixels:"
+IMAGE = AiImage(b"jpeg", 100, 50, LABEL)
 PROMPT = Prompt("Look. {box_rule}", "What is this?")
 SCHEMA = {"type": "object"}
 PIXELS = (
@@ -66,6 +67,7 @@ SHAPES = {
                 {
                     "role": "user",
                     "content": [
+                        {"type": "text", "text": LABEL},
                         {
                             "type": "image",
                             "source": {
@@ -95,6 +97,7 @@ SHAPES = {
                 {
                     "role": "user",
                     "content": [
+                        {"type": "input_text", "text": LABEL},
                         {"type": "input_image", "image_url": DATA_URL, "detail": "original"},
                         {"type": "input_text", "text": "What is this?"},
                     ],
@@ -118,13 +121,14 @@ SHAPES = {
             "model": "gemini-3-pro",
             "system_instruction": f"Look. {YX}",
             "input": [
-                {"type": "text", "text": "What is this?"},
+                {"type": "text", "text": LABEL},
                 {
                     "type": "image",
                     "data": "anBlZw==",
                     "mime_type": "image/jpeg",
                     "resolution": "high",
                 },
+                {"type": "text", "text": "What is this?"},
             ],
             "response_format": {
                 "type": "text",
@@ -142,7 +146,8 @@ SHAPES = {
             "stream": False,
             "messages": [
                 {"role": "system", "content": "Look. always []."},
-                {"role": "user", "content": "What is this?", "images": ["anBlZw=="]},
+                {"role": "user", "content": LABEL, "images": ["anBlZw=="]},
+                {"role": "user", "content": "What is this?"},
             ],
             "format": {"type": "object"},
             "options": {"num_predict": 500, "num_ctx": 16384},
@@ -158,6 +163,7 @@ SHAPES = {
                 {
                     "role": "user",
                     "content": [
+                        {"type": "text", "text": LABEL},
                         {"type": "image_url", "image_url": {"url": DATA_URL}},
                         {"type": "text", "text": "What is this?"},
                     ],
@@ -461,7 +467,7 @@ async def test_openai_older_models_get_high_detail_and_no_reasoning(fake):
     spec.install(fake)
     await ask(OpenAI("gpt-4.1", SECRET))
     body = fake.to("POST", spec.url)[0].json
-    assert body["input"][0]["content"][0]["detail"] == "high"
+    assert body["input"][0]["content"][1]["detail"] == "high"
     assert "reasoning" not in body
 
 

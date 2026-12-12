@@ -33,11 +33,14 @@ class Gemini(Base):
     async def run(
         self, prompt: Prompt, images: list[AiImage], schema: dict, max_output: int
     ) -> Reply:
-        parts: list[dict] = [{"type": "text", "text": prompt.user}]
-        parts += [
-            {"type": "image", "data": b64(img), "mime_type": "image/jpeg", "resolution": "high"}
-            for img in images
-        ]
+        parts: list[dict] = []
+        for img in images:
+            if img.label:
+                parts.append({"type": "text", "text": img.label})
+            parts.append(
+                {"type": "image", "data": b64(img), "mime_type": "image/jpeg", "resolution": "high"}
+            )
+        parts.append({"type": "text", "text": prompt.user})
         body = {
             "model": self.model,
             "system_instruction": self.system(prompt),

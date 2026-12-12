@@ -1,42 +1,50 @@
-"""Sizes are never guessed. One is kept only when its numbers are in the text the AI read."""
+"""Sizes are never guessed. One is kept only when it is written in the text the AI read."""
 
 import re
-from decimal import Decimal
 
 NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
-UNIT = re.compile(
-    r"""(?<=\d)\s*(mm|cm|km|m|inches|inch|in|ft|feet|yd|"|″|'|′|kg|g|lbs|lb|oz|ml|l|mah|awg|v|a|w)(?![a-z])""",
-    re.I,
-)
-_SAME = {"inches": "in", "inch": "in", '"': "in", "″": "in", "feet": "ft", "'": "ft",
-         "′": "ft", "lbs": "lb"}  # fmt: skip
+GAP = re.compile(r"[\sxX×*/\-–.,:]*")  # what may sit between the numbers of one size
+# Letters or inch and foot marks right after a number are its unit; "x" before a number is not.
+UNIT = re.compile(r"(?<=\d)\s*(?![xX×]\s*\d)([^\W\d_]+|[\"'″′])")
+_SAME = {"inches": "in", "inch": "in", '"': "in", "″": "in", "feet": "ft", "'": "ft", "′": "ft",
+         "lbs": "lb", "metre": "m", "metres": "m", "meter": "m", "meters": "m",
+         "millimetre": "mm", "millimetres": "mm", "millimeter": "mm", "millimeters": "mm",
+         "μm": "µm"}  # fmt: skip
 FASTENERS = ("screw", "bolt", "nut", "washer", "drill bit", "rivet", "nail", "threaded rod",
              "hex key", "anchor", "dowel")  # fmt: skip
 FASTENER = re.compile(
     r"(?<![a-z])(?:"
     + "|".join(w.replace(" ", r"[\s-]+") for w in FASTENERS)
-    + r")(?:e?s)?(?![a-z])",
+    + r")(?:e?s)?(?![a-z]|-[a-z])",
     re.I,
 )
-_NOT_FASTENERS = re.compile(r"nut\s+butter", re.I)
+_NOT_FASTENERS = re.compile(
+    r"nut\s+butter|nail\s+(?:polish|gun|clippers?|file|art|varnish)|bolt\s+cutters?"
+    r"|screw[\s-]+drivers?|nut\s+crackers?",
+    re.I,
+)
 
-_N = r"\d+(?:[.,]\d+)?"
+# Sizes written in free text.
+_N = r"(?:\d+[-\s])?\d+/\d+(?:-\d+)?|\d+(?:[.,]\d+)?[½¼¾]?|[½¼¾]"
+_U = (
+    r"(?i:mm|millimet(?:re|er)s?|cm|centimet(?:re|er)s?|met(?:re|er)s?|inch(?:es)?|ft|feet)"
+    r"|\"|″|m"
+)
+_ITEM = rf"(?:{_N})"
+_WITH_UNIT = rf"(?:{_N})\s?(?:{_U})(?![A-Za-z])"
+_MAYBE_UNIT = rf"(?:{_N})(?:\s?(?:{_U})(?![A-Za-z]))?"
+_X = r"\s*[x×]\s*"
 _BEFORE = r"(?<![\w.,/#])"
 _PLAIN = re.compile(
-    rf"""(?:
-      {_BEFORE}(?:\d+[-\s])?\d+(?:[.,/]\d+)?(?:\s*[x×]\s*{_N})*\s*(?i:mm|cm|inches|inch|ft|feet|"|″)(?![A-Za-z])
-    | {_BEFORE}{_N}(?:\s*[x×]\s*{_N})+(?![\w])
-    | {_BEFORE}{_N}\s?m(?![A-Za-z\d])
-    )""",
-    re.X,
+    rf"{_BEFORE}(?:{_WITH_UNIT}(?:{_X}{_MAYBE_UNIT})*|{_MAYBE_UNIT}(?:{_X}{_MAYBE_UNIT})+)"
 )
 _FASTENER_SIZE = re.compile(
-    rf"(?<![\w])M{_N}(?:\s*[x×]\s*{_N})?(?![\w])|(?<![\w])#\d+(?:-\d+)?(?![\w])"
+    rf"(?<![\w])(?:M(?:{_N})|#\d+(?:-\d+)?)(?:{_X}{_MAYBE_UNIT})*(?:\s?(?:{_U})(?![A-Za-z]))?(?![\w])"
 )
 
 
-def numbers(text: str) -> set[Decimal]:
-    return {Decimal(m.replace(",", ".")) for m in NUMBER.findall(text)}
+def _num(token: str) -> str:
+    return token.replace(",", ".")
 
 
 def units(text: str) -> set[str]:
@@ -47,13 +55,25 @@ def is_fastener(name: str) -> bool:
     return FASTENER.search(_NOT_FASTENERS.sub(" ", name)) is not None
 
 
+def _run_found(wanted: list[str], text: str) -> bool:
+    """The numbers appear in the text in this order, next to each other, with only separators."""
+    spans = [(m.start(), m.end(), _num(m.group())) for m in NUMBER.finditer(text)]
+    for i in range(len(spans) - len(wanted) + 1):
+        run = spans[i : i + len(wanted)]
+        if [r[2] for r in run] != wanted:
+            continue
+        if all(GAP.fullmatch(text[a[1] : b[0]]) for a, b in zip(run, run[1:], strict=False)):
+            return True
+    return False
+
+
 def readable(size: str, size_text: str) -> bool:
-    """Every number of `size` is a whole number in `size_text`; a size without numbers is a word."""
+    """The size's numbers are in `size_text` as one run; a size without numbers is a whole word."""
     if not size or not size_text:
         return False
-    wanted = numbers(size)
+    wanted = [_num(m) for m in NUMBER.findall(size)]
     if wanted:
-        return wanted <= numbers(size_text)
+        return _run_found(wanted, size_text)
     return re.search(rf"(?<!\w){re.escape(size)}(?!\w)", size_text, re.I) is not None
 
 
@@ -71,9 +91,9 @@ def strip_sizes(text: str, kept: str, fastener: bool) -> str:
     def drop(m: re.Match) -> str:
         return m.group() if kept and _flat(m.group()) == _flat(kept) else ""
 
-    text = _PLAIN.sub(drop, text)
     if fastener:
         text = _FASTENER_SIZE.sub(drop, text)
+    text = _PLAIN.sub(drop, text)
     text = re.sub(r"\(\s*\)", "", text)
     text = re.sub(r"\s+", " ", text)
     text = re.sub(r"\s+([,;:.])", r"\1", text)

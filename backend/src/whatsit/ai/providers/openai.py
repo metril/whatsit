@@ -93,9 +93,11 @@ class OpenAI(Base):
     ) -> Reply:
         version = version_of(self.model, _MODEL)
         detail = "original" if version and version >= (5, 4) else "high"
-        content: list[dict] = [
-            {"type": "input_image", "image_url": data_url(img), "detail": detail} for img in images
-        ]
+        content: list[dict] = []
+        for img in images:
+            if img.label:
+                content.append({"type": "input_text", "text": img.label})
+            content.append({"type": "input_image", "image_url": data_url(img), "detail": detail})
         content.append({"type": "input_text", "text": prompt.user})
         body: dict = {
             "model": self.model,

@@ -1,6 +1,7 @@
 """The words sent to the AI. TASK may become editable; RULES never does."""
 
 import json
+from dataclasses import replace
 
 from whatsit.ai.types import AiImage, Prompt
 from whatsit.schemas import Tag
@@ -35,17 +36,23 @@ SENDS = [
     "Your photos, made smaller, with no camera or place details.",
     "The names of your Homebox tags, if you leave that switched on in Settings.",
     "The instructions for reading them.",
-    "Nothing else: no place names, collection name, people, Homebox ids or keys.",
+    "Nothing else: no place names, collection name, names of people in Whatsit, Homebox ids "
+    "or Homebox keys.",
 ]
 
 
-def build(images: list[AiImage], tags: list[Tag]) -> tuple[Prompt, dict[str, Tag]]:
-    """The prompt, and the codes ("t1") that stand for the tags. A tag's id is never sent."""
+def label(n: int, image: AiImage) -> AiImage:
+    """The picture with the words said just before it."""
+    return replace(image, label=f"Photo {n}, {image.width} x {image.height} pixels:")
+
+
+def build(tags: list[Tag]) -> tuple[Prompt, dict[str, Tag]]:
+    """The prompt (its user text follows the pictures), and the codes ("t1") that stand for the
+    tags. A tag's id is never sent."""
     codes = {f"t{n}": tag for n, tag in enumerate(tags, 1)}
-    lines = [f"Photo {n}, {i.width} x {i.height} pixels:" for n, i in enumerate(images, 1)]
-    lines.append(
+    text = (
         "Tags, as JSON: " + json.dumps({c: t.name for c, t in codes.items()}, ensure_ascii=True)
         if codes
         else "Tags: none."
     )
-    return Prompt(f"{TASK}\n\n{RULES}", "\n".join(lines)), codes
+    return Prompt(f"{TASK}\n\n{RULES}", text), codes

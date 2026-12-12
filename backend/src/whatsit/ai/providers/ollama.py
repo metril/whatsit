@@ -43,7 +43,8 @@ class Ollama(Base):
             "stream": False,
             "messages": [
                 {"role": "system", "content": self.system(prompt)},
-                {"role": "user", "content": prompt.user, "images": [b64(i) for i in images]},
+                *({"role": "user", "content": i.label, "images": [b64(i)]} for i in images),
+                {"role": "user", "content": prompt.user},
             ],
             "format": schema,
             "options": {"num_predict": max_output, "num_ctx": NUM_CTX},

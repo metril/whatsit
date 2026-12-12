@@ -56,9 +56,11 @@ class Compat(Base):
                 "type": "json_schema",
                 "json_schema": {"name": SCHEMA_NAME, "strict": True, "schema": schema},
             }
-        content: list[dict] = [
-            {"type": "image_url", "image_url": {"url": data_url(img)}} for img in images
-        ]
+        content: list[dict] = []
+        for img in images:
+            if img.label:
+                content.append({"type": "text", "text": img.label})
+            content.append({"type": "image_url", "image_url": {"url": data_url(img)}})
         content.append({"type": "text", "text": prompt.user})
         return {
             "model": self.model,

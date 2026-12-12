@@ -66,6 +66,7 @@ class AiImage:
     jpeg: bytes
     width: int
     height: int
+    label: str = ""  # said just before the picture, e.g. "Photo 1, 400 x 300 pixels:"
 
 
 @dataclass(frozen=True)

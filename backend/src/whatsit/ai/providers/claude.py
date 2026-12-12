@@ -77,14 +77,17 @@ class Claude(Base):
         output_config: dict = {"format": {"type": "json_schema", "schema": schema}}
         if await self.effort():
             output_config["effort"] = "low"
-        content: list[dict] = [
-            {
-                "type": "image",
-                "source": {"type": "base64", "media_type": "image/jpeg", "data": b64(img)},
-                "transformations": {"oversized_image": "error"},
-            }
-            for img in images
-        ]
+        content: list[dict] = []
+        for img in images:
+            if img.label:
+                content.append({"type": "text", "text": img.label})
+            content.append(
+                {
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": "image/jpeg", "data": b64(img)},
+                    "transformations": {"oversized_image": "error"},
+                }
+            )
         content.append({"type": "text", "text": prompt.user})
         body = {
             "model": self.model,

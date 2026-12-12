@@ -102,3 +102,49 @@ def test_ruler_size_needs_confirming():
 
 def test_unsure_is_a_check():
     assert check(name="Lamp", sure=False).checks == ["ai_unsure"]
+
+
+def test_any_unit_must_be_in_the_read_text():
+    for size, text in [("2 TB", "2"), ("10 kW", "10"), ("12 Nm", "12"), ("50 µm", "50"),
+                       ("2 GB", "2"), ("5 Ah", "5"), ('1/4"', "1/4")]:  # fmt: skip
+        item = check(name="Thing", size=size, size_source="label", size_text=text)
+        assert item.size == size and "size_unconfirmed" in item.checks, size
+    ok = check(name="Thing", size='1/4"', size_source="label", size_text="1/4 in.")
+    assert "size_unconfirmed" not in ok.checks
+    ok = check(name="Thing", size="2 TB", size_source="label", size_text="2tb")
+    assert "size_unconfirmed" not in ok.checks
+
+
+def test_size_numbers_must_be_read_together_in_order():
+    assert (
+        check(name="Pin", size="M3x100", size_source="label", size_text="M3x12, 100 pcs").size == ""
+    )
+    assert (
+        check(name="Pin", size="M3x912", size_source="label", size_text="M3x12 DIN 912").size == ""
+    )
+    assert check(name="Pin", size="12x3", size_source="label", size_text="3x12").size == ""
+    assert check(name="Pin", size="M3x12", size_source="label", size_text="M3 x 12 DIN").size
+    assert check(name="Pin", size="1 m", size_source="label", size_text="1,000 pcs 1 m").size
+    assert check(name="Pin", size="1 m", size_source="label", size_text="1,000 pcs").size == ""
+
+
+def test_size_forms_are_stripped():
+    cases = {
+        "Screws M3x12mm": "Screws",
+        'Bolts 1/4-20 x 1"': "Bolts",
+        '#8 x 3/4" wood screws': "wood screws",
+        "Tape 50mm x 66m": "Tape",
+        "Nails 2½ inch": "Nails",
+        "Rope 10 metres": "Rope",
+        "Screws 12 millimetre": "Screws",
+        "Screws 12 millimetres": "Screws",
+    }
+    for name, want in cases.items():
+        assert check(name=name).name == want, name
+    assert check(name="Milwaukee M12 drill").name == "Milwaukee M12 drill"
+    assert check(name="2 in 1 tool").name == "2 in 1 tool"
+
+
+def test_fastener_words_stay_whole():
+    for name in ("Screw-driver set", "Nail polish", "Nail gun", "Bolt cutters"):
+        assert "size_needed" not in check(name=name).checks, name
