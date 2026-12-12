@@ -1,5 +1,5 @@
 import json
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 from conftest import _OTHER_KEY, PUBLIC_URL, new_client
@@ -76,7 +76,7 @@ async def test_bad_signature_rejected(activate, idp):
     app, _ = await activate(idp)
     async with new_client(app) as c:
         r = await idp.login(c, signing_key=_OTHER_KEY)
-        assert r.status_code == 401
+        assert r.headers["location"].startswith("/?sign_in_error=")
         assert (await _me(c))["state"] == "signed_out"
 
 
@@ -84,7 +84,7 @@ async def test_wrong_nonce_rejected(activate, idp):
     app, _ = await activate(idp)
     async with new_client(app) as c:
         r = await idp.login(c, nonce="not-the-nonce")
-        assert r.status_code == 401
+        assert r.headers["location"].startswith("/?sign_in_error=")
         assert (await _me(c))["state"] == "signed_out"
 
 
@@ -94,7 +94,7 @@ async def test_wrong_audience_rejected(activate, idp, claims):
     app, _ = await activate(idp)
     async with new_client(app) as c:
         r = await idp.login(c, **claims)
-        assert r.status_code == 401
+        assert r.headers["location"].startswith("/?sign_in_error=")
         assert (await _me(c))["state"] == "signed_out"
 
 
@@ -102,21 +102,21 @@ async def test_wrong_issuer_rejected(activate, idp):
     app, _ = await activate(idp)
     async with new_client(app) as c:
         r = await idp.login(c, iss="https://evil.example.com")
-        assert r.status_code == 401
+        assert r.headers["location"].startswith("/?sign_in_error=")
 
 
 async def test_missing_id_token_rejected(activate, idp):
     app, _ = await activate(idp)
     async with new_client(app) as c:
         r = await idp.login(c, raw_token={"access_token": "a", "token_type": "Bearer"})
-        assert r.status_code == 401
+        assert r.headers["location"].startswith("/?sign_in_error=")
 
 
 async def test_callback_with_unknown_state_rejected(activate, idp):
     app, _ = await activate(idp)
     async with new_client(app) as c:
         r = await c.get("/api/v1/auth/callback", params={"code": "x", "state": "forged"})
-        assert r.status_code == 401
+        assert r.headers["location"].startswith("/?sign_in_error=")
 
 
 async def test_provider_error_message_hides_code_and_secret(activate, idp):
@@ -136,8 +136,8 @@ async def test_provider_error_message_hides_code_and_secret(activate, idp):
             )
         )
         r = await c.get("/api/v1/auth/callback", params={"code": "CODE-123", "state": state})
-    assert r.status_code == 401
-    text = r.text
+    assert r.status_code == 302
+    text = unquote(r.headers["location"])
     assert "invalid_grant" in text
     assert "CODE-123" not in text and idp.client_secret not in text
 
@@ -207,6 +207,15 @@ async def test_oidc_test_requires_public_url(make_client, idp):
     r = await idp.start_test(c)
     assert r.status_code == 422
     assert r.json()["error"]["code"] == "public_url_required"
+
+
+async def test_oidc_test_forbidden_for_signed_in_non_admin(make_client, idp):
+    from conftest import login_as
+
+    app, c = await make_client()
+    await login_as(c, admin=False)
+    r = await idp.start_test(c)
+    assert (r.status_code, r.json()["error"]["code"]) == (403, "admin_required")
 
 
 async def test_oidc_test_needs_admin(make_client, idp):

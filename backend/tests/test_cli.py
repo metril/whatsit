@@ -53,3 +53,30 @@ def test_defaults_to_data_dir():
     args = cli.parse_args(["serve"])
     assert str(args.data_dir) == "/data" and args.port == 8000 and args.host == "0.0.0.0"
     assert str(cli.parse_args(["reset-auth"]).data_dir) == "/data"
+
+
+def test_serve_logging_drops_query_strings_and_quiets_httpx(tmp_path, monkeypatch):
+    import logging
+    import logging.config
+
+    seen = {}
+    monkeypatch.setattr(cli.uvicorn, "run", lambda app, **kw: seen.update(kw))
+    cli.main(["serve", "--data-dir", str(tmp_path)])
+    config = seen["log_config"]
+    record = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        "",
+        0,
+        '%s - "%s %s HTTP/%s" %d',
+        ("127.0.0.1:1", "GET", "/api/v1/auth/callback?code=SECRET&state=S2", "1.1", 302),
+        None,
+    )
+    names = config["handlers"]["access"]["filters"]
+    for name in names:
+        factory = config["filters"][name]["()"]
+        assert factory().filter(record)
+    text = record.getMessage()
+    assert "/api/v1/auth/callback" in text and "SECRET" not in text and "S2" not in text
+    # httpx logs full request URLs at INFO: keep them out
+    assert config["loggers"]["httpx"]["level"] == "WARNING"

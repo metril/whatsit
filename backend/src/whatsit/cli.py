@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import copy
 import logging
 import secrets
 from pathlib import Path
@@ -33,6 +34,27 @@ async def reset_auth(data_dir: Path) -> None:
         await db.close()
 
 
+class StripQuery(logging.Filter):
+    """Access-log paths without the query string: callbacks carry a one-time code and state."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple) and len(record.args) == 5:
+            client, method, path, version, status = record.args
+            record.args = (client, method, str(path).split("?", 1)[0], version, status)
+        return True
+
+
+def log_config() -> dict:
+    config = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
+    config["filters"] = {"strip_query": {"()": StripQuery}}
+    config["handlers"]["access"]["filters"] = ["strip_query"]
+    # Their request lines include full URLs, query strings too.
+    config["loggers"].update(
+        {name: {"level": "WARNING"} for name in ("httpx", "httpcore", "authlib")}
+    )
+    return config
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="whatsit")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -52,7 +74,9 @@ def main(argv: list[str] | None = None) -> int:
         print("Sign-in reset to setup mode. Restart the app for this to take effect.")
         return 0
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
-    uvicorn.run(create_app(data_dir=args.data_dir), host=args.host, port=args.port)
+    uvicorn.run(
+        create_app(data_dir=args.data_dir), host=args.host, port=args.port, log_config=log_config()
+    )
     return 0
 
 

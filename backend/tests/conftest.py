@@ -90,18 +90,17 @@ class Idp:
     def __post_init__(self):
         base = self.issuer.rstrip("/")
         self.base = base
+        self.doc = {
+            "issuer": self.issuer,
+            "authorization_endpoint": f"{base}/authorize",
+            "token_endpoint": f"{base}/token",
+            "jwks_uri": f"{base}/jwks",
+            "userinfo_endpoint": f"{base}/userinfo",
+            "id_token_signing_alg_values_supported": ["RS256"],
+        }
+        # Tests edit self.doc to model odd providers; the body is rendered per request.
         self.discovery = self.mock.get(f"{base}/.well-known/openid-configuration").mock(
-            return_value=httpx.Response(
-                200,
-                json={
-                    "issuer": self.issuer,
-                    "authorization_endpoint": f"{base}/authorize",
-                    "token_endpoint": f"{base}/token",
-                    "jwks_uri": f"{base}/jwks",
-                    "userinfo_endpoint": f"{base}/userinfo",
-                    "id_token_signing_alg_values_supported": ["RS256"],
-                },
-            )
+            side_effect=lambda request: httpx.Response(200, json=self.doc)
         )
         keys = KeySet([_RSA_KEY]).as_dict(private=False)
         self.mock.get(f"{base}/jwks").mock(return_value=httpx.Response(200, json=keys))
@@ -126,6 +125,28 @@ class Idp:
         if groups is not None:
             body["groups"] = list(groups)
         return jwt.encode({"alg": "RS256", "kid": "k1"}, body, signing_key or _RSA_KEY)
+
+    def forged_token(self, alg: str, nonce: str) -> str:
+        """An ID token with the right claims but a signature a verifier must not accept."""
+        import base64
+        import hashlib
+        import hmac
+        import json
+
+        def b64(raw: bytes) -> bytes:
+            return base64.urlsafe_b64encode(raw).rstrip(b"=")
+
+        now = int(time.time())
+        claims = {"iss": self.issuer, "aud": self.client_id, "sub": "evil", "iat": now,
+                  "exp": now + 300, "nonce": nonce, "groups": ["admins"]}  # fmt: skip
+        head = b64(json.dumps({"alg": alg, "kid": "k1"}).encode())
+        signing_input = head + b"." + b64(json.dumps(claims).encode())
+        if alg == "none":
+            return (signing_input + b".").decode()
+        key = _RSA_KEY.as_pem(private=False)  # the classic confusion: public key as HMAC secret
+        return (
+            signing_input + b"." + b64(hmac.new(key, signing_input, hashlib.sha256).digest())
+        ).decode()
 
     async def complete(self, client, authorize_url, *, code="code-1", **token_args):
         """Play the provider's side: answer the code exchange, then hit the callback."""

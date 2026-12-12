@@ -4,8 +4,18 @@ from fastapi.routing import APIRoute
 
 from whatsit.auth import AdminUser, CurrentUser, admin_user, current_user
 
-ALLOWED = ("/api/v1/health", "/api/v1/auth/")
 GATES = {current_user, admin_user}
+# Reachable without a session, by exact path. Everything else must carry a session dependency.
+OPEN = {
+    "/api/v1/health",
+    "/api/v1/auth/me",
+    "/api/v1/auth/setup",
+    "/api/v1/auth/login",
+    "/api/v1/auth/callback",
+    "/api/{path:path}",  # the two catch-alls only answer a JSON 404
+    "/api",
+    "/{full_path:path}",  # the SPA's static files
+}
 
 
 def _calls(dependant):
@@ -15,27 +25,30 @@ def _calls(dependant):
 
 
 def _walk(routes, prefix="", inherited=frozenset()):
-    """Yield (path, gates) for every API route, following routers included into the app."""
+    """Yield (path, gated) for every route, following routers included into the app.
+
+    A route type this walk does not know (websocket, Starlette route, mount) is yielded as
+    gated=None so the check fails instead of silently skipping it.
+    """
     for route in routes:
         if hasattr(route, "original_router"):  # an included router wraps its routes
             ctx = route.include_context
             more = {d.dependency for d in ctx.dependencies}
             yield from _walk(route.original_router.routes, prefix + ctx.prefix, inherited | more)
         elif isinstance(route, APIRoute):
-            gates = GATES & (set(_calls(route.dependant)) | inherited)
-            yield prefix + route.path, gates
+            gated = bool(GATES & (set(_calls(route.dependant)) | inherited))
+            yield prefix + route.path, gated
+        else:
+            yield prefix + getattr(route, "path", repr(route)), None
 
 
 def ungated_routes(app):
-    """Paths of API routes with neither health/auth/* status nor a session dependency."""
     found = []
-    for path, gates in _walk(app.router.routes):
-        if not path.startswith("/api/") or path.startswith(ALLOWED):
-            continue
-        if path == "/api/{path:path}":
-            continue  # the catch-all only ever answers a JSON 404
-        if not gates:
+    for path, gated in _walk(app.router.routes):
+        if gated is None or (not gated and path not in OPEN):
             found.append(path)
+        elif gated and path in OPEN - {"/api/v1/health"} and path.startswith("/api/v1/auth/"):
+            found.append(path)  # an auth route that is meant to be open must stay open
     return found
 
 
@@ -57,16 +70,79 @@ def _router():
     return r
 
 
-async def test_every_api_route_requires_auth(make_client):
-    app, _ = await make_client()
+async def test_every_api_route_requires_auth(make_client, static_dir):
+    app, _ = await make_client(static_dir)
     paths = [p for p, _ in _walk(app.router.routes)]
-    assert "/api/v1/auth/me" in paths  # the walk really sees included routers
+    for expected in ("/api/v1/auth/me", "/api/v1/auth/logout", "/api/v1/auth/oidc-test",
+                     "/{full_path:path}"):  # fmt: skip
+        assert expected in paths  # the walk really sees included routers and the SPA
     assert ungated_routes(app) == []
+    gated = dict(_walk(app.router.routes))
+    assert gated["/api/v1/auth/logout"] and gated["/api/v1/auth/oidc-test"]
+    assert not gated["/api/v1/auth/me"]
 
 
-async def test_route_check_flags_an_ungated_route(make_client):
-    app, _ = await make_client(routers=(_router(),))
-    assert ungated_routes(app) == ["/api/v1/_open"]
+def _kinds():
+    from starlette.responses import PlainTextResponse
+    from starlette.routing import Mount, Route, WebSocketRoute
+
+    async def ok(request):
+        return PlainTextResponse("x")
+
+    async def ws(socket):
+        await socket.close()
+
+    r = APIRouter()
+
+    @r.get("/api/v1/_open")
+    async def open_():
+        return {}
+
+    @r.get("/api/v1/auth/extra")  # a new auth route is not open unless listed
+    async def extra():
+        return {}
+
+    @r.get("/outside")
+    async def outside():
+        return {}
+
+    @r.websocket("/api/v1/_ws")
+    async def api_ws(socket):
+        await socket.close()
+
+    return {
+        "/api/v1/_open": r,
+        "/api/v1/auth/extra": r,
+        "/outside": r,
+        "/api/v1/_ws": r,
+        "/api/v1/_route": Route("/api/v1/_route", ok),
+        "/api/v1/_socket": WebSocketRoute("/api/v1/_socket", ws),
+        "/api/v1/_mount": Mount("/api/v1/_mount", routes=[Route("/x", ok)]),
+    }
+
+
+async def test_route_check_flags_every_kind_of_ungated_route(make_client):
+    app, _ = await make_client(routers=(_kinds()["/outside"],))
+    found = set(ungated_routes(app))
+    assert {"/api/v1/_open", "/api/v1/auth/extra", "/outside", "/api/v1/_ws"} <= found
+    for key in ("/api/v1/_route", "/api/v1/_socket", "/api/v1/_mount"):
+        app.router.routes.insert(0, _kinds()[key])
+    found = set(ungated_routes(app))
+    assert {"/api/v1/_route", "/api/v1/_socket", "/api/v1/_mount"} <= found
+
+
+async def test_gate_on_include_router_dependencies_counts(make_client):
+    from fastapi import Depends
+
+    app, _ = await make_client()
+    r = APIRouter()
+
+    @r.get("/api/v1/_inherited")
+    async def inherited():
+        return {}
+
+    app.include_router(r, dependencies=[Depends(current_user)])
+    assert "/api/v1/_inherited" not in ungated_routes(app)
 
 
 async def test_current_user_and_admin_user(make_client):

@@ -39,13 +39,36 @@ def build_client(issuer: str, client_id: str, client_secret: str) -> StarletteOA
     return oauth.oidc
 
 
+# Only asymmetric algorithms: a provider's advertised list is not trusted ("none" and HMAC
+# with the public key are the classic ways to forge a token when it is).
+ALLOWED_ALGS = (
+    "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"
+)  # fmt: skip
+REQUIRED_ENDPOINTS = ("authorization_endpoint", "token_endpoint", "jwks_uri")
+
+
 async def _metadata(client: StarletteOAuth2App, issuer: str) -> dict[str, Any]:
     try:
         meta = await client.load_server_metadata()
-    except (httpx.HTTPError, ValueError):
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
         raise OidcError("Could not read the provider's discovery document.") from None
+    if not isinstance(meta, dict):
+        raise OidcError("The provider's discovery document is not a JSON object.")
     if meta.get("issuer") != issuer:
         raise OidcError("The provider's issuer does not match the issuer that was entered.")
+    for key in REQUIRED_ENDPOINTS:
+        if not isinstance(meta.get(key), str) or not meta[key]:
+            raise OidcError(f"The provider's discovery document has no {key}.")
+    advertised = meta.get("id_token_signing_alg_values_supported")
+    if advertised is None:
+        allowed = ["RS256"]  # the OIDC default
+    elif isinstance(advertised, list):
+        allowed = [alg for alg in ALLOWED_ALGS if alg in advertised]
+    else:
+        allowed = []
+    if not allowed:
+        raise OidcError("The provider offers no supported ID token signing algorithm.")
+    meta["id_token_signing_alg_values_supported"] = allowed  # what authlib will accept
     return meta
 
 

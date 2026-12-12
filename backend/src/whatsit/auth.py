@@ -42,7 +42,11 @@ class SetupState:
         """Check and consume without awaiting in between, so two requests cannot both win."""
         if not self.available:
             return False
-        normalized = candidate.strip().upper().encode()
+        try:
+            normalized = candidate.strip().upper().encode()
+        except UnicodeEncodeError:  # e.g. a lone surrogate: simply a wrong code
+            self.failures += 1
+            return False
         if hmac.compare_digest(normalized, self.code.encode()):
             self.used = True
             return True
@@ -58,6 +62,7 @@ class PendingTest:
     client_secret: str
     admin_group: str
     client: StarletteOAuth2App
+    user_id: int
 
 
 def safe_next_path(value: str | None) -> str:
@@ -176,13 +181,40 @@ async def login(request: Request, next: str | None = None) -> RedirectResponse:
     return RedirectResponse(url, status_code=302)
 
 
+def _sign_in_failed(message: str) -> RedirectResponse:
+    # Sign-in is a page navigation, so errors go to the app as a redirect, not as JSON.
+    return RedirectResponse(f"/?{urlencode({'sign_in_error': message[:300]})}", status_code=302)
+
+
+def _state_known(request: Request) -> bool:
+    """Did this browser start the flow? Checked before using anything the provider sent."""
+    state = request.query_params.get("state")
+    return bool(state) and f"_state_oidc_{state}" in request.session
+
+
+def _oidc_config(values: Any) -> tuple:
+    return (
+        values.oidc_active,
+        values.oidc_issuer,
+        values.oidc_client_id,
+        values.oidc_client_secret,
+        values.oidc_admin_group,
+    )
+
+
 @router.get("/callback")
 async def callback(request: Request) -> RedirectResponse:
-    test_id = request.session.pop(TEST_KEY, None)
+    test_id = request.session.get(TEST_KEY)
     if test_id is not None:
+        if not _state_known(request):  # a forged callback must not cancel the test
+            return _test_result(False, "That sign-in response did not match the test in progress.")
+        request.session.pop(TEST_KEY, None)
         return await _finish_test(request, test_id)
     client, values = _active_client(request)
+    if not _state_known(request):
+        return _sign_in_failed("That sign-in response did not match a sign-in started here.")
     next_path = safe_next_path(request.session.pop(NEXT_KEY, None))
+    config = _oidc_config(values)
     try:
         who = await oidc.finish(
             client,
@@ -192,7 +224,9 @@ async def callback(request: Request) -> RedirectResponse:
             values.oidc_client_secret,
         )
     except oidc.OidcError as exc:
-        raise ApiError(401, "sign_in_failed", str(exc)) from None
+        return _sign_in_failed(str(exc))
+    if _oidc_config(request.app.state.settings.get()) != config:
+        return _sign_in_failed("Sign-in settings changed during sign-in. Try again.")
     is_admin = values.oidc_admin_group in (who.groups or [])
     user = await upsert_user(
         request.app.state.db, values.oidc_issuer, who.sub, who.name, who.email, is_admin
@@ -210,9 +244,13 @@ def _pending(request: Request) -> dict[str, PendingTest]:
 
 
 @router.post("/oidc-test")
-async def oidc_test(body: OidcIn, request: Request, _: AdminUser) -> dict[str, str]:
+async def oidc_test(body: OidcIn, request: Request, user: AdminUser) -> dict[str, str]:
     redirect_uri = _redirect_uri(request)
-    secret = body.client_secret or request.app.state.settings.get().oidc_client_secret
+    saved = request.app.state.settings.get()
+    secret = body.client_secret
+    # The saved secret goes only to the provider and client it was saved for.
+    if not secret and (body.issuer, body.client_id) == (saved.oidc_issuer, saved.oidc_client_id):
+        secret = saved.oidc_client_secret
     if not secret:
         raise ApiError(422, "validation_error", "client_secret: a client secret is required")
     client = oidc.build_client(body.issuer, body.client_id, secret)
@@ -225,7 +263,13 @@ async def oidc_test(body: OidcIn, request: Request, _: AdminUser) -> dict[str, s
     test_id = secrets.token_urlsafe(16)
     # The candidate, secret included, stays here; the cookie only carries the random id.
     pending[test_id] = PendingTest(
-        _monotonic() + TEST_TTL_S, body.issuer, body.client_id, secret, body.admin_group, client
+        _monotonic() + TEST_TTL_S,
+        body.issuer,
+        body.client_id,
+        secret,
+        body.admin_group,
+        client,
+        user.id,
     )
     request.session[TEST_KEY] = test_id
     return {"authorize_url": url}
@@ -257,20 +301,28 @@ async def _finish_test(request: Request, test_id: str) -> RedirectResponse:
     if test.admin_group not in who.groups:
         return _test_result(False, f"You are not in the admin group '{test.admin_group}'.")
     app = request.app
-    user = await upsert_user(app.state.db, test.issuer, who.sub, who.name, who.email, True)
-    try:
-        await app.state.settings.update_internal(
-            {
-                "oidc_issuer": test.issuer,
-                "oidc_client_id": test.client_id,
-                "oidc_client_secret": test.client_secret,
-                "oidc_admin_group": test.admin_group,
-                "oidc_active": True,
-                # A new secret ends every session made before activation, the setup one included.
-                "session_secret": secrets.token_urlsafe(48),
-            }
-        )
-    except ApiError as exc:
-        return _test_result(False, exc.message)
-    _sign_in(request, user)
+    # One at a time, and re-checked right before saving: the person who started the test may
+    # have lost admin, signed in as someone else, or another activation may have finished.
+    async with app.state.activation_lock:
+        current = await _session_user(request)
+        if current is None or current.id != test.user_id or not current.is_admin:
+            return _test_result(False, "Your admin session changed during the test. Try again.")
+        user = await upsert_user(app.state.db, test.issuer, who.sub, who.name, who.email, True)
+        try:
+            await app.state.settings.update_internal(
+                {
+                    "oidc_issuer": test.issuer,
+                    "oidc_client_id": test.client_id,
+                    "oidc_client_secret": test.client_secret,
+                    "oidc_admin_group": test.admin_group,
+                    "oidc_active": True,
+                    # A new secret ends every session made before activation, the setup one too.
+                    "session_secret": secrets.token_urlsafe(48),
+                }
+            )
+        except ApiError as exc:
+            return _test_result(False, exc.message)
+        app.state.oidc_tests.clear()
+        request.scope["session_rotation_ok"] = True
+        _sign_in(request, user)
     return _test_result(True)

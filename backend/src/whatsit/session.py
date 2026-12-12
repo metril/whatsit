@@ -60,19 +60,27 @@ class SessionMiddleware:
             unsign(values.session_secret, incoming) if incoming and values is not None else None
         )
         scope["session"] = session or {}
+        start_secret = values.session_secret if values is not None else None
         before = json.dumps(scope["session"], sort_keys=True)
 
         async def send_wrapper(message: Message) -> None:
             if message["type"] == "http.response.start":
-                self._write_cookie(scope, message, incoming, before)
+                self._write_cookie(scope, message, incoming, before, start_secret)
             await send(message)
 
         await self.app(scope, receive, send_wrapper)
 
-    def _write_cookie(self, scope: Scope, message: Message, incoming: str | None, before: str):
+    def _write_cookie(
+        self, scope: Scope, message: Message, incoming: str | None, before: str, start_secret
+    ):
         current = scope["session"]
         values = self._settings(scope)
         if values is None or not values.session_secret:
+            return
+        # The secret changed while this request ran (someone activated sign-in). Its session was
+        # read under the old secret, so it must not be re-signed with the new one; only the
+        # request that did the activation may.
+        if values.session_secret != start_secret and not scope.get("session_rotation_ok"):
             return
         if json.dumps(current, sort_keys=True) == before and (current or not incoming):
             return

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import secrets
 from collections.abc import AsyncIterator, Sequence
@@ -80,6 +81,7 @@ def create_app(
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.data_dir = data_dir
     app.state.oidc_tests = {}
+    app.state.activation_lock = asyncio.Lock()
     app.add_middleware(SessionMiddleware)
     install_error_handlers(app)
 
