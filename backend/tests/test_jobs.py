@@ -818,3 +818,39 @@ async def test_read_again_survives_a_delete_and_restore(make):
     await w.jobs.touch(gid)
     live = await w.job(gid, "queued")
     assert live is not None and live["asked"] == 1
+
+
+@pytest.mark.parametrize("kind", ["connection", "credit"])
+async def test_a_tap_then_the_schedule_never_loops_on_a_down_service(make, kind):
+    w = await make(Fake(AiError(kind), at_once=1))
+    w.provider.clock = w.clock
+    gid = await w.shot()
+    await settle(w, 7)
+    await w.jobs.ask(gid, w.user.id)
+    await w.jobs.drain()
+    for _ in range(4000):
+        await settle(w, 1)
+    gaps = [
+        (b - a).total_seconds()
+        for a, b in zip(w.provider.times, w.provider.times[1:], strict=False)
+    ]
+    assert 3 <= len(w.provider.times) <= 12
+    assert all(g >= 25 for g in gaps[1:])  # gaps[0] is the tap right after the first failure
+    assert (await w.states(gid))[-1] == "queued"
+
+
+async def test_a_tap_in_a_later_outage_window_gets_its_trial(make):
+    w = await make(Fake(AiError("connection"), at_once=1))
+    a = await w.shot()
+    await settle(w, 7)
+    await w.jobs.ask(a, w.user.id)
+    await w.jobs.drain()
+    spent = w.provider.calls
+    await w.jobs.ask(a, w.user.id)
+    await w.jobs.drain()
+    assert w.provider.calls == spent  # same window
+    await settle(w, 40)  # the scheduled trial fails: a new window
+    spent = w.provider.calls
+    await w.jobs.ask(a, w.user.id)
+    await w.jobs.drain()
+    assert w.provider.calls == spent + 1

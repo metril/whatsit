@@ -107,10 +107,10 @@ class Jobs:
         self._next_sweep = datetime.min.replace(tzinfo=UTC)
         self._gate: Gate | None = None
         self._busy = 0
-        self._trial: str | None = None  # the one job testing a closed gate
+        self._trial: tuple[str, bool] | None = None  # (job, a tap's) testing a closed gate
         self._rejected = 0  # in a row
         self._ask_spent = False  # a tap gets one trial per pause
-        self._ask_job: str | None = None
+        self._tapped = False  # a tap is waiting for its trial
         self._glitches: dict[str, int] = {}
 
     # -- lifecycle ----------------------------------------------------------------------------
@@ -210,6 +210,7 @@ class Jobs:
         self._rejected = 0
 
     def _close(self, reason: str, until: datetime | None, fp: tuple, step: int = 0) -> None:
+        self._ask_spent = False  # a new pause: a tap gets its trial again
         since = self._gate.since if self._gate and self._gate.reason == reason else self._clock()
         self._gate = Gate(reason, fp, until, since, step)
 
@@ -373,6 +374,8 @@ class Jobs:
                     or (g.reason == "unreachable" and g.until is None)
                 ):
                     self._reset_gate()  # "Try again"; otherwise the asked job is the one trial
+                elif g and not self._ask_spent:
+                    self._tapped = True
         self._wake.set()
 
     async def _sweep(self) -> None:
@@ -425,7 +428,8 @@ class Jobs:
         if g.until is None:
             return None
         if now < g.until:
-            return "ask" if g.reason in ("busy", "limit", "no_credit", "unreachable") else None
+            tapped = self._tapped and g.reason in ("busy", "limit", "no_credit", "unreachable")
+            return "ask" if tapped else None
         if g.reason in ("unreachable", "no_credit"):
             return None if self._trial else "trial"
         self._reset_gate()  # busy, limit: the time is up
@@ -451,9 +455,9 @@ class Jobs:
             if job is None:
                 return
             if mode in ("trial", "ask"):
-                self._trial = job["id"]
+                self._trial = (job["id"], mode == "ask")
                 if mode == "ask":
-                    self._ask_spent, self._ask_job = True, job["id"]
+                    self._ask_spent, self._tapped = True, False
                 mode = None
             task = asyncio.create_task(self._run(job))
             self._running.add(task)
@@ -510,7 +514,7 @@ class Jobs:
             log.warning("a reading failed unexpectedly: %s", type(exc).__name__)
             await self._glitch(job)
         finally:
-            if self._trial == job["id"]:
+            if self._trial and self._trial[0] == job["id"]:
                 self._trial = None
 
     async def _requeue(self, job_id: str, *, after: datetime | None = None) -> None:
@@ -604,7 +608,8 @@ class Jobs:
             if self._rejected >= 3:
                 self._close("unsupported", None, fp)
             return
-        trial = self._trial == job["id"] and self._ask_job != job["id"]
+        mine = self._trial is not None and self._trial[0] == job["id"]
+        trial, tap = mine and not self._trial[1], mine and self._trial[1]
         if self._fp() != fp:  # the settings changed under this call: nothing is learned
             await self._requeue(job["id"])
             return
@@ -621,16 +626,18 @@ class Jobs:
                 until = max(until, g.until)
             self._close("busy", until, fp)
         elif kind == "connection":
-            if g and g.reason == "unreachable" and not trial:
-                pass  # others that were already out when it closed
+            if tap or (g and g.reason == "unreachable" and not trial):
+                pass  # a tap's trial, or others that were already out when it closed
             else:
                 until, step = self._next_trial(now, g, trial)
                 self._close("unreachable", until, fp, step)
         elif kind == "credit":
-            if self._ask_job != job["id"]:  # a tap's trial does not move the hour on
+            if not tap:  # a tap's trial does not move the hour on
                 self._close("no_credit", now + timedelta(seconds=self._wait(NO_CREDIT_S)), fp)
         else:  # auth, unsupported
             self._close("bad_key" if kind == "auth" else "unsupported", None, fp)
+        if tap:
+            self._ask_spent = True  # still the same pause: no second tap trial
         await self._requeue(job["id"])
 
     def _next_trial(self, now: datetime, g: Gate | None, trial: bool):
