@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { App } from "../App.tsx";
@@ -9,12 +9,17 @@ import { Probe } from "./Probe.tsx";
 export const where = () => ({ ...seen });
 
 export function renderApp(route = "/") {
-  return render(
-    <QueryClientProvider client={createQueryClient()}>
+  const client = createQueryClient();
+  const view = render(
+    <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[route]}>
         <App />
         <Probe />
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return { ...view, client };
 }
+
+/** Lets pending requests and timers finish inside act, for "nothing should happen" checks. */
+export const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 50)); });

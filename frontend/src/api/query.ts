@@ -1,15 +1,20 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { api, hooks } from "./client.ts";
-import type { Me } from "./types.ts";
-
-export const signedOut: Me = { state: "signed_out", user: null };
 
 export function createQueryClient(): QueryClient {
   const client = new QueryClient({
-    // Failures are shown with a Retry button instead of being retried silently.
-    defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
+    defaultOptions: {
+      // Failures are shown with a Retry button instead of being retried silently, and
+      // "offline" must be tried rather than paused forever.
+      queries: { retry: false, refetchOnWindowFocus: false, networkMode: "always" },
+      mutations: { networkMode: "always" },
+    },
   });
-  hooks.onUnauthorized = () => client.setQueryData(["me"], signedOut);
+  // After a 401 the server decides what comes next (sign-in, or setup before sign-in exists).
+  hooks.onUnauthorized = () => {
+    client.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" });
+    void client.invalidateQueries({ queryKey: ["me"] });
+  };
   return client;
 }
 

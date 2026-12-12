@@ -77,3 +77,55 @@ describe("sign-in errors", () => {
     await waitFor(() => expect(where().search).toBe(""));
   });
 });
+
+describe("sign out", () => {
+  it("leads back to sign-in", async () => {
+    fakeBackend();
+    renderApp();
+    await userEvent.click((await screen.findAllByRole("button", { name: "Sign out" }))[0]);
+    expect(await screen.findByRole("link", { name: "Sign in" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /Hello/ })).not.toBeInTheDocument();
+  });
+
+  it("leads to setup when sign-in isn't set up yet", async () => {
+    const b = fakeBackend();
+    b.afterLogout = { state: "setup", user: null };
+    renderApp();
+    await userEvent.click((await screen.findAllByRole("button", { name: "Sign out" }))[0]);
+    expect(await screen.findByLabelText("Setup code")).toBeInTheDocument();
+  });
+
+  it("a failed sign-out says so and stays signed in", async () => {
+    const b = fakeBackend();
+    b.logoutStatus = 500;
+    renderApp();
+    await userEvent.click((await screen.findAllByRole("button", { name: "Sign out" }))[0]);
+    expect(await screen.findByText("Sign-out failed on the server.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Hello/ })).toBeInTheDocument();
+  });
+});
+
+describe("responses", () => {
+  it("a 200 that is not JSON shows a plain message with Retry", async () => {
+    server.use(http.get("/api/v1/auth/me", () => new HttpResponse("<html>proxy</html>", { status: 200 })));
+    renderApp();
+    expect(await screen.findByText("The server sent something unexpected. Try again.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+});
+
+describe("sign-in return path", () => {
+  it("drops sign_in_error without leaving a stray separator", async () => {
+    fakeBackend({ me: { state: "signed_out", user: null } });
+    renderApp("/?sign_in_error=denied&foo=1");
+    const link = await screen.findByRole("link", { name: "Sign in" });
+    expect(link).toHaveAttribute("href", "/api/v1/auth/login?next=%2F%3Ffoo%3D1");
+  });
+
+  it("keeps other parameters of the current path", async () => {
+    fakeBackend({ me: { state: "signed_out", user: null } });
+    renderApp("/connections?x=1&sign_in_error=failed");
+    const link = await screen.findByRole("link", { name: "Sign in" });
+    expect(link).toHaveAttribute("href", "/api/v1/auth/login?next=%2Fconnections%3Fx%3D1");
+  });
+});

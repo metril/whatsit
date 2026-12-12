@@ -15,12 +15,13 @@ export function Setup() {
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (state.status === "busy") return;
     const done = await run(() => api.setup(code.trim()));
     if (done) client.setQueryData(["me"], done.value);
   }
   return (
     <CenterScreen>
-      <Film frame="01" label="Setup">
+      <Film frame="01">
         <form className="stack" onSubmit={submit} noValidate>
           <h1>Set up whatsit</h1>
           <p className="lede">Enter the setup code. It is in the container log.</p>

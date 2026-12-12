@@ -1,33 +1,41 @@
-import { useState } from "react";
 import { api } from "../../api/client.ts";
 import type { Settings, SettingsIn } from "../../api/types.ts";
 import { Field } from "../../components/Field.tsx";
 import { SaveForm } from "../../components/SaveForm.tsx";
 import { Section } from "../../components/Section.tsx";
 import { SecretField } from "../../components/SecretField.tsx";
+import { useDrafts } from "../../lib/drafts.ts";
 import { only, secretChange, textChange } from "../../lib/diff.ts";
 import type { SecretDraft } from "../../lib/diff.ts";
 import { useTester } from "./useTester.tsx";
 import { addressWarnings, useSaveSettings } from "./save.ts";
 
+interface Drafts {
+  labelmaker_url: string;
+  labelmaker_key: SecretDraft;
+}
+
 export function LabelMakerSection({ settings }: { settings: Settings }) {
   const save = useSaveSettings();
-  const [url, setUrl] = useState(settings.labelmaker_url ?? "");
-  const [key, setKey] = useState<SecretDraft>(undefined);
+  const { draft, set, settle } = useDrafts<Drafts>();
+  const url = draft.labelmaker_url ?? settings.labelmaker_url ?? "";
   const changes: SettingsIn = only({
-    labelmaker_url: textChange(settings.labelmaker_url, url),
-    labelmaker_key: secretChange(key),
+    labelmaker_url: textChange(settings.labelmaker_url, url, true),
+    labelmaker_key: secretChange(draft.labelmaker_key),
   });
   const dirty = Object.keys(changes).length > 0;
-  const test = useTester(() => api.testService("labelmaker"), dirty);
+  const blocked = dirty ? "Save your changes to test them." : null;
+  const scope = `${settings.labelmaker_url}|${settings.labelmaker_key.set}`;
+  const test = useTester(() => api.testService("labelmaker"), scope, blocked);
   return (
     <Section title="Label maker" intro="The label printing service that makes your labels.">
       <SaveForm
         dirty={dirty}
         warnings={addressWarnings(settings, changes)}
         onSave={async () => {
+          const sent = { ...draft };
           await save(changes);
-          setKey(undefined);
+          settle(sent);
         }}
         actions={test.button}
         after={test.notice}
@@ -39,9 +47,9 @@ export function LabelMakerSection({ settings }: { settings: Settings }) {
           autoComplete="off"
           placeholder="https://labels.example.com"
           value={url}
-          onChange={(e) => setUrl(e.target.value)}
+          onChange={(e) => set("labelmaker_url", e.target.value)}
         />
-        <SecretField label="Key" saved={settings.labelmaker_key.set} draft={key} onChange={setKey} />
+        <SecretField label="Key" saved={settings.labelmaker_key.set} draft={draft.labelmaker_key} onChange={(v) => set("labelmaker_key", v)} />
       </SaveForm>
     </Section>
   );

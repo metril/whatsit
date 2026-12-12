@@ -1,9 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
-import { api } from "../api/client.ts";
-import { signedOut } from "../api/query.ts";
+import { api, ApiError } from "../api/client.ts";
 import type { User } from "../api/types.ts";
 import { Button } from "./Button.tsx";
+import { Notice } from "./Notice.tsx";
 import { Wordmark } from "./Film.tsx";
 
 const icon = {
@@ -28,13 +29,24 @@ function Item({ to, label, glyph }: { to: string; label: string; glyph: keyof ty
 
 export function Shell({ user }: { user: User }) {
   const client = useQueryClient();
+  const [failure, setFailure] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   async function signOut() {
+    setFailure(null);
+    setBusy(true);
     try {
       await api.logout();
-    } finally {
-      client.clear();
-      client.setQueryData(["me"], signedOut);
+    } catch (e) {
+      // No session any more is as good as signed out; anything else means we still are.
+      if (!(e instanceof ApiError && e.status === 401)) {
+        setFailure(e instanceof Error ? e.message : "Sign-out didn't work. Try again.");
+        setBusy(false);
+        return;
+      }
     }
+    client.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" });
+    await client.invalidateQueries({ queryKey: ["me"] });
+    setBusy(false);
   }
   return (
     <div className="shell">
@@ -48,10 +60,15 @@ export function Shell({ user }: { user: User }) {
         </nav>
         <div className="acct">
           <span className="acct-name">{user.name}</span>
-          <Button variant="quiet" onClick={signOut}>Sign out</Button>
+          <Button variant="quiet" busy={busy} onClick={() => void signOut()}>Sign out</Button>
         </div>
       </header>
       <main className="main" id="main" tabIndex={-1}>
+        {failure && (
+          <div className="page notice-gap">
+            <Notice tone="error">{failure}</Notice>
+          </div>
+        )}
         <Outlet />
       </main>
     </div>

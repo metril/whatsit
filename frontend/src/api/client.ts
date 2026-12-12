@@ -36,10 +36,11 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   if (res.status === 204) return undefined as T;
   const text = await res.text();
   let data: unknown;
+  let parsed = true;
   try {
     data = text ? JSON.parse(text) : undefined;
   } catch {
-    data = undefined;
+    parsed = false;
   }
   if (res.status === 401 && path !== "/auth/setup") hooks.onUnauthorized();
   if (!res.ok) {
@@ -50,6 +51,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       err?.message ?? (res.status >= 500 ? "The server had a problem. Try again." : "Something went wrong."),
     );
   }
+  // A proxy sign-in page or similar can answer 200 with something that is not our JSON.
+  if (!parsed || data === undefined) throw new ApiError(res.status, "bad_response", "The server sent something unexpected. Try again.");
   return data as T;
 }
 

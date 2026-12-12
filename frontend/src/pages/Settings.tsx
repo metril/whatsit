@@ -1,6 +1,9 @@
+import { useEffect, useState } from "react";
 import { useHealth, useSettings } from "../api/query.ts";
 import { Notice } from "../components/Notice.tsx";
+import { Problem } from "../components/Problem.tsx";
 import { useFlash } from "../lib/flash.ts";
+import { oidcStash } from "../lib/oidcStash.ts";
 import { AiSection } from "./settings/AiSection.tsx";
 import { LabelMakerSection } from "./settings/LabelMakerSection.tsx";
 import { ServersSection } from "./settings/ServersSection.tsx";
@@ -12,24 +15,26 @@ export function Settings() {
   const settings = useSettings();
   const health = useHealth();
   const { oidc_test: test, message } = useFlash(KEYS);
+  // After a failed test the form comes back as it was (minus the secret); then the copy is forgotten.
+  const [restored] = useState(() => (test === "error" ? oidcStash.read() : null));
+  useEffect(() => oidcStash.clear(), []);
   return (
-    <div className="page page-wide">
+    <div className="page">
       <div className="page-head">
         <h1>Settings</h1>
         {test === "ok" && <Notice tone="ok">Sign-in test passed. People can now sign in with your provider.</Notice>}
         {test === "error" && <Notice tone="error">{message || "The sign-in test didn't work."}</Notice>}
       </div>
-      {settings.isError ? (
-        <Notice tone="error">{settings.error.message}</Notice>
-      ) : !settings.data ? (
-        <div className="skeleton" role="status" aria-label="Loading"><div className="bar lg" /><div className="bar" /><div className="bar sm" /></div>
-      ) : (
+      {settings.isError && <Problem error={settings.error} onRetry={() => void settings.refetch()} />}
+      {settings.data ? (
         <div>
-          <SignInSection settings={settings.data} />
+          <SignInSection settings={settings.data} restored={restored} />
           <ServersSection settings={settings.data} />
           <AiSection settings={settings.data} />
           <LabelMakerSection settings={settings.data} />
         </div>
+      ) : (
+        !settings.isError && <div className="skeleton" role="status" aria-label="Loading"><div className="bar lg" /><div className="bar" /><div className="bar sm" /></div>
       )}
       {health.data && <p className="foot">whatsit {health.data.version}</p>}
     </div>

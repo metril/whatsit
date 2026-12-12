@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { renderApp } from "../test/utils.tsx";
-import { fakeBackend } from "../test/backend.ts";
+import { fakeBackend, member } from "../test/backend.ts";
+import { server } from "../test/server.ts";
 
 const panel = (name: string) => screen.getByRole("region", { name });
 
@@ -63,6 +65,73 @@ describe("Connections", () => {
     renderApp("/connections");
     const homebox = await screen.findByRole("region", { name: "Homebox" });
     expect(within(homebox).getByText(/Profile, then API Keys/)).toBeInTheDocument();
-    expect(within(panel("Paperless")).getByText(/hasn't set the Paperless address/)).toBeInTheDocument();
+    expect(within(panel("Paperless")).getByText(/Paperless address isn't set yet/)).toBeInTheDocument();
+  });
+});
+
+describe("Connections: focus, announcements, failures", () => {
+  it("after connecting, focus moves to the panel heading and the result is announced", async () => {
+    fakeBackend();
+    renderApp("/connections");
+    const user = userEvent.setup();
+    const homebox = await screen.findByRole("region", { name: "Homebox" });
+    await user.type(within(homebox).getByLabelText("API key"), "k");
+    await user.click(within(homebox).getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(within(homebox).getByRole("heading", { name: "Homebox" })).toHaveFocus());
+    expect(within(homebox).getByRole("status")).toHaveTextContent("Connected to Homebox as ada.");
+  });
+
+  it("after disconnecting, focus lands on the panel heading and it is announced", async () => {
+    const b = fakeBackend();
+    b.connections.homebox = { server_configured: true, connected: true, account: "ada" };
+    renderApp("/connections");
+    const user = userEvent.setup();
+    const homebox = await screen.findByRole("region", { name: "Homebox" });
+    await user.click(within(homebox).getByRole("button", { name: "Disconnect" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(within(homebox).getByRole("heading", { name: "Homebox" })).toHaveFocus());
+    expect(within(homebox).getByRole("status")).toHaveTextContent("Disconnected from Homebox.");
+  });
+
+  it("admins are pointed to Settings when a server address is missing; members are told to ask", async () => {
+    const b = fakeBackend();
+    b.connections.paperless.server_configured = false;
+    const first = renderApp("/connections");
+    const link = await within(await screen.findByRole("region", { name: "Paperless" })).findByRole("link", { name: /Settings/ });
+    expect(link).toHaveAttribute("href", "/settings");
+    first.unmount();
+    const m = fakeBackend({ me: { state: "signed_in", user: member } });
+    m.connections.paperless.server_configured = false;
+    renderApp("/connections");
+    const panelEl = await screen.findByRole("region", { name: "Paperless" });
+    expect(within(panelEl).getByText(/hasn't set the Paperless address/)).toBeInTheDocument();
+    expect(within(panelEl).queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("shows Retry instead of a skeleton that never ends, then recovers", async () => {
+    fakeBackend();
+    server.use(http.get("/api/v1/me/connections", () => HttpResponse.error()));
+    renderApp("/connections");
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Loading" })).not.toBeInTheDocument();
+    server.resetHandlers();
+    fakeBackend();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("region", { name: "Homebox" })).toBeInTheDocument();
+  });
+
+  it("a failed refresh keeps the panels and what was typed, with a notice and Retry", async () => {
+    const b = fakeBackend();
+    renderApp("/connections");
+    const user = userEvent.setup();
+    const paperless = await screen.findByRole("region", { name: "Paperless" });
+    await user.type(within(paperless).getByLabelText("API token"), "typed-token");
+    const homebox = screen.getByRole("region", { name: "Homebox" });
+    await user.type(within(homebox).getByLabelText("API key"), "k");
+    b.connectionsStatus = 503;
+    await user.click(within(homebox).getByRole("button", { name: "Connect" }));
+    expect(await screen.findByText("Connections are unavailable.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Paperless" })).getByLabelText("API token")).toHaveValue("typed-token");
   });
 });

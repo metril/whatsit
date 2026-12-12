@@ -1,14 +1,16 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { api } from "../api/client.ts";
-import { useConnections } from "../api/query.ts";
+import { Link } from "react-router-dom";
+import { useConnections, useMe } from "../api/query.ts";
 import type { Conn, ConnService } from "../api/types.ts";
 import { Button } from "../components/Button.tsx";
 import { Dialog } from "../components/Dialog.tsx";
 import { Field } from "../components/Field.tsx";
 import { Film, Grease } from "../components/Film.tsx";
 import { Notice } from "../components/Notice.tsx";
+import { Problem } from "../components/Problem.tsx";
 import { useAction } from "../lib/useAction.ts";
 
 const INFO: Record<ConnService, { name: string; keyLabel: string; where: string; frame: string }> = {
@@ -16,7 +18,7 @@ const INFO: Record<ConnService, { name: string; keyLabel: string; where: string;
   paperless: { name: "Paperless", keyLabel: "API token", where: "Find the token in Paperless under My Profile, then the API token.", frame: "02" },
 };
 
-function Panel({ service, conn }: { service: ConnService; conn: Conn }) {
+function Panel({ service, conn, admin }: { service: ConnService; conn: Conn; admin: boolean }) {
   const info = INFO[service];
   const client = useQueryClient();
   const [token, setToken] = useState("");
@@ -25,15 +27,20 @@ function Panel({ service, conn }: { service: ConnService; conn: Conn }) {
   const connect = useAction();
   const disconnect = useAction();
   const headingId = `conn-${service}`;
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [said, setSaid] = useState<"connected" | "disconnected" | null>(null);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (connect.state.status === "busy") return;
     setFailure(null);
     const done = await connect.run(() => api.connect(service, token));
     if (!done) return;
     if (done.value.ok) {
       setToken("");
+      setSaid("connected");
       await client.invalidateQueries({ queryKey: ["connections"] });
+      heading.current?.focus(); // the form that had focus is gone
     } else {
       setFailure(done.value.message);
     }
@@ -41,18 +48,29 @@ function Panel({ service, conn }: { service: ConnService; conn: Conn }) {
   async function remove() {
     setConfirming(false);
     const done = await disconnect.run(() => api.disconnect(service));
-    if (done) await client.invalidateQueries({ queryKey: ["connections"] });
+    if (!done) return;
+    setSaid("disconnected");
+    await client.invalidateQueries({ queryKey: ["connections"] });
+    heading.current?.focus();
   }
 
   return (
-    <Film frame={info.frame} label="Your account" small aria-labelledby={headingId}>
+    <Film frame={info.frame} small aria-labelledby={headingId}>
       <div className="stack">
-        <h2 id={headingId}>{info.name}</h2>
+        <h2 id={headingId} ref={heading} tabIndex={-1}>{info.name}</h2>
         <div className="status-line">
           {conn.connected ? <Grease>{conn.account ?? "Connected"}</Grease> : <span className="pending-tag">Not connected</span>}
         </div>
+        <p className="sr-only" role="status">
+          {said === "connected" && `Connected to ${info.name}${conn.account ? ` as ${conn.account}` : ""}.`}
+          {said === "disconnected" && `Disconnected from ${info.name}.`}
+        </p>
         {!conn.server_configured ? (
-          <p className="muted">Your admin hasn't set the {info.name} address yet. Connecting will be possible once they have.</p>
+          admin ? (
+            <p className="muted">The {info.name} address isn't set yet. <Link to="/settings">Set it in Settings</Link>, then connect here.</p>
+          ) : (
+            <p className="muted">Your admin hasn't set the {info.name} address yet. Connecting will be possible once they have.</p>
+          )
         ) : conn.connected ? (
           <div>
             <Button variant="danger" onClick={() => setConfirming(true)}>Disconnect</Button>
@@ -95,21 +113,21 @@ function Panel({ service, conn }: { service: ConnService; conn: Conn }) {
 
 export function Connections() {
   const conns = useConnections();
+  const admin = useMe().data?.user?.is_admin ?? false;
   return (
-    <div className="page page-wide">
+    <div className="page">
       <div className="page-head">
         <h1>Connections</h1>
         <p className="lede">Link your own accounts. Each person uses their own key.</p>
       </div>
-      {conns.isError ? (
-        <Notice tone="error">{conns.error.message}</Notice>
-      ) : !conns.data ? (
-        <div className="skeleton" role="status" aria-label="Loading"><div className="bar lg" /><div className="bar" /></div>
-      ) : (
+      {conns.isError && <Problem error={conns.error} onRetry={() => void conns.refetch()} />}
+      {conns.data ? (
         <div className="panels">
-          <Panel service="homebox" conn={conns.data.homebox} />
-          <Panel service="paperless" conn={conns.data.paperless} />
+          <Panel service="homebox" conn={conns.data.homebox} admin={admin} />
+          <Panel service="paperless" conn={conns.data.paperless} admin={admin} />
         </div>
+      ) : (
+        !conns.isError && <div className="skeleton" role="status" aria-label="Loading"><div className="bar lg" /><div className="bar" /></div>
       )}
     </div>
   );

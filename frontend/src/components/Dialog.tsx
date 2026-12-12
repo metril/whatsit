@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef } from "react";
-import type { KeyboardEvent, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 const FOCUSABLE = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])';
@@ -13,34 +13,48 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
 
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
-    const target = box.current?.querySelector<HTMLElement>("[data-autofocus]") ?? box.current?.querySelector<HTMLElement>(FOCUSABLE);
+    const items = () => [...(box.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])];
+    const target = box.current?.querySelector<HTMLElement>("[data-autofocus]") ?? items()[0];
     (target ?? box.current)?.focus();
-    return () => opener?.focus();
-  }, []);
 
-  function onKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      close.current();
-      return;
+    // On the document, not the box: focus can end up on the page body, and Escape and Tab must still work.
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close.current();
+        return;
+      }
+      if (e.key !== "Tab" || !box.current) return;
+      const list = items();
+      if (list.length === 0) return e.preventDefault();
+      const active = document.activeElement;
+      const inside = box.current.contains(active);
+      if (!inside) {
+        e.preventDefault();
+        (e.shiftKey ? list[list.length - 1] : list[0]).focus();
+      } else if (e.shiftKey && (active === list[0] || active === box.current)) {
+        e.preventDefault();
+        list[list.length - 1].focus();
+      } else if (!e.shiftKey && active === list[list.length - 1]) {
+        e.preventDefault();
+        list[0].focus();
+      }
     }
-    if (e.key !== "Tab" || !box.current) return;
-    const items = [...box.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
-    if (items.length === 0) return e.preventDefault();
-    const first = items[0];
-    const last = items[items.length - 1];
-    if (e.shiftKey && (document.activeElement === first || document.activeElement === box.current)) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault();
-      first.focus();
+    function onFocusIn(e: FocusEvent) {
+      if (box.current && e.target instanceof Node && !box.current.contains(e.target)) (items()[0] ?? box.current).focus();
     }
-  }
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("focusin", onFocusIn);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("focusin", onFocusIn);
+      opener?.focus();
+    };
+  }, []);
 
   return createPortal(
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && close.current()}>
-      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} ref={box} onKeyDown={onKeyDown}>
+      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} ref={box}>
         <h2 id={titleId}>{title}</h2>
         {children}
       </div>

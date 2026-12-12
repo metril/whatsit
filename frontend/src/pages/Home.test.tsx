@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { server } from "../test/server.ts";
 import { renderApp, where } from "../test/utils.tsx";
 import { admin, configuredSettings, fakeBackend, member } from "../test/backend.ts";
 
@@ -56,5 +59,27 @@ describe("Home", () => {
     fakeBackend({ me: { state: "signed_in", user: admin } });
     renderApp();
     expect((await screen.findAllByRole("link", { name: "Settings" })).length).toBeGreaterThan(0);
+  });
+});
+
+describe("Home links and failures", () => {
+  it("the whole to-do row, arrow included, is the link", async () => {
+    fakeBackend();
+    renderApp();
+    const link = await screen.findByRole("link", { name: /Connect your Homebox account/ });
+    expect(link.closest("li")?.firstElementChild).toBe(link);
+    expect(link).toHaveTextContent("→");
+  });
+
+  it("offers Retry when the server can't be reached and recovers", async () => {
+    fakeBackend();
+    server.use(http.get("/api/v1/me/connections", () => HttpResponse.error()));
+    renderApp();
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Loading" })).not.toBeInTheDocument();
+    server.resetHandlers();
+    fakeBackend();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("list", { name: "Still to do" })).toBeInTheDocument();
   });
 });

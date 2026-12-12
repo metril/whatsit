@@ -7,6 +7,8 @@ import { Notice } from "./Notice.tsx";
 
 interface Props {
   dirty: boolean;
+  /** True while a field holds something that can't be saved; Save stays off. */
+  invalid?: boolean;
   /** Sentences shown in a confirmation before saving; empty means save straight away. */
   warnings?: string[];
   onSave: () => Promise<void>;
@@ -18,7 +20,7 @@ interface Props {
 }
 
 /** One form that saves on its own and shows its own saving, saved and error states. */
-export function SaveForm({ dirty, warnings = [], onSave, actions, after, children }: Props) {
+export function SaveForm({ dirty, invalid, warnings = [], onSave, actions, after, children }: Props) {
   const { state, run } = useAction();
   const [confirming, setConfirming] = useState(false);
 
@@ -28,7 +30,7 @@ export function SaveForm({ dirty, warnings = [], onSave, actions, after, childre
   }
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (!dirty || state.status === "busy") return;
+    if (!dirty || invalid || state.status === "busy") return;
     if (warnings.length > 0) setConfirming(true);
     else void save();
   }
@@ -37,7 +39,7 @@ export function SaveForm({ dirty, warnings = [], onSave, actions, after, childre
     <form className="form" onSubmit={submit} noValidate>
       {children}
       <div className="row">
-        <Button type="submit" variant="primary" busy={busy} disabled={!dirty}>
+        <Button type="submit" variant="primary" busy={busy} disabled={!dirty || invalid}>
           {busy ? "Saving…" : "Save"}
         </Button>
         {actions}

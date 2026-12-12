@@ -12,6 +12,8 @@ beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 afterEach(() => {
   cleanup();
   server.resetHandlers();
+  sessionStorage.clear();
+  localStorage.clear();
   window.history.replaceState(null, "", "/");
 });
 afterAll(() => server.close());

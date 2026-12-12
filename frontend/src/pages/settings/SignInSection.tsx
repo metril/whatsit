@@ -10,7 +10,10 @@ import { Notice } from "../../components/Notice.tsx";
 import { SaveForm } from "../../components/SaveForm.tsx";
 import { Section } from "../../components/Section.tsx";
 import { SecretField } from "../../components/SecretField.tsx";
+import { useDrafts } from "../../lib/drafts.ts";
 import { only, textChange } from "../../lib/diff.ts";
+import { oidcStash } from "../../lib/oidcStash.ts";
+import type { OidcValues } from "../../lib/oidcStash.ts";
 import type { SecretDraft } from "../../lib/diff.ts";
 import { nav } from "../../lib/nav.ts";
 import { useAction } from "../../lib/useAction.ts";
@@ -18,17 +21,26 @@ import { useSaveSettings } from "./save.ts";
 
 function PublicAddress({ settings }: { settings: Settings }) {
   const save = useSaveSettings();
-  const [value, setValue] = useState(settings.public_url ?? window.location.origin);
-  const changes: SettingsIn = only({ public_url: textChange(settings.public_url, value) });
+  const { draft, set, settle } = useDrafts<{ public_url: string }>();
+  // Until it is saved, the address in use now is offered.
+  const value = draft.public_url ?? settings.public_url ?? window.location.origin;
+  const changes: SettingsIn = only({ public_url: textChange(settings.public_url, value, true) });
   return (
-    <SaveForm dirty={Object.keys(changes).length > 0} onSave={() => save(changes)}>
+    <SaveForm
+      dirty={Object.keys(changes).length > 0}
+      onSave={async () => {
+        const sent = { ...draft };
+        await save(changes);
+        settle(sent);
+      }}
+    >
       <Field
         label="Public address"
         type="url"
         inputMode="url"
         autoComplete="off"
         value={value}
-        onChange={(e) => setValue(e.target.value)}
+        onChange={(e) => set("public_url", e.target.value)}
         hint={
           settings.public_url
             ? "The address people use to open whatsit."
@@ -76,53 +88,74 @@ function RedirectAddress({ url }: { url: string }) {
   );
 }
 
-function Oidc({ settings, publicUrl }: { settings: Settings; publicUrl: string }) {
+function Oidc({ settings, publicUrl, restored }: { settings: Settings; publicUrl: string; restored: OidcValues | null }) {
   const o = settings.oidc;
-  const [issuer, setIssuer] = useState(o.issuer ?? "");
-  const [clientId, setClientId] = useState(o.client_id ?? "");
-  const [group, setGroup] = useState(o.admin_group ?? "");
-  const [secret, setSecret] = useState<SecretDraft>(undefined);
+  const { draft, set } = useDrafts<{ issuer: string; clientId: string; group: string; secret: SecretDraft }>();
+  const issuer = draft.issuer ?? restored?.issuer ?? o.issuer ?? "";
+  const clientId = draft.clientId ?? restored?.clientId ?? o.client_id ?? "";
+  const group = draft.group ?? restored?.group ?? o.admin_group ?? "";
   const [asking, setAsking] = useState(false);
   const start = useAction();
+  const attempt = useRef(0);
 
-  const typed = typeof secret === "string" ? secret.trim() : "";
-  const haveSecret = typed !== "" || (o.client_secret.set && secret !== null);
-  const ready = issuer.trim() && clientId.trim() && group.trim() && haveSecret;
+  // A new provider or client needs its own secret; the saved one only goes back to what it was saved for.
+  const sameClient = issuer.trim() === o.issuer && clientId.trim() === o.client_id;
+  const canKeepSaved = o.client_secret.set && sameClient;
+  const typed = typeof draft.secret === "string" ? draft.secret.trim() : "";
+  const ready = issuer.trim() && clientId.trim() && group.trim() && (typed !== "" || canKeepSaved);
 
+  function cancel() {
+    attempt.current += 1; // a late answer to the abandoned request is ignored
+    start.reset();
+    oidcStash.clear();
+    setAsking(false);
+  }
   async function begin() {
+    const mine = ++attempt.current;
     const body: { issuer: string; client_id: string; admin_group: string; client_secret?: string } = {
       issuer: issuer.trim(),
       client_id: clientId.trim(),
       admin_group: group.trim(),
     };
     if (typed) body.client_secret = typed;
+    oidcStash.save({ issuer: body.issuer, clientId: body.client_id, group: body.admin_group });
     const done = await start.run(() => api.oidcTest(body));
-    if (done) nav.to(done.value.authorize_url);
-    else setAsking(false);
+    if (mine !== attempt.current) return;
+    if (done) {
+      nav.to(done.value.authorize_url);
+    } else {
+      oidcStash.clear();
+      setAsking(false);
+    }
   }
   function submit(e: FormEvent) {
     e.preventDefault();
     if (ready) setAsking(true);
   }
+  const secretHint = !canKeepSaved && o.client_secret.set
+    ? "Enter the client secret again: the issuer or client ID changed."
+    : restored
+      ? "Enter the client secret again. It is never kept."
+      : undefined;
   return (
     <form className="form" onSubmit={submit} noValidate>
       <h3>
         Your sign-in provider {o.active && <Grease>Active</Grease>}
       </h3>
       <RedirectAddress url={`${publicUrl}/api/v1/auth/callback`} />
-      <Field label="Issuer address" type="url" inputMode="url" autoComplete="off" value={issuer} onChange={(e) => setIssuer(e.target.value)} placeholder="https://id.example.com" />
-      <Field label="Client ID" autoComplete="off" value={clientId} onChange={(e) => setClientId(e.target.value)} />
-      <SecretField label="Client secret" saved={o.client_secret.set} draft={secret} onChange={setSecret} />
-      <Field label="Admin group" autoComplete="off" value={group} onChange={(e) => setGroup(e.target.value)} hint="People in this group are admins." />
+      <Field label="Issuer address" type="url" inputMode="url" autoComplete="off" value={issuer} onChange={(e) => set("issuer", e.target.value)} placeholder="https://id.example.com" />
+      <Field label="Client ID" autoComplete="off" value={clientId} onChange={(e) => set("clientId", e.target.value)} />
+      <SecretField label="Client secret" saved={canKeepSaved} draft={draft.secret} onChange={(v) => set("secret", v)} removable={false} hint={secretHint} />
+      <Field label="Admin group" autoComplete="off" value={group} onChange={(e) => set("group", e.target.value)} hint="People in this group are admins." />
       <div className="row">
         <Button type="submit" variant="primary" disabled={!ready}>Test sign-in</Button>
       </div>
       {start.state.status === "error" && <Notice tone="error">{start.state.message}</Notice>}
       {asking && (
-        <Dialog title="Test sign-in" onClose={() => setAsking(false)}>
+        <Dialog title="Test sign-in" onClose={cancel}>
           <p>You'll sign in once to prove it works. Nothing changes if it fails.</p>
           <div className="dialog-actions">
-            <Button onClick={() => setAsking(false)}>Cancel</Button>
+            <Button onClick={cancel}>Cancel</Button>
             <Button variant="primary" busy={start.state.status === "busy"} onClick={() => void begin()}>Continue</Button>
           </div>
         </Dialog>
@@ -131,11 +164,11 @@ function Oidc({ settings, publicUrl }: { settings: Settings; publicUrl: string }
   );
 }
 
-export function SignInSection({ settings }: { settings: Settings }) {
+export function SignInSection({ settings, restored }: { settings: Settings; restored: OidcValues | null }) {
   return (
     <Section title="Sign-in" intro="People sign in with your own provider. A test sign-in proves it works before anything is switched on.">
       <PublicAddress settings={settings} />
-      {settings.public_url && <Oidc settings={settings} publicUrl={settings.public_url} />}
+      {settings.public_url && <Oidc settings={settings} publicUrl={settings.public_url} restored={restored} />}
     </Section>
   );
 }

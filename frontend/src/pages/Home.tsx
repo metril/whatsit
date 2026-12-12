@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useConnections, useSettings } from "../api/query.ts";
 import type { Connections, Settings, User } from "../api/types.ts";
 import { Grease } from "../components/Film.tsx";
-import { Notice } from "../components/Notice.tsx";
+import { Problem } from "../components/Problem.tsx";
 
 interface Step {
   key: string;
@@ -35,12 +35,13 @@ export function Home({ user }: { user: User }) {
   const conns = useConnections();
   const settings = useSettings(user.is_admin);
   const ready = conns.data && (!user.is_admin || settings.data);
-  let body: ReactNode;
-  if (conns.isError || settings.isError) {
-    body = <Notice tone="error">{(conns.error ?? settings.error)?.message}</Notice>;
-  } else if (!ready) {
-    body = <div className="skeleton" role="status" aria-label="Loading"><div className="bar" /><div className="bar" /></div>;
-  } else {
+  const failure = conns.error ?? (user.is_admin ? settings.error : null);
+  const retry = () => {
+    if (conns.isError) void conns.refetch();
+    if (settings.isError) void settings.refetch();
+  };
+  let body: ReactNode = null;
+  if (ready) {
     const todo = steps(user, settings.data, conns.data);
     body =
       todo.length === 0 ? (
@@ -56,25 +57,30 @@ export function Home({ user }: { user: User }) {
             {todo.map((s) => (
               <li key={s.key}>
                 {s.to ? (
-                  <Link to={s.to}>{s.text}</Link>
+                  <Link to={s.to}>
+                    <span>{s.text}</span>
+                    <span className="go" aria-hidden="true">→</span>
+                  </Link>
                 ) : (
-                  <span className="waiting">
-                    {s.text}
+                  <div className="waiting">
+                    <span>{s.text}</span>
                     <small className="hint">{s.wait}</small>
-                  </span>
+                  </div>
                 )}
-                {s.to && <span className="go" aria-hidden="true">→</span>}
               </li>
             ))}
           </ol>
         </div>
       );
+  } else if (!failure) {
+    body = <div className="skeleton" role="status" aria-label="Loading"><div className="bar" /><div className="bar" /></div>;
   }
   return (
     <div className="page">
       <div className="page-head">
         <h1>Hello, {user.name}</h1>
       </div>
+      {failure && <Problem error={failure} onRetry={retry} />}
       {body}
     </div>
   );

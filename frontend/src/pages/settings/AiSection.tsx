@@ -1,12 +1,13 @@
-import { useState } from "react";
 import { api } from "../../api/client.ts";
 import type { Provider, Settings, SettingsIn } from "../../api/types.ts";
 import { Field, SelectField } from "../../components/Field.tsx";
 import { SaveForm } from "../../components/SaveForm.tsx";
 import { Section } from "../../components/Section.tsx";
 import { SecretField } from "../../components/SecretField.tsx";
-import { only, secretChange, textChange } from "../../lib/diff.ts";
+import { useDrafts } from "../../lib/drafts.ts";
+import { only, parseLimit, secretChange, textChange } from "../../lib/diff.ts";
 import type { SecretDraft } from "../../lib/diff.ts";
+import { Model } from "./Model.tsx";
 import { useTester } from "./useTester.tsx";
 import { addressWarnings, useSaveSettings } from "./save.ts";
 
@@ -17,94 +18,92 @@ const PROVIDERS: [Provider, string][] = [
   ["ollama", "Ollama"],
   ["openai_compat", "OpenAI-compatible server"],
 ];
-const OTHER = "__other__";
 
-function Model({ value, models, onChange }: { value: string; models: string[]; onChange: (v: string) => void }) {
-  const [typing, setTyping] = useState(false);
-  if (models.length === 0) {
-    return <Field label="Model" autoComplete="off" value={value} onChange={(e) => onChange(e.target.value)} hint="Run Test to pick from a list." />;
-  }
-  const listed = models.includes(value);
-  const options = value && !listed ? [value, ...models] : models;
-  return (
-    <div className="stack-s">
-      <SelectField label="Model" value={typing ? OTHER : value} onChange={(e) => (e.target.value === OTHER ? setTyping(true) : (setTyping(false), onChange(e.target.value)))}>
-        {value === "" && <option value="">Choose a model</option>}
-        {options.map((m) => <option key={m} value={m}>{m}</option>)}
-        <option value={OTHER}>Other, type it</option>
-      </SelectField>
-      {typing && <Field label="Model name" autoComplete="off" value={value} onChange={(e) => onChange(e.target.value)} />}
-    </div>
-  );
+interface Drafts {
+  provider: Provider | "";
+  model: string;
+  limit: string;
+  anthropic_key: SecretDraft;
+  openai_key: SecretDraft;
+  gemini_key: SecretDraft;
+  compat_key: SecretDraft;
+  ollama_url: string;
+  compat_url: string;
 }
 
 export function AiSection({ settings }: { settings: Settings }) {
   const ai = settings.ai;
   const save = useSaveSettings();
-  const [provider, setProvider] = useState<Provider | "">(ai.provider ?? "");
-  const [model, setModel] = useState(ai.model ?? "");
-  const [limit, setLimit] = useState(ai.monthly_limit_usd === null ? "" : String(ai.monthly_limit_usd));
-  const [keys, setKeys] = useState<Record<"anthropic_key" | "openai_key" | "gemini_key" | "compat_key", SecretDraft>>({
-    anthropic_key: undefined, openai_key: undefined, gemini_key: undefined, compat_key: undefined,
-  });
-  const [ollama, setOllama] = useState(ai.ollama_url ?? "");
-  const [compat, setCompat] = useState(ai.compat_url ?? "");
-  const [models, setModels] = useState<string[]>([]);
-  const setKey = (k: keyof typeof keys) => (v: SecretDraft) => setKeys((cur) => ({ ...cur, [k]: v }));
+  const { draft, set, settle } = useDrafts<Drafts>();
+  const provider = draft.provider ?? ai.provider ?? "";
+  const model = draft.model ?? ai.model ?? "";
+  const limit = draft.limit ?? (ai.monthly_limit_usd === null ? "" : String(ai.monthly_limit_usd));
+  const ollama = draft.ollama_url ?? ai.ollama_url ?? "";
+  const compat = draft.compat_url ?? ai.compat_url ?? "";
+  const parsed = parseLimit(limit);
 
-  const limitNumber = limit.trim() === "" ? null : Number(limit);
+  // Only the fields of the service on screen are saved; a pending change on another one is left alone.
   const changes: SettingsIn = only({
     ai_provider: (provider || null) === ai.provider ? undefined : provider || null,
     ai_model: textChange(ai.model, model),
-    monthly_limit_usd: limitNumber === ai.monthly_limit_usd || Number.isNaN(limitNumber) ? undefined : limitNumber,
-    anthropic_key: secretChange(keys.anthropic_key),
-    openai_key: secretChange(keys.openai_key),
-    gemini_key: secretChange(keys.gemini_key),
-    compat_key: secretChange(keys.compat_key),
-    ollama_url: textChange(ai.ollama_url, ollama),
-    compat_url: textChange(ai.compat_url, compat),
+    monthly_limit_usd: parsed.ok && parsed.value !== ai.monthly_limit_usd ? parsed.value : undefined,
+    anthropic_key: provider === "anthropic" ? secretChange(draft.anthropic_key) : undefined,
+    openai_key: provider === "openai" ? secretChange(draft.openai_key) : undefined,
+    gemini_key: provider === "gemini" ? secretChange(draft.gemini_key) : undefined,
+    compat_key: provider === "openai_compat" ? secretChange(draft.compat_key) : undefined,
+    ollama_url: provider === "ollama" ? textChange(ai.ollama_url, ollama, true) : undefined,
+    compat_url: provider === "openai_compat" ? textChange(ai.compat_url, compat, true) : undefined,
   });
   const dirty = Object.keys(changes).length > 0;
-  const test = useTester(() => api.testService(provider as Provider), dirty || !provider || provider !== ai.provider, (r) => r.models && setModels(r.models));
+  const blocked = !provider ? "Choose a service to test it." : dirty ? "Save your changes to test them." : null;
+  const scope = [provider, ai.provider, ai.ollama_url, ai.compat_url, ai.anthropic_key.set, ai.openai_key.set, ai.gemini_key.set, ai.compat_key.set].join("|");
+  const test = useTester(() => api.testService(provider as Provider), scope, blocked);
+
+  function chooseProvider(next: Provider | "") {
+    set("provider", next);
+    // The model belongs to the service it was chosen for.
+    set("model", next === (ai.provider ?? "") ? undefined : "");
+  }
 
   return (
     <Section title="AI" intro="Reads your photos and suggests names and details. You approve everything before it is saved.">
       <SaveForm
         dirty={dirty}
+        invalid={!parsed.ok}
         warnings={addressWarnings(ai, changes)}
         onSave={async () => {
+          const sent = { ...draft };
           await save(changes);
-          setKeys({ anthropic_key: undefined, openai_key: undefined, gemini_key: undefined, compat_key: undefined });
+          settle(sent);
         }}
         actions={test.button}
         after={test.notice}
       >
-        <SelectField label="Service" value={provider} onChange={(e) => setProvider(e.target.value as Provider | "")}>
+        <SelectField label="Service" value={provider} onChange={(e) => chooseProvider(e.target.value as Provider | "")}>
           <option value="">Not chosen</option>
           {PROVIDERS.map(([v, name]) => <option key={v} value={v}>{name}</option>)}
         </SelectField>
-        {provider === "anthropic" && <SecretField label="Anthropic key" saved={ai.anthropic_key.set} draft={keys.anthropic_key} onChange={setKey("anthropic_key")} />}
-        {provider === "openai" && <SecretField label="OpenAI key" saved={ai.openai_key.set} draft={keys.openai_key} onChange={setKey("openai_key")} />}
-        {provider === "gemini" && <SecretField label="Gemini key" saved={ai.gemini_key.set} draft={keys.gemini_key} onChange={setKey("gemini_key")} />}
+        {provider === "anthropic" && <SecretField label="Anthropic key" saved={ai.anthropic_key.set} draft={draft.anthropic_key} onChange={(v) => set("anthropic_key", v)} />}
+        {provider === "openai" && <SecretField label="OpenAI key" saved={ai.openai_key.set} draft={draft.openai_key} onChange={(v) => set("openai_key", v)} />}
+        {provider === "gemini" && <SecretField label="Gemini key" saved={ai.gemini_key.set} draft={draft.gemini_key} onChange={(v) => set("gemini_key", v)} />}
         {provider === "ollama" && (
-          <Field label="Ollama address" type="url" inputMode="url" autoComplete="off" placeholder="http://ollama.example.com:11434" value={ollama} onChange={(e) => setOllama(e.target.value)} />
+          <Field label="Ollama address" type="url" inputMode="url" autoComplete="off" placeholder="http://ollama.example.com:11434" value={ollama} onChange={(e) => set("ollama_url", e.target.value)} />
         )}
         {provider === "openai_compat" && (
           <>
-            <Field label="Server address" type="url" inputMode="url" autoComplete="off" placeholder="https://ai.example.com/v1" value={compat} onChange={(e) => setCompat(e.target.value)} />
-            <SecretField label="Server key" saved={ai.compat_key.set} draft={keys.compat_key} onChange={setKey("compat_key")} hint="Leave empty if the server needs none." />
+            <Field label="Server address" type="url" inputMode="url" autoComplete="off" placeholder="https://ai.example.com/v1" value={compat} onChange={(e) => set("compat_url", e.target.value)} />
+            <SecretField label="Server key" saved={ai.compat_key.set} draft={draft.compat_key} onChange={(v) => set("compat_key", v)} hint="Leave empty if the server needs none." />
           </>
         )}
-        {provider && <Model value={model} models={models} onChange={setModel} />}
+        {provider && <Model key={provider} value={model} models={test.result?.models ?? []} onChange={(v) => set("model", v)} />}
         <Field
           label="Monthly limit (USD)"
-          type="number"
           inputMode="decimal"
-          min={0}
-          step="any"
+          autoComplete="off"
           value={limit}
-          onChange={(e) => setLimit(e.target.value)}
-          hint="Leave empty for no limit."
+          onChange={(e) => set("limit", e.target.value)}
+          error={parsed.ok ? null : "Enter an amount like 5 or 12.50, or leave it empty for no limit."}
+          hint={parsed.ok ? "Leave empty for no limit." : undefined}
         />
       </SaveForm>
     </Section>

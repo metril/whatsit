@@ -54,7 +54,13 @@ export interface Backend {
   testResult: TestResult;
   saveError: { status: number; code: string; message: string } | null;
   connectionsStatus: number;
+  /** Status the logout route answers with; 204 signs out. */
+  logoutStatus: number;
+  /** What /auth/me says once signed out (setup mode before OIDC is active). */
+  afterLogout: Me;
   calls: Call[];
+  /** Makes the matching route wait until the returned function is called. */
+  hold(key: string): () => void;
   count(method: string, path: string): Call[];
 }
 
@@ -67,7 +73,9 @@ const secretKeys: Record<string, (s: Settings) => { set: boolean }> = {
 };
 
 function apply(s: Settings, changes: SettingsIn) {
-  for (const [key, value] of Object.entries(changes)) {
+  for (const [key, raw] of Object.entries(changes)) {
+    // The real backend drops a trailing slash from addresses.
+    const value = key.endsWith("_url") && typeof raw === "string" ? raw.replace(/\/+$/, "") : raw;
     if (key in secretKeys) secretKeys[key](s).set = value !== null;
     else if (key.startsWith("ai_")) (s.ai as unknown as Record<string, unknown>)[key.slice(3)] = value;
     else if (["monthly_limit_usd", "ollama_url", "compat_url"].includes(key)) (s.ai as unknown as Record<string, unknown>)[key] = value;
@@ -78,6 +86,8 @@ function apply(s: Settings, changes: SettingsIn) {
 /** A small in-memory stand-in for the API, recording every call. */
 export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "connections">> = {}): Backend {
   const calls: Call[] = [];
+  const gates = new Map<string, Promise<void>>();
+  const wait = (key: string) => gates.get(key);
   const b: Backend = {
     me: init.me ?? { state: "signed_in", user: admin },
     settings: init.settings ?? configuredSettings(),
@@ -90,7 +100,14 @@ export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "con
     testResult: { ok: true, message: "Works." },
     saveError: null,
     connectionsStatus: 200,
+    logoutStatus: 204,
+    afterLogout: { state: "signed_out", user: null },
     calls,
+    hold(key) {
+      let release = () => {};
+      gates.set(key, new Promise<void>((resolve) => (release = resolve)));
+      return release;
+    },
     count: (method, path) => calls.filter((c) => c.method === method && c.path === path),
   };
   const rec = async (request: Request, path: string) => {
@@ -111,32 +128,41 @@ export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "con
     }),
     http.post(`${base}/auth/logout`, async ({ request }) => {
       await rec(request, "/auth/logout");
-      b.me = { state: "signed_out", user: null };
+      if (b.logoutStatus !== 204)
+        return HttpResponse.json({ error: { code: "server_error", message: "Sign-out failed on the server." } }, { status: b.logoutStatus });
+      b.me = b.afterLogout;
       return new HttpResponse(null, { status: 204 });
     }),
     http.post(`${base}/auth/oidc-test`, async ({ request }) => {
       await rec(request, "/auth/oidc-test");
+      await wait("POST /auth/oidc-test");
       return HttpResponse.json({ authorize_url: "https://id.example.com/authorize?x=1" });
     }),
     http.get(`${base}/settings`, () => HttpResponse.json(b.settings)),
     http.put(`${base}/settings`, async ({ request }) => {
       await rec(request, "/settings");
+      await wait("PUT /settings");
       if (b.saveError) return HttpResponse.json({ error: b.saveError }, { status: b.saveError.status });
       apply(b.settings, calls.at(-1)!.body as SettingsIn);
       return HttpResponse.json(b.settings);
     }),
     http.post(`${base}/settings/test/:service`, async ({ request, params }) => {
       await rec(request, `/settings/test/${String(params.service)}`);
+      await wait(`POST /settings/test/${String(params.service)}`);
       return HttpResponse.json(b.testResult);
     }),
-    http.get(`${base}/me/connections`, () =>
-      b.connectionsStatus === 401
-        ? HttpResponse.json({ error: { code: "auth_required", message: "Sign in required" } }, { status: 401 })
-        : HttpResponse.json(b.connections),
-    ),
+    http.get(`${base}/me/connections`, () => {
+      if (b.connectionsStatus === 401) {
+        b.me = { state: "signed_out", user: null }; // an expired session
+        return HttpResponse.json({ error: { code: "auth_required", message: "Sign in required" } }, { status: 401 });
+      }
+      if (b.connectionsStatus !== 200) return HttpResponse.json({ error: { code: "server_error", message: "Connections are unavailable." } }, { status: b.connectionsStatus });
+      return HttpResponse.json(b.connections);
+    }),
     http.put(`${base}/me/connections/:service`, async ({ request, params }) => {
       const service = params.service as "homebox" | "paperless";
       await rec(request, `/me/connections/${service}`);
+      await wait(`PUT /me/connections/${service}`);
       if (b.connectResult.ok) b.connections[service] = { server_configured: true, connected: true, account: "ada" };
       return HttpResponse.json(b.connectResult);
     }),

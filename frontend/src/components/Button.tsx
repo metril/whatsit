@@ -1,12 +1,23 @@
-import type { ButtonHTMLAttributes } from "react";
+import type { ComponentProps } from "react";
 
-type Props = ButtonHTMLAttributes<HTMLButtonElement> & {
+type Props = ComponentProps<"button"> & {
   variant?: "primary" | "secondary" | "quiet" | "danger";
   busy?: boolean;
   wide?: boolean;
 };
 
-export function Button({ variant = "secondary", busy, wide, className, disabled, ...rest }: Props) {
+/** Busy uses aria-disabled, not disabled, so a focused button keeps focus while it works. */
+export function Button({ variant = "secondary", busy, wide, className, disabled, onClick, ...rest }: Props) {
   const cls = ["btn", variant !== "secondary" && `btn-${variant}`, wide && "btn-wide", className].filter(Boolean).join(" ");
-  return <button type="button" {...rest} className={cls} disabled={disabled || busy} aria-busy={busy || undefined} />;
+  return (
+    <button
+      type="button"
+      {...rest}
+      className={cls}
+      disabled={disabled}
+      aria-disabled={busy || undefined}
+      aria-busy={busy || undefined}
+      onClick={(e) => (busy ? e.preventDefault() : onClick?.(e))}
+    />
+  );
 }

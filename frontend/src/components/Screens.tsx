@@ -28,7 +28,7 @@ export function Loading() {
 export function Unreachable({ offline, message, onRetry }: { offline: boolean; message: string; onRetry: () => void }) {
   return (
     <CenterScreen>
-      <Film frame="ERR" label={offline ? "No signal" : "Problem"}>
+      <Film frame="01">
         <div className="stack">
           <h1>{offline ? "Can't reach whatsit" : "Something went wrong"}</h1>
           <p className="lede" role="alert">

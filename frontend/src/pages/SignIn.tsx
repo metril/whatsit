@@ -19,10 +19,12 @@ export function SignIn() {
   const { sign_in_error: code } = useFlash(KEYS);
   // Unknown codes are never shown as they came: they read as a plain failure.
   const message = code === null ? null : (Object.hasOwn(MESSAGES, code) ? MESSAGES[code] : MESSAGES.failed);
-  const next = pathname + search.replace(/[?&]sign_in_error=[^&]*/, "");
+  const rest = new URLSearchParams(search);
+  rest.delete("sign_in_error");
+  const next = pathname + (rest.size > 0 ? `?${rest}` : "");
   return (
     <CenterScreen>
-      <Film frame="01" label="Sign in">
+      <Film frame="01">
         <div className="stack">
           <h1>Welcome back</h1>
           <p className="lede">Sign in to photograph shelves and keep Homebox up to date.</p>

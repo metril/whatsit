@@ -1,13 +1,23 @@
 import { useQueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client.ts";
 import type { SettingsIn } from "../../api/types.ts";
+
+// Saves go one after another per app, so an older answer can never overwrite a newer one in the cache.
+const queues = new WeakMap<QueryClient, Promise<unknown>>();
 
 /** Saves changes and puts the answer (which never holds secrets) into the cache. */
 export function useSaveSettings() {
   const client = useQueryClient();
-  return async (changes: SettingsIn) => {
-    const next = await api.saveSettings(changes);
-    client.setQueryData(["settings"], next);
+  return (changes: SettingsIn) => {
+    const previous = queues.get(client) ?? Promise.resolve();
+    const run = previous
+      .catch(() => {})
+      .then(async () => {
+        client.setQueryData(["settings"], await api.saveSettings(changes));
+      });
+    queues.set(client, run);
+    return run;
   };
 }
 
