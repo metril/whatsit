@@ -5,6 +5,7 @@ import type { Photo } from "../api/types.ts";
 import { Grease } from "./Film.tsx";
 
 export const CANT_SHOW = "This photo can't be shown, but whatsit has kept it.";
+export const REMOVED = "Removed after saving. Homebox has a copy.";
 export const BEING_MADE = "The picture is still being made.";
 
 /** A photo's picture, or a plain sentence saying why there isn't one. */
@@ -12,6 +13,7 @@ export function Picture({ photo, size, alt, polled = 0 }: { photo: Photo; size: 
   const [failedAt, setFailedAt] = useState<string | null>(null);
   const mark = `${photo.state}@${polled}`;
   const failed = failedAt === mark; // a new state, or a new poll, is tried afresh
+  if (photo.purged) return <span className="picture-note">{REMOVED}</span>;
   if (photo.state === "unreadable") return <span className="picture-note">{CANT_SHOW}</span>;
   if (photo.state === "stored" || failed) return <span className="picture-note" role="status">{BEING_MADE}</span>;
   return <img className="picture" src={pictureUrl(photo.id, size)} alt={alt} loading="lazy" onError={() => setFailedAt(mark)} />;
@@ -48,7 +50,7 @@ export function Frame({ n, photo, extra, place, selected, tabbable, onSelect, on
   const mark = `${photo.state}@${polled}`;
   const failed = failedAt === mark;
   // A few words over the frame: the whole sentence is said when the photo is opened.
-  const note = photo.state === "unreadable" ? "Can't be shown" : photo.state === "stored" || failed ? "Being made" : null;
+  const note = photo.purged ? "Removed" : photo.state === "unreadable" ? "Can't be shown" : photo.state === "stored" || failed ? "Being made" : null;
   // What is written on the frame comes first and in the same order, so that the name always holds the visible words.
   const name = `Item ${n}${extra > 0 ? ` +${extra}` : ""}${note ? ` ${note}` : ""}, ${where}${extra > 0 ? `, ${extra + 1} photos` : ""}`;
   return (

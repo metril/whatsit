@@ -74,7 +74,7 @@ async def drafts_view(
     db: Database, jobs, session: SessionRow, *, homebox_url: str | None = None
 ) -> DraftsOut:
     photos = await db.fetchall(
-        "SELECT id, group_id, sha256, state, uploaded_by, seq, taken_at, deleted_at "
+        "SELECT id, group_id, sha256, state, uploaded_by, seq, taken_at, deleted_at, purged_at "
         "FROM photos WHERE session_id = ?",
         (session.id,),
     )
@@ -113,7 +113,10 @@ async def drafts_view(
     shown: dict[str, str | None] = {}
     for gid in sorted(set(ready) | unready):
         mine = job_rows.get(gid, [])
-        version = version_of(in_order(ready[gid])) if gid in ready else None
+        # Removed photos are not read again; if every photo is removed, the read that was made
+        # while they existed still stands.
+        shots = [p for p in ready.get(gid, []) if p["purged_at"] is None] or ready.get(gid, [])
+        version = version_of(in_order(shots)) if gid in ready else None
         done = [j for j in mine if j["state"] == "done"]
         pick = done[-1] if done else None  # an older read's drafts were replaced by a later one
         current = pick if pick is not None and pick["version"] == version else None

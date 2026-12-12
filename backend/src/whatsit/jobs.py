@@ -224,7 +224,8 @@ class Jobs:
         return in_order(
             await self._db.fetchall(
                 "SELECT id, sha256, uploaded_by, seq, taken_at FROM photos "
-                "WHERE group_id = ? AND state = 'ready' AND deleted_at IS NULL",
+                "WHERE group_id = ? AND state = 'ready' AND deleted_at IS NULL "
+                "AND purged_at IS NULL",
                 (group_id,),
             )
         )

@@ -44,6 +44,7 @@ def present(v: SettingsValues) -> Settings:
         paperless_url=v.paperless_url,
         labelmaker_url=v.labelmaker_url,
         labelmaker_key=_secret(v.labelmaker_key),
+        photo_keep_days=v.photo_keep_days,
         ai=AiOut(
             provider=v.ai_provider,
             model=v.ai_model,

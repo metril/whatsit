@@ -98,6 +98,7 @@ class SettingsIn(BaseModel):
     ai_model: Text | None = None
     monthly_limit_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     ai_send_tags: bool | None = None
+    photo_keep_days: int | None = Field(default=None, ge=1, le=365, strict=True)
     anthropic_key: Secret = None
     openai_key: Secret = None
     gemini_key: Secret = None
@@ -266,6 +267,7 @@ class Settings(BaseModel):
     paperless_url: str | None
     labelmaker_url: str | None
     labelmaker_key: SecretState
+    photo_keep_days: int
     ai: AiOut
 
 
@@ -349,6 +351,7 @@ class Photo(BaseModel):
     height: int | None
     taken_at: str
     taken_by: str
+    purged: bool = False
 
 
 class Group(BaseModel):

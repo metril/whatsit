@@ -5,6 +5,7 @@ import { Problem } from "../components/Problem.tsx";
 import { useFlash } from "../lib/flash.ts";
 import { oidcStash } from "../lib/oidcStash.ts";
 import { AiSection } from "./settings/AiSection.tsx";
+import { PhotosSection } from "./settings/PhotosSection.tsx";
 import { LabelMakerSection } from "./settings/LabelMakerSection.tsx";
 import { ServersSection } from "./settings/ServersSection.tsx";
 import { SignInSection } from "./settings/SignInSection.tsx";
@@ -31,6 +32,7 @@ export function Settings() {
           <SignInSection settings={settings.data} restored={restored} />
           <ServersSection settings={settings.data} />
           <AiSection settings={settings.data} />
+          <PhotosSection settings={settings.data} />
           <LabelMakerSection settings={settings.data} />
         </div>
       ) : (

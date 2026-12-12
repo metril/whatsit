@@ -36,6 +36,8 @@ export interface Settings {
   paperless_url: string | null;
   labelmaker_url: string | null;
   labelmaker_key: Secret;
+  /** Days after saving that a session's photo files are deleted. */
+  photo_keep_days: number;
   ai: {
     provider: Provider | null;
     model: string | null;
@@ -56,6 +58,7 @@ export type SettingsIn = Partial<{
   paperless_url: string | null;
   labelmaker_url: string | null;
   labelmaker_key: string | null;
+  photo_keep_days: number | null;
   ai_provider: Provider | null;
   ai_model: string | null;
   monthly_limit_usd: number | null;
@@ -116,6 +119,8 @@ export interface Photo {
   height: number | null;
   taken_at: string;
   taken_by: string;
+  /** The files were deleted some days after saving; Homebox has its own copy. */
+  purged?: boolean;
 }
 export interface Group {
   id: string;

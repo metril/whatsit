@@ -14,6 +14,7 @@ export function emptySettings(): Settings {
     paperless_url: null,
     labelmaker_url: null,
     labelmaker_key: no,
+    photo_keep_days: 30,
     ai: {
       provider: null,
       model: null,

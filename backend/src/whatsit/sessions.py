@@ -55,6 +55,7 @@ class PhotoRow:
     uploaded_at: str
     uploaded_by: int
     deleted_at: str | None
+    purged_at: str | None
 
 
 @dataclass(frozen=True)
@@ -239,6 +240,7 @@ def _shown(row: Any) -> Photo:
         height=row["height"],
         taken_at=row["taken_at"],
         taken_by=row["taken_by"],
+        purged=row["purged_at"] is not None,
     )
 
 

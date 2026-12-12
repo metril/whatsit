@@ -304,6 +304,8 @@ async def photo_image(
 ) -> Response:
     """Only the re-encoded pictures are ever sent. There is no route to an original."""
     photo = await require_photo(request, pid, user)
+    if photo.purged_at is not None:
+        raise ApiError(410, "photo_removed", "Removed after saving. Homebox has a copy.")
     if photo.deleted_at is not None or photo.state != "ready":
         raise NOT_FOUND
     data = await request.app.state.photos.read_picture(photo, size)

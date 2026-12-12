@@ -43,6 +43,7 @@ async def test_settings_default_shape(admin):
                  "admin_group": None, "active": False},
         "homebox_url": None, "paperless_url": None,
         "labelmaker_url": None, "labelmaker_key": {"set": False},
+            "photo_keep_days": 30,
         "ai": {"provider": None, "model": None, "monthly_limit_usd": None, "ai_send_tags": True,
                "anthropic_key": {"set": False}, "openai_key": {"set": False},
                "gemini_key": {"set": False}, "ollama_url": None, "compat_url": None,
