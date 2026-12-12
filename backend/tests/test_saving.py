@@ -669,7 +669,7 @@ async def test_only_approved_drafts_are_claimed(world):
 
 # -- the rules about where writes may come from --------------------------------------------------
 
-WRITES = {"create_item", "update_item", "attach_photo"}
+WRITES = {"create_item", "update_item", "create_tag", "attach_photo"}
 
 
 def test_only_saving_writes_to_homebox():

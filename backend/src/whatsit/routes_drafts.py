@@ -1,13 +1,13 @@
 import json
 from uuid import UUID
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 
 from whatsit import drafts
 from whatsit.auth import CurrentUser
 from whatsit.errors import ApiError
 from whatsit.recognise.tags import tags_for
-from whatsit.schemas import Draft, DraftEdit, RevisionIn, SureOut, Tag
+from whatsit.schemas import Draft, DraftEdit, ItemHit, RevisionIn, SureOut, Tag, TargetIn
 from whatsit.sessions import DraftRow, require_draft, require_session
 
 router = APIRouter(prefix="/api/v1")
@@ -67,6 +67,33 @@ async def approve_sure(sid: UUID, request: Request, user: CurrentUser) -> SureOu
         request.app.state.db, request.app.state.memberships, request.app.state.jobs, row, user
     )
     return SureOut(approved=approved, left=left)
+
+
+@router.post("/drafts/{did}/target")
+async def target_draft(did: UUID, body: TargetIn, request: Request, user: CurrentUser) -> Draft:
+    draft = await require_draft(request, did, user)
+    client = None
+    if body.item_id is not None:
+        client = await request.app.state.memberships.client(user, draft.collection_id)
+    return await drafts.set_target(
+        request.app.state.db,
+        client,
+        draft,
+        body.revision,
+        body.item_id,
+        body.add_quantity,
+        homebox_url=_link(request),
+    )
+
+
+@router.get("/sessions/{sid}/items")
+async def session_items(
+    sid: UUID, request: Request, user: CurrentUser, q: str = Query(min_length=1, max_length=100)
+) -> list[ItemHit]:
+    """For "add photos to an item that is there": a search of the session's collection."""
+    row = await require_session(request, sid, user)
+    client = await request.app.state.memberships.client(user, row.collection_id)
+    return await drafts.find_items(client, q, homebox_url=_link(request))
 
 
 @router.post("/drafts/{did}/skip")

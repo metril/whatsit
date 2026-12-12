@@ -35,7 +35,7 @@ from whatsit.homebox_client import (
     attachment_names,
 )
 from whatsit.schemas import User
-from whatsit.sessions import order_photos
+from whatsit.sessions import is_sure, order_photos
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +68,10 @@ BUG = "Something went wrong saving this. Try again."
 RECONNECT = "Waiting for {name} to reconnect Homebox."
 STILL_PREPARING = "{n} photo was still being prepared and wasn't sent."
 STILL_PREPARING_MANY = "{n} photos were still being prepared and weren't sent."
+TARGET_GONE = "That item isn't in Homebox any more. Choose again or save as new."
+BULK = "sure"  # `approved_how` of a draft approved with "approve every sure draft"
+NOT_SURE = "This is no longer sure. Look at it again."
+QUANTITY_MOVED = "Its quantity changed in Homebox; not added."
 NO_SERVER = "Waiting for an administrator to set the Homebox address."
 
 
@@ -124,6 +128,9 @@ class Job:
     crop: tuple[float, float, float, float] | None
     approved_by: int
     approver: str
+    target_id: str | None = None
+    add_quantity: bool = False
+    approved_how: str | None = None
 
 
 def item_name(name: str, size: str) -> str:
@@ -282,6 +289,10 @@ class Saver:
     async def _not_found(self, did: str) -> None:
         """A 404 after the item was made is also what a deleted place answers. Steps are thrown
         away only when the item itself is confirmed gone; else a retry would make a second one."""
+        aimed = await self._db.fetchone("SELECT target_id FROM drafts WHERE id = ?", (did,))
+        if aimed is not None and aimed["target_id"] is not None:  # no place, no create: the item
+            await self._fail(did, TARGET_GONE, forget=True)
+            return
         row = await self._db.fetchone(
             "SELECT homebox_id FROM save_steps WHERE draft_id = ? AND step = 'create' "
             "AND outcome = 'done'",
@@ -409,6 +420,9 @@ class Saver:
             crop=None if row["crop"] is None else tuple(json.loads(row["crop"])),
             approved_by=row["approved_by"],
             approver=row["approver"] or "",
+            target_id=row["target_id"],
+            add_quantity=bool(row["add_quantity"]),
+            approved_how=row["approved_how"],
         )
 
     async def _client(self, job: Job) -> HomeboxClient:
@@ -441,8 +455,15 @@ class Saver:
 
     async def _work(self, did: str) -> None:
         steps = await self._steps(did)
+        job = await self._load(did)
+        if job.target_id is not None:
+            await self._work_target(did, job, job.target_id)
+            return
         made = steps.get("create")
+        if made is None and job.approved_how == BULK:
+            await self._still_sure(did)  # raises _Gone when it is not
         if made is None or made["outcome"] != "done":
+            await self._new_tags(did, job)
             item_id = await self._create(did, made)
             await self._progress(did)
         else:
@@ -458,6 +479,122 @@ class Saver:
                 await self._done(did, step)
         await self._placed(did, item_id)  # the group may have moved meanwhile
         await self._finish(did, item_id, waiting)
+
+    async def _work_target(self, did: str, job: Job, item_id: str) -> None:
+        """Photos (and, if asked, the quantity) for an item that is already in Homebox."""
+        steps = await self._steps(did)
+        if "target" not in steps:
+            await (await self._client(job)).item(item_id)  # a 404 is `_not_found`'s
+            await self._done(did, "target")
+        if job.add_quantity:
+            await self._add_quantity(did, job, item_id)
+        job = await self._load(did)
+        plan, waiting = await self._photo_steps(job)
+        if waiting:
+            await self._wait_for_photos(did)
+        for step, photo_id, kind in plan:
+            if step not in (await self._steps(did)):
+                await self._photo(did, item_id, photo_id, kind, False)
+                await self._done(did, step)
+        await self._finish(did, item_id, waiting)
+
+    async def _add_quantity(self, did: str, job: Job, item_id: str) -> None:
+        """Adds the draft's quantity once. "old->new" is recorded before the write; a retry reads
+        the item and writes only if it still has `old`."""
+        row = (await self._steps(did)).get("quantity")
+        if row is not None and row["outcome"] == "done":
+            return
+        client = await self._client(job)
+        current = await client.item(item_id)
+        have = current.get("quantity")
+        if row is None:
+            if not isinstance(have, int):
+                raise _Failed(QUANTITY_MOVED)
+            marker = f"{have}->{have + int(job.value.get('quantity', 1))}"
+            await self._db.execute(
+                "INSERT INTO save_steps (draft_id, step, marker, outcome, started_at) "
+                "VALUES (?, 'quantity', ?, 'started', ?) ON CONFLICT DO NOTHING",
+                (did, marker, _stamp(self._clock())),
+            )
+            row = (await self._steps(did))["quantity"]
+        old, new = (int(n) for n in row["marker"].split("->"))
+        if have == new:
+            await self._done(did, "quantity")
+            return
+        if have != old:
+            raise _Failed(QUANTITY_MOVED)
+        await client.update_item(item_id, current, {"quantity": new})
+        await self._done(did, "quantity")
+
+    async def _still_sure(self, did: str) -> None:
+        """A draft approved as sure is looked at again before anything is made: a twin may have
+        turned up since. Not sure any more goes back to `ready`."""
+        if not await self._state.checker.check(did):
+            raise HomeboxUnavailable("The duplicate check could not ask Homebox.")
+        row = await self._db.fetchone(
+            "SELECT value, checks, checked_rev, target_id FROM drafts "
+            "WHERE id = ? AND state = 'saving'",
+            (did,),
+        )
+        if row is None:
+            raise _Gone
+        if is_sure(
+            checks=json.loads(row["checks"]),
+            name=str(json.loads(row["value"]).get("name", "")),
+            checked_rev=row["checked_rev"],
+            target_id=row["target_id"],
+        ):
+            return
+        await self._db.execute_atomic(
+            [
+                (
+                    "UPDATE drafts SET state = 'ready', problem = ?, approved_by = NULL, "
+                    "approved_at = NULL, approved_how = NULL, revision = revision + 1, "
+                    "touched_at = ? WHERE id = ? AND state = 'saving'",
+                    (NOT_SURE, utcnow(), did),
+                ),
+                (
+                    "DELETE FROM save_steps WHERE draft_id = ? AND step IN ('trouble', 'bug', "
+                    "'wait') AND (SELECT state FROM drafts WHERE id = ?) = 'ready'",
+                    (did, did),
+                ),
+            ]
+        )
+        raise _Gone
+
+    async def _new_tags(self, did: str, job: Job) -> None:
+        """One `tag:{name}` step per tag the AI proposed: matched by name in Homebox first, so a
+        retry (or a tag someone made meanwhile) is never made twice."""
+        for name in job.value.get("new_tags", []):
+            step = f"tag:{name}"
+            if step in (await self._steps(did)):
+                continue
+            client = await self._client(job)
+            found = next(
+                (t for t in await client.tags() if t.name.casefold() == name.casefold()), None
+            )
+            if found is None:
+                found = await client.create_tag(name)
+                await self._db.execute(  # the picker and the AI's tag list must see it
+                    "DELETE FROM collection_tags WHERE collection_id = ?", (job.collection_id,)
+                )
+            await self._db.execute(
+                "INSERT INTO save_steps (draft_id, step, homebox_id, outcome, finished_at) "
+                "VALUES (?, ?, ?, 'done', ?) ON CONFLICT (draft_id, step) DO UPDATE SET "
+                "homebox_id = excluded.homebox_id, outcome = 'done', "
+                "finished_at = excluded.finished_at",
+                (did, step, found.id, utcnow()),
+            )
+            await self._progress(did)
+
+    async def _new_tag_ids(self, did: str, job: Job) -> list[str]:
+        steps = await self._steps(did)
+        ids = []
+        for name in job.value.get("new_tags", []):
+            row = steps.get(f"tag:{name}")
+            if row is not None and row["outcome"] == "done" and row["homebox_id"]:
+                ids.append(row["homebox_id"])
+        return ids
 
     async def _placed(self, did: str, item_id: str) -> None:
         """The update step, again whenever the place it sent is not the group's place now."""
@@ -526,7 +663,10 @@ class Saver:
             parent_id=job.place_id,
             manufacturer=str(job.value.get("manufacturer", "")),
             model_number=str(job.value.get("model_number", "")),
-            tag_ids=[t["id"] for t in job.value.get("tags", []) if t["id"] in known],
+            tag_ids=[
+                *[t["id"] for t in job.value.get("tags", []) if t["id"] in known],
+                *await self._new_tag_ids(did, job),
+            ],
         )
         try:
             item_id = await client.create_item(item)
@@ -583,7 +723,10 @@ class Saver:
             "quantity": int(job.value.get("quantity", 1)),
             "manufacturer": str(job.value.get("manufacturer", "")),
             "modelNumber": str(job.value.get("model_number", "")),
-            "tagIds": [t["id"] for t in job.value.get("tags", []) if t["id"] in known],
+            "tagIds": [
+                *[t["id"] for t in job.value.get("tags", []) if t["id"] in known],
+                *await self._new_tag_ids(job.id, job),
+            ],
             "description": self._description(job, None),
             "serialNumber": str(job.value.get("serial_number", "")),
             "notes": str(job.value.get("notes", "")),
@@ -645,6 +788,8 @@ class Saver:
             primary = first
         else:
             primary = photo_id == job.photo_id and f"{photo_id}-crop.jpg" not in names
+        if job.target_id is not None:
+            primary = False  # the item already has its main picture
         for shrinks in range(MAX_SHRINKS + 1):
             try:
                 await client.attach_photo(item_id, name, data, primary=primary)
@@ -664,13 +809,14 @@ class Saver:
             text = STILL_PREPARING if left_out == 1 else STILL_PREPARING_MANY
             note = text.format(n=left_out)
         now = utcnow()
-        # Only while the group is still where the item was put: one statement decides.
+        # Only while the group is still where the item was put: one statement decides. An item
+        # that was there already has no place to keep.
         done = await self._db.fetchone(
             "UPDATE drafts SET state = 'saved', saved_at = ?, homebox_id = ?, problem = NULL, "
             "note = ?, revision = revision + 1, touched_at = ? WHERE id = ? AND state = 'saving' "
-            "AND (SELECT place_id FROM photo_groups g WHERE g.id = drafts.group_id) = ? "
+            "AND (? OR (SELECT place_id FROM photo_groups g WHERE g.id = drafts.group_id) = ?) "
             "RETURNING id",
-            (now, item_id, note, now, did, job.place_id),
+            (now, item_id, note, now, did, job.target_id is not None, job.place_id),
         )
         if done is None:
             raise _Later(self._clock())  # moved just now: put it there too

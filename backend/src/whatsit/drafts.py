@@ -8,10 +8,12 @@ from uuid import uuid4
 from whatsit.crops import crop_of
 from whatsit.db import Database, utcnow
 from whatsit.errors import ApiError
+from whatsit.homebox_client import HomeboxClient, HomeboxNotFound
 from whatsit.jobs import YOUNG, in_order, version_of
 from whatsit.recognise.rules import clean_text
 from whatsit.recognise.sizes import is_fastener
-from whatsit.schemas import Draft, DraftEdit, DraftsOut, Duplicate, GroupAi, Tag, User
+from whatsit.saving import TARGET_GONE
+from whatsit.schemas import Draft, DraftEdit, DraftsOut, Duplicate, GroupAi, ItemHit, Tag, User
 from whatsit.sessions import (
     BLOCKERS,
     NOT_FOUND,
@@ -69,6 +71,8 @@ def draft_of(row: Any, homebox_url: str | None = None) -> Draft:
             checked_rev=row["checked_rev"],
             target_id=row["target_id"],
         ),
+        target_id=row["target_id"],
+        add_quantity=bool(row["add_quantity"]),
     )
 
 
@@ -203,7 +207,7 @@ NEEDS_PLACE = ApiError(422, "needs_place", "Choose a place for this item first."
 async def _refusal(db: Database, draft_id: str, revision: int) -> ApiError:
     """Why a change did not happen: it is gone, someone got there first, or it may not change."""
     row = await db.fetchone(
-        "SELECT d.state, d.revision, g.place_id, "
+        "SELECT d.state, d.revision, g.place_id, d.target_id, "
         "EXISTS (SELECT 1 FROM photos p WHERE p.id = d.photo_id AND p.deleted_at IS NOT NULL) "
         "AS photo_gone FROM drafts d JOIN photo_groups g ON g.id = d.group_id WHERE d.id = ?",
         (draft_id,),
@@ -226,7 +230,7 @@ async def _refusal(db: Database, draft_id: str, revision: int) -> ApiError:
             "draft_locked",
             "This item is partly in Homebox. Finish saving, then change it there.",
         )
-    if row["place_id"] is None:
+    if row["place_id"] is None and row["target_id"] is None:
         return NEEDS_PLACE
     if row["state"] == "ready":
         return CHANGED  # open and unchanged, so what moved is its place
@@ -393,18 +397,18 @@ async def approve(
         raise ApiError(422, "needs_size", 'Choose a size, or tap "It has no size".')
     if "size_unconfirmed" in draft.checks:
         raise ApiError(422, "check_size", "Confirm the size first.")
-    if draft.place_id is None:
-        raise NEEDS_PLACE
+    if draft.place_id is None and draft.target_id is None:
+        raise NEEDS_PLACE  # an item that is there already needs no place
     await memberships.client(user, draft.collection_id)  # refuses a key Homebox turned down
     return await _approved(db, draft, revision, user, "one", homebox_url)
 
 
 # Still the place and the photo the person saw: either may have changed during an await.
-STILL = (
-    "AND (SELECT place_id FROM photo_groups g WHERE g.id = drafts.group_id) = ? "
+STILL_PHOTO = (
     "AND NOT EXISTS (SELECT 1 FROM photos p WHERE p.id = drafts.photo_id "
     "AND p.deleted_at IS NOT NULL)"
 )
+STILL = "AND (SELECT place_id FROM photo_groups g WHERE g.id = drafts.group_id) = ? " + STILL_PHOTO
 
 
 async def _approved(
@@ -422,14 +426,18 @@ async def _approved(
         "approved_how": how,
         "problem": None,
     }
+    if draft.target_id is not None:
+        also, params = STILL_PHOTO, ()
+    else:
+        also, params = STILL, (draft.place_id,)
     return await _change(
         db,
         draft,
         revision,
         sets,
         ("ready",),
-        also=STILL,
-        also_params=(draft.place_id,),
+        also=also,
+        also_params=params,
         homebox_url=homebox_url,
     )
 
@@ -465,6 +473,86 @@ async def approve_sure(
         except ApiError:
             left += 1  # changed, taken or approved by someone else since it was read
     return approved, left
+
+
+async def set_target(
+    db: Database,
+    client: HomeboxClient | None,
+    draft: DraftRow,
+    revision: int,
+    item_id: str | None,
+    add_quantity: bool,
+    *,
+    homebox_url: str | None = None,
+) -> Draft:
+    """Aim the draft at an item already in Homebox (its photos are added to it), or back at a new
+    one. The item is read once to see that it is there. Its duplicate warning is answered."""
+    if item_id is not None:
+        if client is None:
+            raise ValueError("a client is needed to look at the item")
+        try:
+            await client.item(item_id)
+        except HomeboxNotFound:
+            raise ApiError(404, "target_gone", TARGET_GONE) from None
+    for _ in range(3):  # the duplicate check writes `checks` without a new revision
+        now = await db.fetchone("SELECT checks, duplicates FROM drafts WHERE id = ?", (draft.id,))
+        if now is None:
+            raise NOT_FOUND
+        checks = [c for c in json.loads(now["checks"]) if c != "duplicate"]
+        sets = {
+            "target_id": item_id,
+            "add_quantity": int(bool(add_quantity and item_id)),
+            "checks": json.dumps(checks),
+            "duplicates": "[]",
+            "state": "ready",  # an approval was for the old aim
+            **NO_APPROVAL,
+        }
+        try:
+            made = await _change(
+                db,
+                draft,
+                revision,
+                sets,
+                OPEN,
+                also=f"AND {PARTLY} AND checks = ? AND duplicates = ?",
+                also_params=(now["checks"], now["duplicates"]),
+                homebox_url=homebox_url,
+            )
+        except ApiError as exc:
+            row = await db.fetchone("SELECT revision FROM drafts WHERE id = ?", (draft.id,))
+            if exc.code != "draft_changed" or row is None or row["revision"] != revision:
+                raise
+            continue
+        if item_id != draft.target_id:  # steps toward another item are not steps toward this one
+            await db.execute("DELETE FROM save_steps WHERE draft_id = ?", (draft.id,))
+        return made
+    raise CHANGED
+
+
+async def find_items(
+    client: HomeboxClient, q: str, *, homebox_url: str | None = None
+) -> list[ItemHit]:
+    """Items of the collection that match `q`, for choosing the one to add photos to."""
+    hits = []
+    for row in await client.search_items(q.strip(), 10):
+        item_id = row.get("id")
+        if not isinstance(item_id, str):
+            continue
+        place = ""
+        for key in ("parent", "location"):
+            found = row.get(key)
+            if isinstance(found, dict) and isinstance(found.get("name"), str):
+                place = found["name"]
+                break
+        hits.append(
+            ItemHit(
+                id=item_id,
+                name=clean_text(str(row.get("name") or ""), 255),
+                place=clean_text(place, 255),
+                url=f"{homebox_url.rstrip('/')}/item/{item_id}" if homebox_url else None,
+            )
+        )
+    return hits
 
 
 NO_APPROVAL: dict[str, Any] = {

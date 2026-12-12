@@ -265,6 +265,10 @@ CASES = {
     ("GET", "/api/v1/sessions/{sid}/tags"): lambda i: {},
     ("POST", "/api/v1/sessions/{sid}/save"): lambda i: {},
     ("POST", "/api/v1/sessions/{sid}/approve-sure"): lambda i: {},
+    ("POST", "/api/v1/drafts/{did}/target"): lambda i: dict(
+        json={"revision": 1, "item_id": None, "add_quantity": False}
+    ),
+    ("GET", "/api/v1/sessions/{sid}/items"): lambda i: dict(params={"q": "x"}),
 }
 IDS = ("{sid}", "{gid}", "{pid}", "{cid}", "{did}")
 

@@ -11,6 +11,7 @@ from fake_homebox import HB, FakeHomebox
 from PIL import Image
 
 from whatsit.db import Database, utcnow
+from whatsit.dupes import Checker
 from whatsit.errors import ApiError
 from whatsit.homebox_client import HomeboxClient
 from whatsit.saving import Saver
@@ -182,4 +183,6 @@ async def open_world(mock, path: Path, *, state_file: Path | None = None, load=F
         )
         fake._save()
     state = types.SimpleNamespace(db=db, memberships=mem, photos=Pictures())
-    return World(db, fake, Clock(), state, people, cid, place, state.photos)
+    clock = Clock()
+    state.checker = Checker(state, clock=clock)
+    return World(db, fake, clock, state, people, cid, place, state.photos)

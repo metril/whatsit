@@ -487,6 +487,25 @@ class Draft(BaseModel):
     homebox_url: str | None
     note: str | None
     sure: bool
+    target_id: str | None
+    add_quantity: bool
+
+
+class TargetIn(BaseModel):
+    """Aim a draft at an item already in Homebox (`item_id`), or back at a new one (`null`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    revision: Annotated[int, Field(ge=1, le=2**31)]
+    item_id: Annotated[str, AfterValidator(uuid_text)] | None
+    add_quantity: bool = False
+
+
+class ItemHit(BaseModel):
+    id: str
+    name: str
+    place: str
+    url: str | None
 
 
 class SureOut(BaseModel):
