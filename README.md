@@ -21,14 +21,32 @@ docker compose up -d
 docker compose logs whatsit                  # the setup code is in here
 ```
 
-Open `http://localhost:8000`, or the HTTPS address you serve it at.
+Sign-in needs HTTPS, so set that up first (see **HTTPS** below) and open whatsit at the
+address people will use. Do the first-time setup there, not at `http://localhost:8000`:
+the provider sends you back to the public address, and a setup started somewhere else
+ends with a lost session and a spent setup code. (`localhost` is fine only if that is the
+public address.)
 
 **First start.** The log prints a line such as `Setup code: ABCD-EFGH-IJKL`. Enter it
 on the first screen. You are then signed in as a temporary admin. In Settings, set the
 public address and your OpenID Connect provider, and run the test sign-in. Once it
 passes, only people from that provider can sign in, and the setup code stops working.
 Then set the Homebox and Paperless addresses; each person connects their own account
-under Connections.
+under Connections. Until sign-in is active, connecting Homebox or Paperless is not
+possible, because the temporary admin goes away.
+
+**Your sign-in provider.** whatsit uses the authorization code flow with PKCE (S256) and
+checks the ID token itself.
+
+- Register whatsit with the redirect address shown in Settings. It is the public address
+  followed by `/api/v1/auth/callback`, for example
+  `https://whatsit.example.com/api/v1/auth/callback`. If you change the public address
+  later, change the redirect address at the provider too.
+- The provider must send a `groups` claim, in the ID token or from the userinfo endpoint.
+  People in the admin group you enter are admins; the test sign-in fails and says so if
+  the claim is missing.
+- Requests to the provider and to Homebox and Paperless go out directly. Outbound proxies
+  (`HTTP_PROXY` and similar) are not supported and are ignored.
 
 **Locked out of sign-in?** Return to setup mode, then restart to get a new setup code:
 
@@ -37,8 +55,8 @@ docker compose exec whatsit whatsit reset-auth
 docker compose restart whatsit
 ```
 
-**HTTPS.** Sign-in needs HTTPS. Behind a reverse proxy, terminate TLS there and pass the
-original host through; set the public address in Settings to the HTTPS address people use.
+**HTTPS.** Behind a reverse proxy, terminate TLS there and pass the original host through;
+set the public address in Settings to the HTTPS address people use.
 
 **Data.** Everything is in `/data`: the database and `secret.key`. `secret.key` decrypts
 the saved keys and tokens. Stop the app (`docker compose stop whatsit`) before copying
