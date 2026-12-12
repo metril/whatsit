@@ -21,6 +21,8 @@ export function createQueryClient(): QueryClient {
 export const useMe = () => useQuery({ queryKey: ["me"], queryFn: api.me });
 export const useConnections = () => useQuery({ queryKey: ["connections"], queryFn: api.connections });
 export const useSettings = (enabled = true) => useQuery({ queryKey: ["settings"], queryFn: api.settings, enabled });
+export const usePrices = () => useQuery({ queryKey: ["prices"], queryFn: api.prices });
+export const useUsage = () => useQuery({ queryKey: ["usage"], queryFn: api.usage });
 export const useHealth = () => useQuery({ queryKey: ["health"], queryFn: api.health });
 export const useCollections = () => useQuery({ queryKey: ["collections"], queryFn: api.collections });
 export const usePlaces = (collectionId: string) =>

@@ -19,6 +19,7 @@ from whatsit import (
     routes_sessions,
     routes_settings,
 )
+from whatsit.ai.client import Ai
 from whatsit.db import Database
 from whatsit.errors import ApiError, install_error_handlers
 from whatsit.memberships import Memberships
@@ -27,6 +28,7 @@ from whatsit.pictures import PictureWorker
 from whatsit.secretbox import SecretBox
 from whatsit.session import SessionMiddleware
 from whatsit.settings import SettingsStore
+from whatsit.spending import Spending
 
 log = logging.getLogger(__name__)
 
@@ -153,7 +155,10 @@ def create_app(
             app.state.memberships = Memberships(db, box, app.state.settings)
             app.state.photos = PhotoStore(db, data_dir / "photos")
             app.state.pictures = PictureWorker(db, app.state.photos)
+            app.state.spending = Spending(db, app.state.settings)
+            app.state.ai = Ai(app.state.spending, app.state.settings)
             await app.state.photos.recover()
+            await app.state.spending.recover()
             if not app.state.settings.get().session_secret:
                 await app.state.settings.update_internal(
                     {"session_secret": secrets.token_urlsafe(48)}

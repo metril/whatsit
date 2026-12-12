@@ -40,6 +40,7 @@ export interface Settings {
     provider: Provider | null;
     model: string | null;
     monthly_limit_usd: number | null;
+    ai_send_tags: boolean;
     anthropic_key: Secret;
     openai_key: Secret;
     gemini_key: Secret;
@@ -58,6 +59,7 @@ export type SettingsIn = Partial<{
   ai_provider: Provider | null;
   ai_model: string | null;
   monthly_limit_usd: number | null;
+  ai_send_tags: boolean | null;
   anthropic_key: string | null;
   openai_key: string | null;
   gemini_key: string | null;
@@ -140,4 +142,31 @@ export interface SessionSummary {
 export interface GroupIn {
   place_id: string | null;
   place_path: string[];
+}
+/** Dollars per million tokens. */
+export interface Price {
+  provider: Provider;
+  model: string;
+  input_usd: number;
+  output_usd: number;
+  edited: boolean;
+}
+export interface PriceList {
+  checked: string;
+  prices: Price[];
+}
+/** Both prices null puts the default back. */
+export interface PriceIn {
+  provider: Exclude<Provider, "ollama">;
+  model: string;
+  input_usd: number | null;
+  output_usd: number | null;
+}
+export interface Usage {
+  month: string;
+  limit_usd: number | null;
+  spent_usd: number;
+  reserved_usd: number;
+  unpriced_calls: number;
+  people: { name: string; calls: number; usd: number }[];
 }

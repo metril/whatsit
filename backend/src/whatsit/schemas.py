@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Provider = Literal["anthropic", "openai", "gemini", "ollama", "openai_compat"]
 
@@ -89,6 +89,7 @@ class SettingsIn(BaseModel):
     ai_provider: Provider | None = None
     ai_model: Text | None = None
     monthly_limit_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    ai_send_tags: bool | None = None
     anthropic_key: Secret = None
     openai_key: Secret = None
     gemini_key: Secret = None
@@ -191,12 +192,58 @@ class AiOut(BaseModel):
     provider: Provider | None
     model: str | None
     monthly_limit_usd: float | None
+    ai_send_tags: bool
     anthropic_key: SecretState
     openai_key: SecretState
     gemini_key: SecretState
     ollama_url: str | None
     compat_url: str | None
     compat_key: SecretState
+
+
+class PriceIn(BaseModel):
+    """One price, dollars per million tokens. Both null puts the default back."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    provider: Literal["anthropic", "openai", "gemini", "openai_compat"]
+    model: Text = Field(min_length=1, max_length=200)
+    input_usd: float | None = Field(default=None, ge=0, le=10000, allow_inf_nan=False)
+    output_usd: float | None = Field(default=None, ge=0, le=10000, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _both_or_neither(self) -> "PriceIn":
+        if (self.input_usd is None) != (self.output_usd is None):
+            raise ValueError("give both prices, or neither to use the default")
+        return self
+
+
+class Price(BaseModel):
+    provider: Provider
+    model: str
+    input_usd: float
+    output_usd: float
+    edited: bool
+
+
+class PriceList(BaseModel):
+    checked: str
+    prices: list[Price]
+
+
+class PersonUse(BaseModel):
+    name: str
+    calls: int
+    usd: float
+
+
+class Usage(BaseModel):
+    month: str
+    limit_usd: float | None
+    spent_usd: float
+    reserved_usd: float
+    unpriced_calls: int
+    people: list[PersonUse]
 
 
 class Settings(BaseModel):

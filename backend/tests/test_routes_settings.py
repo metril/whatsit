@@ -43,7 +43,7 @@ async def test_settings_default_shape(admin):
                  "admin_group": None, "active": False},
         "homebox_url": None, "paperless_url": None,
         "labelmaker_url": None, "labelmaker_key": {"set": False},
-        "ai": {"provider": None, "model": None, "monthly_limit_usd": None,
+        "ai": {"provider": None, "model": None, "monthly_limit_usd": None, "ai_send_tags": True,
                "anthropic_key": {"set": False}, "openai_key": {"set": False},
                "gemini_key": {"set": False}, "ollama_url": None, "compat_url": None,
                "compat_key": {"set": False}},
@@ -303,3 +303,61 @@ async def test_public_url_can_be_cleared_before_sign_in_is_active(make_client):
     await login_as(c, admin=True)
     r = await c.put("/api/v1/settings", json={"public_url": None})
     assert r.status_code == 200 and r.json()["public_url"] is None
+
+
+async def test_prices_and_usage_need_admin(make_client):
+    app, c = await make_client()
+    calls = (("GET", "/api/v1/settings/prices"), ("PUT", "/api/v1/settings/prices"),
+             ("GET", "/api/v1/settings/usage"))  # fmt: skip
+    for method, path in calls:
+        assert (await c.request(method, path, json={})).status_code == 401
+    await login_as(c, admin=False)
+    for method, path in calls:
+        r = await c.request(method, path, json={})
+        assert (r.status_code, r.json()["error"]["code"]) == (403, "admin_required")
+
+
+async def test_prices_list_edit_and_reset(admin):
+    _, c = admin
+    body = (await c.get("/api/v1/settings/prices")).json()
+    assert body["checked"] == "2026-12-12"
+    assert len(body["prices"]) == 15 and not any(p["edited"] for p in body["prices"])
+    opus = {"provider": "anthropic", "model": "claude-opus-5-5"}
+    r = await c.put("/api/v1/settings/prices", json={**opus, "input_usd": 5, "output_usd": 6})
+    got = [p for p in r.json()["prices"] if p["model"] == "claude-opus-5-5"]
+    assert got == [{**opus, "input_usd": 5, "output_usd": 6, "edited": True}]
+    mine = {"provider": "openai_compat", "model": "my-model", "input_usd": 1, "output_usd": 2}
+    assert len((await c.put("/api/v1/settings/prices", json=mine)).json()["prices"]) == 16
+    r = await c.put("/api/v1/settings/prices", json=opus)  # both null: the default again
+    assert not any(p["edited"] for p in r.json()["prices"] if p["provider"] == "anthropic")
+    assert (await c.get("/api/v1/settings")).json()["ai"].get("ai_prices") is None
+
+
+async def test_prices_are_checked(admin):
+    _, c = admin
+    base = {"provider": "anthropic", "model": "m", "input_usd": 1, "output_usd": 1}
+    for bad in (
+        {"input_usd": -1}, {"output_usd": 10001}, {"input_usd": None},
+        {"provider": "ollama"}, {"model": ""}, {"extra": 1},
+    ):  # fmt: skip
+        r = await c.put("/api/v1/settings/prices", json={**base, **bad})
+        assert r.status_code == 422, bad
+    # edited prices only come through their own route
+    assert (await c.put("/api/v1/settings", json={"ai_prices": {}})).status_code == 422
+
+
+async def test_send_tags_setting(admin):
+    _, c = admin
+    r = await c.put("/api/v1/settings", json={"ai_send_tags": False})
+    assert r.json()["ai"]["ai_send_tags"] is False
+    r = await c.put("/api/v1/settings", json={"ai_send_tags": None})
+    assert r.json()["ai"]["ai_send_tags"] is True
+
+
+async def test_usage_route(admin):
+    _, c = admin
+    body = (await c.get("/api/v1/settings/usage")).json()
+    assert body["limit_usd"] is None and body["people"] == [] and body["unpriced_calls"] == 0
+    assert (await c.get("/api/v1/settings/usage?month=2026-12")).json()["month"] == "2026-12"
+    for bad in ("2026-13", "x", "2026-1"):
+        assert (await c.get(f"/api/v1/settings/usage?month={bad}")).status_code == 422

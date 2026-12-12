@@ -185,3 +185,126 @@ describe("Settings: AI drafts, results and limits", () => {
     await waitFor(() => expect(b.count("PUT", "/settings").map((c) => c.body)).toEqual([{ monthly_limit_usd: 12.5 }]));
   });
 });
+
+describe("Settings: AI use, prices and what is sent", () => {
+  it("shows use by person against the limit", async () => {
+    const b = fakeBackend();
+    b.settings.ai.monthly_limit_usd = 5;
+    b.usage = {
+      month: "2026-12",
+      limit_usd: 5,
+      spent_usd: 1.25,
+      reserved_usd: 0.5,
+      unpriced_calls: 2,
+      people: [
+        { name: "Sam Member", calls: 7, usd: 0.75 },
+        { name: "Ada Admin", calls: 3, usd: 0.5 },
+      ],
+    };
+    renderApp("/settings");
+    const ai = await section("AI");
+    const meter = await ai.findByRole("meter", { name: "Used this month" });
+    expect(meter).toHaveAttribute("aria-valuenow", "1.75");
+    expect(meter).toHaveAttribute("aria-valuemax", "5");
+    expect(ai.getByText("$1.75 of $5.00 this month")).toBeInTheDocument();
+    expect(ai.getByText(/\$0\.50 is held for photos being read/)).toBeInTheDocument();
+    expect(ai.getByText(/2 calls had no price/)).toBeInTheDocument();
+    const rows = ai.getAllByRole("row").filter((r) => within(r).queryByText(/Sam Member|Ada Admin/));
+    expect(rows[0]).toHaveTextContent("Sam Member7$0.75");
+    expect(rows[1]).toHaveTextContent("Ada Admin3$0.50");
+  });
+
+  it("says so when there is no limit", async () => {
+    fakeBackend();
+    renderApp("/settings");
+    const ai = await section("AI");
+    expect(await ai.findByText(/No monthly limit is set/)).toBeInTheDocument();
+    expect(ai.queryByRole("meter")).not.toBeInTheDocument();
+  });
+
+  it("warns about free Gemini keys, and only for Gemini", async () => {
+    fakeBackend();
+    renderApp("/settings");
+    const user = userEvent.setup();
+    const ai = await section("AI");
+    const warning = "With a free Gemini key, Google may use your photos to improve its products. Use a paid key to prevent that.";
+    expect(ai.queryByText(warning)).not.toBeInTheDocument();
+    await user.selectOptions(ai.getByLabelText("Service"), "gemini");
+    expect(ai.getByText(warning)).toBeInTheDocument();
+    await user.selectOptions(ai.getByLabelText("Service"), "openai");
+    expect(ai.queryByText(warning)).not.toBeInTheDocument();
+  });
+
+  it("saves the Homebox tags choice", async () => {
+    const b = fakeBackend();
+    renderApp("/settings");
+    const user = userEvent.setup();
+    const ai = await section("AI");
+    const box = ai.getByRole("checkbox", { name: "Use my Homebox tags" });
+    expect(box).toBeChecked();
+    expect(ai.getByText("Tag names from the collection go to the AI service with each photo.")).toBeInTheDocument();
+    await user.click(box);
+    await user.click(ai.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(b.count("PUT", "/settings").map((c) => c.body)).toEqual([{ ai_send_tags: false }]));
+  });
+
+  it("lists prices with the date they were checked, and saves an edited price", async () => {
+    const b = fakeBackend();
+    renderApp("/settings");
+    const user = userEvent.setup();
+    const ai = await section("AI");
+    expect(await ai.findByText("Checked 12 December 2026. Change a price if your provider's differs.")).toBeInTheDocument();
+    const input = ai.getByLabelText("Input price for claude-opus-5-5");
+    expect(input).toHaveValue("4");
+    expect(isOff(ai.getByRole("button", { name: "Save price for claude-opus-5-5" }))).toBe(true);
+    await user.clear(input);
+    await user.type(input, "4.5");
+    await user.click(ai.getByRole("button", { name: "Save price for claude-opus-5-5" }));
+    await waitFor(() =>
+      expect(b.count("PUT", "/settings/prices").map((c) => c.body)).toEqual([
+        { provider: "anthropic", model: "claude-opus-5-5", input_usd: 4.5, output_usd: 20 },
+      ]),
+    );
+    expect(await ai.findByText("Edited")).toBeInTheDocument();
+  });
+
+  it("refuses a price outside 0 to 10000 and puts a default back with Reset", async () => {
+    const b = fakeBackend();
+    b.prices.prices[0] = { ...b.prices.prices[0], input_usd: 9, edited: true };
+    renderApp("/settings");
+    const user = userEvent.setup();
+    const ai = await section("AI");
+    const input = await ai.findByLabelText("Output price for claude-haiku-4-5");
+    await user.clear(input);
+    await user.type(input, "10001");
+    expect(ai.getByRole("alert")).toHaveTextContent(/0 to 10000/);
+    expect(isOff(ai.getByRole("button", { name: "Save price for claude-haiku-4-5" }))).toBe(true);
+    await user.click(ai.getByRole("button", { name: "Reset price for claude-opus-5-5" }));
+    await waitFor(() =>
+      expect(b.count("PUT", "/settings/prices").map((c) => c.body)).toEqual([
+        { provider: "anthropic", model: "claude-opus-5-5", input_usd: null, output_usd: null },
+      ]),
+    );
+    await waitFor(() => expect(ai.queryByText("Edited")).not.toBeInTheDocument());
+    expect(ai.getByLabelText("Input price for claude-opus-5-5")).toHaveValue("4");
+  });
+
+  it("adds a price for a model that is not listed", async () => {
+    const b = fakeBackend();
+    renderApp("/settings");
+    const user = userEvent.setup();
+    const ai = await section("AI");
+    await ai.findByText(/Checked 12 December 2026/);
+    await user.selectOptions(ai.getByLabelText("Service for new price"), "openai_compat");
+    await user.type(ai.getByLabelText("Model for new price"), "my-model");
+    await user.type(ai.getByLabelText("Input price for new model"), "1");
+    await user.type(ai.getByLabelText("Output price for new model"), "2.5");
+    await user.click(ai.getByRole("button", { name: "Add price" }));
+    await waitFor(() =>
+      expect(b.count("PUT", "/settings/prices").map((c) => c.body)).toEqual([
+        { provider: "openai_compat", model: "my-model", input_usd: 1, output_usd: 2.5 },
+      ]),
+    );
+    expect(await ai.findByLabelText("Input price for my-model")).toHaveValue("1");
+  });
+});

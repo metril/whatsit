@@ -7,6 +7,8 @@ import type {
   Health,
   Me,
   OidcIn,
+  PriceIn,
+  PriceList,
   Place,
   PlaceIn,
   Receipt,
@@ -16,6 +18,7 @@ import type {
   SettingsIn,
   TestResult,
   TestService,
+  Usage,
 } from "./types.ts";
 
 /** status 0 means the server could not be reached at all. */
@@ -135,6 +138,9 @@ export const api = {
   oidcTest: (body: OidcIn) => request<{ authorize_url: string }>("POST", "/auth/oidc-test", body),
   settings: () => request<Settings>("GET", "/settings"),
   saveSettings: (changes: SettingsIn) => request<Settings>("PUT", "/settings", changes),
+  prices: () => request<PriceList>("GET", "/settings/prices"),
+  savePrice: (body: PriceIn) => request<PriceList>("PUT", "/settings/prices", body),
+  usage: () => request<Usage>("GET", "/settings/usage"),
   testService: (service: TestService) => request<TestResult>("POST", `/settings/test/${enc(service)}`),
   connections: () => request<Connections>("GET", "/me/connections"),
   connect: (service: ConnService, token: string) =>

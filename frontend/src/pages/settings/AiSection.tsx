@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api } from "../../api/client.ts";
 import type { Provider, Settings, SettingsIn } from "../../api/types.ts";
 import { Field, SelectField } from "../../components/Field.tsx";
+import { Notice } from "../../components/Notice.tsx";
 import { SaveForm } from "../../components/SaveForm.tsx";
 import { Section } from "../../components/Section.tsx";
 import { SecretField } from "../../components/SecretField.tsx";
@@ -9,6 +10,8 @@ import { useDrafts } from "../../lib/drafts.ts";
 import { only, parseLimit, secretChange, textChange } from "../../lib/diff.ts";
 import type { SecretDraft } from "../../lib/diff.ts";
 import { Model } from "./Model.tsx";
+import { PriceTable } from "./PriceTable.tsx";
+import { UsagePanel } from "./UsagePanel.tsx";
 import { useTester } from "./useTester.tsx";
 import { addressWarnings, useSaveSettings } from "./save.ts";
 
@@ -25,6 +28,7 @@ const DRAFT_OF: Partial<Record<keyof SettingsIn, keyof Drafts>> = {
   ai_provider: "provider",
   ai_model: "model",
   monthly_limit_usd: "limit",
+  ai_send_tags: "send_tags",
   anthropic_key: "anthropic_key",
   openai_key: "openai_key",
   gemini_key: "gemini_key",
@@ -37,6 +41,7 @@ interface Drafts {
   provider: Provider | "";
   model: string;
   limit: string;
+  send_tags: boolean;
   anthropic_key: SecretDraft;
   openai_key: SecretDraft;
   gemini_key: SecretDraft;
@@ -52,6 +57,7 @@ export function AiSection({ settings }: { settings: Settings }) {
   const provider = draft.provider ?? ai.provider ?? "";
   const model = draft.model ?? ai.model ?? "";
   const limit = draft.limit ?? (ai.monthly_limit_usd === null ? "" : String(ai.monthly_limit_usd));
+  const sendTags = draft.send_tags ?? ai.ai_send_tags;
   const ollama = draft.ollama_url ?? ai.ollama_url ?? "";
   const compat = draft.compat_url ?? ai.compat_url ?? "";
   const parsed = parseLimit(limit);
@@ -62,6 +68,7 @@ export function AiSection({ settings }: { settings: Settings }) {
   const changes: SettingsIn = only({
     ai_provider: (provider || null) === ai.provider ? undefined : provider || null,
     ai_model: textChange(ai.model, model),
+    ai_send_tags: sendTags === ai.ai_send_tags ? undefined : sendTags,
     monthly_limit_usd: parsed.ok && parsed.value !== ai.monthly_limit_usd ? parsed.value : undefined,
     anthropic_key: provider === "anthropic" ? secretChange(draft.anthropic_key) : undefined,
     openai_key: provider === "openai" ? secretChange(draft.openai_key) : undefined,
@@ -126,7 +133,19 @@ export function AiSection({ settings }: { settings: Settings }) {
           error={parsed.ok ? null : "Enter an amount like 5 or 12.50, or leave it empty for no limit."}
           hint={parsed.ok ? "Leave empty for no limit." : undefined}
         />
+        {provider === "gemini" && (
+          <Notice>With a free Gemini key, Google may use your photos to improve its products. Use a paid key to prevent that.</Notice>
+        )}
+        <div className="check">
+          <input id="send-tags" type="checkbox" aria-describedby="send-tags-hint" checked={sendTags} onChange={(e) => set("send_tags", e.target.checked)} />
+          <div>
+            <label htmlFor="send-tags">Use my Homebox tags</label>
+            <p className="hint" id="send-tags-hint">Tag names from the collection go to the AI service with each photo.</p>
+          </div>
+        </div>
       </SaveForm>
+      <UsagePanel />
+      <PriceTable />
     </Section>
   );
 }
