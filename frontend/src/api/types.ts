@@ -1,0 +1,82 @@
+export interface User {
+  id: number;
+  name: string;
+  email: string | null;
+  is_admin: boolean;
+}
+export interface Me {
+  state: "setup" | "signed_out" | "signed_in";
+  user: User | null;
+}
+export interface OidcIn {
+  issuer: string;
+  client_id: string;
+  client_secret?: string;
+  admin_group: string;
+}
+export interface TestResult {
+  ok: boolean;
+  message: string;
+  models?: string[];
+}
+export interface Secret {
+  set: boolean;
+}
+export type Provider = "anthropic" | "openai" | "gemini" | "ollama" | "openai_compat";
+export interface Settings {
+  public_url: string | null;
+  oidc: {
+    issuer: string | null;
+    client_id: string | null;
+    client_secret: Secret;
+    admin_group: string | null;
+    active: boolean;
+  };
+  homebox_url: string | null;
+  paperless_url: string | null;
+  labelmaker_url: string | null;
+  labelmaker_key: Secret;
+  ai: {
+    provider: Provider | null;
+    model: string | null;
+    monthly_limit_usd: number | null;
+    anthropic_key: Secret;
+    openai_key: Secret;
+    gemini_key: Secret;
+    ollama_url: string | null;
+    compat_url: string | null;
+    compat_key: Secret;
+  };
+}
+/** Flat partial map; null clears. */
+export type SettingsIn = Partial<{
+  public_url: string | null;
+  homebox_url: string | null;
+  paperless_url: string | null;
+  labelmaker_url: string | null;
+  labelmaker_key: string | null;
+  ai_provider: Provider | null;
+  ai_model: string | null;
+  monthly_limit_usd: number | null;
+  anthropic_key: string | null;
+  openai_key: string | null;
+  gemini_key: string | null;
+  ollama_url: string | null;
+  compat_url: string | null;
+  compat_key: string | null;
+}>;
+export interface Conn {
+  server_configured: boolean;
+  connected: boolean;
+  account: string | null;
+}
+export interface Connections {
+  homebox: Conn;
+  paperless: Conn;
+}
+export type ConnService = keyof Connections;
+export type TestService = "anthropic" | "openai" | "gemini" | "ollama" | "openai_compat" | "labelmaker";
+export interface Health {
+  status: "ok";
+  version: string;
+}

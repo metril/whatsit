@@ -1,0 +1,192 @@
+import { http, HttpResponse } from "msw";
+import type { Connections, Me, Settings, SettingsIn, TestResult, User } from "../api/types.ts";
+import { server } from "./server.ts";
+
+export const admin: User = { id: 1, name: "Ada Admin", email: "ada@example.com", is_admin: true };
+export const member: User = { id: 2, name: "Sam Member", email: null, is_admin: false };
+
+export function emptySettings(): Settings {
+  const no = { set: false };
+  return {
+    public_url: null,
+    oidc: { issuer: null, client_id: null, client_secret: no, admin_group: null, active: false },
+    homebox_url: null,
+    paperless_url: null,
+    labelmaker_url: null,
+    labelmaker_key: no,
+    ai: {
+      provider: null,
+      model: null,
+      monthly_limit_usd: null,
+      anthropic_key: no,
+      openai_key: no,
+      gemini_key: no,
+      ollama_url: null,
+      compat_url: null,
+      compat_key: no,
+      },
+  };
+}
+
+export function configuredSettings(): Settings {
+  const s = emptySettings();
+  s.public_url = "https://whatsit.example.com";
+  s.oidc = { issuer: "https://id.example.com", client_id: "whatsit", client_secret: { set: true }, admin_group: "admins", active: true };
+  s.homebox_url = "https://homebox.example.com";
+  s.paperless_url = "https://paperless.example.com";
+  s.ai.provider = "anthropic";
+  s.ai.anthropic_key = { set: true };
+  return s;
+}
+
+export interface Call {
+  method: string;
+  path: string;
+  body: unknown;
+}
+
+export interface Backend {
+  me: Me;
+  settings: Settings;
+  connections: Connections;
+  setupCode: string;
+  connectResult: TestResult;
+  testResult: TestResult;
+  saveError: { status: number; code: string; message: string } | null;
+  connectionsStatus: number;
+  /** Status the logout route answers with; 204 signs out. */
+  logoutStatus: number;
+  /** When set, AI and label maker tests fail with this status. */
+  testStatus: number;
+  /** When set, the OIDC test answers with this error. */
+  oidcError: { status: number; code: string; message: string } | null;
+  /** What /auth/me says once signed out (setup mode before OIDC is active). */
+  afterLogout: Me;
+  calls: Call[];
+  /** Makes the matching route wait until the returned function is called. */
+  hold(key: string): () => void;
+  count(method: string, path: string): Call[];
+}
+
+const secretKeys: Record<string, (s: Settings) => { set: boolean }> = {
+  labelmaker_key: (s) => s.labelmaker_key,
+  anthropic_key: (s) => s.ai.anthropic_key,
+  openai_key: (s) => s.ai.openai_key,
+  gemini_key: (s) => s.ai.gemini_key,
+  compat_key: (s) => s.ai.compat_key,
+};
+
+function apply(s: Settings, changes: SettingsIn) {
+  for (const [key, raw] of Object.entries(changes)) {
+    // The real backend drops a trailing slash from addresses.
+    const value = key.endsWith("_url") && typeof raw === "string" ? raw.replace(/\/+$/, "") : raw;
+    if (key in secretKeys) secretKeys[key](s).set = value !== null;
+    else if (key.startsWith("ai_")) (s.ai as unknown as Record<string, unknown>)[key.slice(3)] = value;
+    else if (["monthly_limit_usd", "ollama_url", "compat_url"].includes(key)) (s.ai as unknown as Record<string, unknown>)[key] = value;
+    else (s as unknown as Record<string, unknown>)[key] = value;
+  }
+}
+
+/** A small in-memory stand-in for the API, recording every call. */
+export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "connections">> = {}): Backend {
+  const calls: Call[] = [];
+  // Each hold() delays the next matching call; calls after the held ones go straight through.
+  const gates = new Map<string, Promise<void>[]>();
+  const wait = (key: string) => gates.get(key)?.shift();
+  const b: Backend = {
+    me: init.me ?? { state: "signed_in", user: admin },
+    settings: init.settings ?? configuredSettings(),
+    connections: init.connections ?? {
+      homebox: { server_configured: true, connected: false, account: null },
+      paperless: { server_configured: true, connected: false, account: null },
+    },
+    setupCode: "123456",
+    connectResult: { ok: true, message: "Connected as ada" },
+    testResult: { ok: true, message: "Works." },
+    saveError: null,
+    connectionsStatus: 200,
+    logoutStatus: 204,
+    testStatus: 200,
+    oidcError: null,
+    afterLogout: { state: "signed_out", user: null },
+    calls,
+    hold(key) {
+      let release = () => {};
+      gates.set(key, [...(gates.get(key) ?? []), new Promise<void>((resolve) => (release = resolve))]);
+      return release;
+    },
+    count: (method, path) => calls.filter((c) => c.method === method && c.path === path),
+  };
+  const rec = async (request: Request, path: string) => {
+    const text = await request.clone().text();
+    calls.push({ method: request.method, path, body: text ? JSON.parse(text) : undefined });
+  };
+  const base = "/api/v1";
+  server.use(
+    http.get(`${base}/health`, () => HttpResponse.json({ status: "ok", version: "1.2.3" })),
+    http.get(`${base}/auth/me`, () => HttpResponse.json(b.me)),
+    http.post(`${base}/auth/setup`, async ({ request }) => {
+      await rec(request, "/auth/setup");
+      const { code } = (await request.json()) as { code: string };
+      if (code !== b.setupCode)
+        return HttpResponse.json({ error: { code: "invalid_setup_code", message: "That setup code is not correct" } }, { status: 401 });
+      b.me = { state: "signed_in", user: admin };
+      return HttpResponse.json(b.me);
+    }),
+    http.post(`${base}/auth/logout`, async ({ request }) => {
+      await rec(request, "/auth/logout");
+      if (b.logoutStatus !== 204)
+        return HttpResponse.json({ error: { code: "server_error", message: "Sign-out failed on the server." } }, { status: b.logoutStatus });
+      b.me = b.afterLogout;
+      return new HttpResponse(null, { status: 204 });
+    }),
+    http.post(`${base}/auth/oidc-test`, async ({ request }) => {
+      await rec(request, "/auth/oidc-test");
+      const gate = wait("POST /auth/oidc-test");
+      await gate;
+      if (b.oidcError) return HttpResponse.json({ error: b.oidcError }, { status: b.oidcError.status });
+      return HttpResponse.json({ authorize_url: "https://id.example.com/authorize?x=1" });
+    }),
+    http.get(`${base}/settings`, async () => {
+      const snapshot = structuredClone(b.settings); // what the server knew when the request arrived
+      await wait("GET /settings");
+      return HttpResponse.json(snapshot);
+    }),
+    http.put(`${base}/settings`, async ({ request }) => {
+      await rec(request, "/settings");
+      await wait("PUT /settings");
+      if (b.saveError) return HttpResponse.json({ error: b.saveError }, { status: b.saveError.status });
+      apply(b.settings, calls.at(-1)!.body as SettingsIn);
+      return HttpResponse.json(b.settings);
+    }),
+    http.post(`${base}/settings/test/:service`, async ({ request, params }) => {
+      await rec(request, `/settings/test/${String(params.service)}`);
+      await wait(`POST /settings/test/${String(params.service)}`);
+      if (b.testStatus !== 200) return HttpResponse.json({ error: { code: "server_error", message: "The test could not run." } }, { status: b.testStatus });
+      return HttpResponse.json(b.testResult);
+    }),
+    http.get(`${base}/me/connections`, () => {
+      if (b.connectionsStatus === 401) {
+        b.me = { state: "signed_out", user: null }; // an expired session
+        return HttpResponse.json({ error: { code: "auth_required", message: "Sign in required" } }, { status: 401 });
+      }
+      if (b.connectionsStatus !== 200) return HttpResponse.json({ error: { code: "server_error", message: "Connections are unavailable." } }, { status: b.connectionsStatus });
+      return HttpResponse.json(b.connections);
+    }),
+    http.put(`${base}/me/connections/:service`, async ({ request, params }) => {
+      const service = params.service as "homebox" | "paperless";
+      await rec(request, `/me/connections/${service}`);
+      await wait(`PUT /me/connections/${service}`);
+      if (b.connectResult.ok) b.connections[service] = { server_configured: true, connected: true, account: "ada" };
+      return HttpResponse.json(b.connectResult);
+    }),
+    http.delete(`${base}/me/connections/:service`, async ({ request, params }) => {
+      const service = params.service as "homebox" | "paperless";
+      await rec(request, `/me/connections/${service}`);
+      await wait(`DELETE /me/connections/${service}`);
+      b.connections[service] = { server_configured: true, connected: false, account: null };
+      return new HttpResponse(null, { status: 204 });
+    }),
+  );
+  return b;
+}

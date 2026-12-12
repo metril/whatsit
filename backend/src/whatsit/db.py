@@ -1,0 +1,151 @@
+import asyncio
+import re
+import sqlite3
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import aiosqlite
+
+_MIGRATIONS_DIR = Path(__file__).parent / "migrations"
+_MIGRATION_FILE_RE = re.compile(r"^(\d{4})_.*\.sql$")
+
+
+def utcnow() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+
+
+async def _transaction(conn: aiosqlite.Connection, work: Callable[[], Awaitable[None]]) -> None:
+    """BEGIN, work and COMMIT as one unit; a failure or cancellation before COMMIT rolls back.
+
+    Cancellation during COMMIT itself cannot be undone: the statement is already queued on the
+    database thread and may commit. Callers that mirror the result in memory must shield this.
+    """
+    try:
+        await conn.execute("BEGIN")
+        await work()
+        await conn.execute("COMMIT")
+    except BaseException:
+        # Always send ROLLBACK, even if BEGIN was cancelled while still queued on the database
+        # thread: operations run in order, so the rollback lands after it. It must finish before
+        # the caller releases its lock, so a cancel here is deferred and re-raised afterwards.
+        rollback = asyncio.ensure_future(conn.execute("ROLLBACK"))
+        while not rollback.done():
+            try:
+                await asyncio.shield(rollback)
+            except asyncio.CancelledError:
+                continue
+            except sqlite3.OperationalError:
+                break
+        if rollback.done() and not rollback.cancelled():
+            rollback.exception()  # "no transaction is active" is expected and ignored
+        raise
+
+
+class Database:
+    """One aiosqlite connection in autocommit mode; transactions are always explicit."""
+
+    def __init__(self, conn: aiosqlite.Connection) -> None:
+        self._conn = conn
+        # A single connection is shared, so a transaction must not interleave with other work.
+        self._lock = asyncio.Lock()
+
+    @classmethod
+    async def open(cls, path: Path | str, migrations_dir: Path | str | None = None) -> "Database":
+        conn = await aiosqlite.connect(str(path), isolation_level=None)
+        try:
+            conn.row_factory = aiosqlite.Row
+            await conn.execute("PRAGMA journal_mode=WAL")
+            await conn.execute("PRAGMA foreign_keys=ON")
+            await conn.execute("PRAGMA busy_timeout=5000")
+            db = cls(conn)
+            await db._migrate(Path(migrations_dir) if migrations_dir else _MIGRATIONS_DIR)
+        except BaseException:
+            # aiosqlite's thread is non-daemon: a leaked connection hangs the process on exit.
+            await conn.close()
+            raise
+        return db
+
+    async def close(self) -> None:
+        await self._conn.close()
+
+    async def execute(self, sql: str, params: tuple[Any, ...] = ()) -> None:
+        async with self._lock:
+            await self._conn.execute(sql, params)
+
+    async def fetchone(self, sql: str, params: tuple[Any, ...] = ()) -> aiosqlite.Row | None:
+        async with self._lock:
+            cur = await self._conn.execute(sql, params)
+            return await cur.fetchone()
+
+    async def fetchall(self, sql: str, params: tuple[Any, ...] = ()) -> list[aiosqlite.Row]:
+        async with self._lock:
+            cur = await self._conn.execute(sql, params)
+            return list(await cur.fetchall())
+
+    async def execute_atomic(self, statements: list[tuple[str, tuple[Any, ...]]]) -> None:
+        """Run all statements in one transaction; any failure rolls everything back."""
+        async with self._lock:
+
+            async def work() -> None:
+                for sql, params in statements:
+                    await self._conn.execute(sql, params)
+
+            await _transaction(self._conn, work)
+
+    async def _migrate(self, migrations_dir: Path) -> None:
+        await self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations ("
+            "version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+        )
+        cur = await self._conn.execute("SELECT version FROM schema_migrations")
+        # Set membership, not MAX(): a migration merged in below an applied one must still run.
+        applied = {row[0] for row in await cur.fetchall()}
+        known = self._discover(migrations_dir)
+        unknown = sorted(applied - {version for version, _ in known})
+        if unknown:
+            # Running an older release on a newer schema could corrupt data quietly.
+            newest = max((version for version, _ in known), default=0)
+            raise RuntimeError(
+                "The database was changed by a newer version of whatsit (it has migration "
+                f"{unknown[-1]}, this version knows up to {newest}). "
+                "Downgrading is not supported: run the newer version, or restore a backup "
+                "made before the upgrade."
+            )
+        for version, path in known:
+            if version in applied:
+                continue
+            statements = self._split(path.read_text())
+
+            async def work(version=version, statements=statements) -> None:
+                for statement in statements:
+                    await self._conn.execute(statement)
+                await self._conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    (version, utcnow()),
+                )
+
+            await _transaction(self._conn, work)
+
+    @staticmethod
+    def _split(sql: str) -> list[str]:
+        # DDL only: assumes no ';' or '--' inside string literals.
+        lines = [line.split("--", 1)[0] for line in sql.splitlines()]
+        return [s.strip() for s in "\n".join(lines).split(";") if s.strip()]
+
+    @staticmethod
+    def _discover(migrations_dir: Path) -> list[tuple[int, Path]]:
+        found: dict[int, Path] = {}
+        for path in sorted(migrations_dir.glob("*.sql")):
+            match = _MIGRATION_FILE_RE.match(path.name)
+            if not match:
+                continue
+            version = int(match.group(1))
+            if version in found:
+                raise ValueError(
+                    f"duplicate migration version {version}: "
+                    f"{found[version].name!r} and {path.name!r}"
+                )
+            found[version] = path
+        return sorted(found.items())

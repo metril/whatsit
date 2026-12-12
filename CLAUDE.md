@@ -1,12 +1,13 @@
 # whatsit
 
 Photo-first cataloguing for Homebox, with label printing and Paperless-ngx links.
-Design: `docs/superpowers/specs/2026-12-11-whatsit-design.md`. Read it before planning a phase.
+Design and phase plans: `docs/superpowers/` (local only, not committed). Read the design before planning a phase.
 
 ## Rules
 
 - This repo is public. Never commit names, home photos, hostnames, URLs, IPs or deployment details of a real installation. Use `example.com` in samples.
 - Shooting never waits for AI, photos are never lost, and nothing reaches Homebox without approval or an auto-save the user switched on. Code enforces this, never a prompt.
+- Versions come from git tags (`vX.Y.Z`), set by CI from conventional commit messages. Never edit a version by hand.
 - Every setting lives in the web UI. Add no environment variables.
 - Secrets are encrypted at rest and never returned by the API.
 - homebox-companion is GPL-3.0. Learn from its behaviour; never copy its code.

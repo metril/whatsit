@@ -1,0 +1,218 @@
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+
+Provider = Literal["anthropic", "openai", "gemini", "ollama", "openai_compat"]
+
+
+def _encodable(value: str | None) -> str | None:
+    """A lone surrogate cannot be sent as UTF-8; saved, it would break every settings read."""
+    if value is not None:
+        try:
+            value.encode()
+        except UnicodeEncodeError:
+            raise ValueError("contains characters that cannot be stored") from None
+    return value
+
+
+Text = Annotated[str, AfterValidator(_encodable)]
+
+
+def check_url(value: str | None, *, plain: bool = True) -> str | None:
+    """`plain`: no credentials, query or fragment (service addresses are only joined to paths)."""
+    # Messages must never include the value: it ends up in API responses and logs.
+    if value is None:
+        return None
+    _encodable(value)
+    try:
+        parts = urlsplit(value)
+        parts.port  # noqa: B018 - raises for a port that is not a number in 0-65535
+    except ValueError:  # its own message quotes part of the URL, credentials included
+        raise ValueError("must be an http(s) URL, e.g. https://example.com") from None
+    if parts.scheme not in ("http", "https") or not parts.netloc or any(c.isspace() for c in value):
+        raise ValueError("must be an http(s) URL, e.g. https://example.com")
+    if plain and ("@" in parts.netloc or "?" in value or "#" in value):
+        raise ValueError("must not contain a user name, password, query or fragment")
+    return value
+
+
+def clean_url(value: str | None) -> str | None:
+    value = check_url(value)
+    return value.rstrip("/") if value else value
+
+
+def _secret_text(value: str | None) -> str | None:
+    """Pasted keys keep no surrounding whitespace; what remains must be sendable in a header."""
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        raise ValueError("must not be blank; send null to clear")
+    if not all("!" <= ch <= "~" for ch in value):
+        raise ValueError("must be plain ASCII text, without spaces or control characters")
+    return value
+
+
+def _oidc_secret_text(value: str | None) -> str | None:
+    """Client secrets may hold spaces and any printable ASCII; only the ends are trimmed."""
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        raise ValueError("must not be blank; send null to clear")
+    if not all(" " <= ch <= "~" for ch in value):
+        raise ValueError("must be printable ASCII text, without control characters")
+    return value
+
+
+# Secret fields: never shown in a repr; only null clears; trimmed and plain ASCII.
+Secret = Annotated[str | None, Field(repr=False), AfterValidator(_secret_text)]
+
+
+# The OIDC client secret is whatever the provider issued, so it is checked less strictly.
+OidcSecret = Annotated[str | None, Field(repr=False), AfterValidator(_oidc_secret_text)]
+
+
+class SettingsIn(BaseModel):
+    """What the settings API may change. null clears; unknown keys are rejected."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    public_url: str | None = None
+    homebox_url: str | None = None
+    paperless_url: str | None = None
+    labelmaker_url: str | None = None
+    labelmaker_key: Secret = None
+    ai_provider: Provider | None = None
+    ai_model: Text | None = None
+    monthly_limit_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    anthropic_key: Secret = None
+    openai_key: Secret = None
+    gemini_key: Secret = None
+    ollama_url: str | None = None
+    compat_url: str | None = None
+    compat_key: Secret = None
+
+    @field_validator(
+        "public_url", "homebox_url", "paperless_url", "labelmaker_url", "ollama_url", "compat_url"
+    )
+    @classmethod
+    def _url(cls, value: str | None) -> str | None:
+        return clean_url(value)
+
+
+class InternalSettingsIn(SettingsIn):
+    """Fields only the auth flow may write; never exposed through the settings API."""
+
+    oidc_issuer: str | None = None
+    oidc_client_id: Text | None = None
+    oidc_client_secret: OidcSecret = None
+    oidc_admin_group: Text | None = None
+    oidc_active: bool | None = None
+    session_secret: Secret = None
+
+    @field_validator("oidc_issuer")
+    @classmethod
+    def _issuer(cls, value: str | None) -> str | None:
+        # Kept exactly as entered: OIDC compares issuers exactly, and some end in a slash.
+        return check_url(value, plain=False)
+
+
+class User(BaseModel):
+    id: int
+    name: str
+    email: str | None
+    is_admin: bool
+
+
+class Me(BaseModel):
+    state: Literal["setup", "signed_out", "signed_in"]
+    user: User | None = None
+
+
+class SetupIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    code: str
+
+
+class OidcIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    issuer: str
+    client_id: Text = Field(min_length=1)
+    client_secret: OidcSecret = None
+    admin_group: Text = Field(min_length=1)
+
+    @field_validator("issuer")
+    @classmethod
+    def _issuer(cls, value: str) -> str:
+        # Exactly as entered: the provider's issuer is compared character for character.
+        return check_url(value, plain=False) or value
+
+
+class TestResult(BaseModel):
+    __test__ = False  # not a pytest class, despite the name
+
+    ok: bool
+    message: str
+    models: list[str] | None = None
+
+
+class TokenIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    token: Secret
+
+    @field_validator("token")
+    @classmethod
+    def _required(cls, value: str | None) -> str:
+        if not value:
+            raise ValueError("a token is required")
+        return value
+
+
+class SecretState(BaseModel):
+    set: bool
+
+
+class OidcOut(BaseModel):
+    issuer: str | None
+    client_id: str | None
+    client_secret: SecretState
+    admin_group: str | None
+    active: bool
+
+
+class AiOut(BaseModel):
+    provider: Provider | None
+    model: str | None
+    monthly_limit_usd: float | None
+    anthropic_key: SecretState
+    openai_key: SecretState
+    gemini_key: SecretState
+    ollama_url: str | None
+    compat_url: str | None
+    compat_key: SecretState
+
+
+class Settings(BaseModel):
+    public_url: str | None
+    oidc: OidcOut
+    homebox_url: str | None
+    paperless_url: str | None
+    labelmaker_url: str | None
+    labelmaker_key: SecretState
+    ai: AiOut
+
+
+class Conn(BaseModel):
+    server_configured: bool
+    connected: bool
+    account: str | None
+
+
+class Connections(BaseModel):
+    homebox: Conn
+    paperless: Conn

@@ -1,0 +1,279 @@
+# Runs after CI succeeds on main, for that exact commit. Builds amd64 and arm64 on native
+# runners, pushes by digest, merges them into one tagged image, then creates the git tag and
+# the GitHub Release. The tag exists only if the push succeeded.
+#
+# Safe against races: eligible runs share one concurrency group and queue (`queue: max`, up
+# to 100 waiting, never cancelled); ineligible runs (failed CI, a pull request from a fork's
+# own `main`) get a group of their own so they cannot cancel a waiting release. A commit that
+# is no longer the tip of main is skipped, because the newer commit's own run releases
+# everything since the last tag. Job outputs can be stale when failed jobs are re-run, so
+# `publish` recomputes the plan (.github/scripts/verify-release.sh) right before any named
+# tag is pushed, and uses the fresh move_latest / move_minor. Re-running or dispatching for
+# a tag republishes that version without bumping. The scripts always come from the commit of
+# this workflow file (github.workflow_sha), in their own folder, so changing a script later
+# never breaks republishing an old tag, whose own tree may hold older or no scripts.
+
+name: Release
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to republish, such as v0.1.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    ${{ (github.event_name == 'workflow_dispatch' || (
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    )) && 'release' || format('release-skip-{0}', github.run_id) }}
+  cancel-in-progress: false
+  # GitHub's default keeps one pending run and cancels the rest; this keeps them all, in order.
+  queue: max
+
+env:
+  IMAGE: ghcr.io/metril/whatsit
+  SCRIPTS: .release-scripts/.github/scripts
+
+jobs:
+  plan:
+    name: Plan
+    # Only a successful push to main in this repository: never a pull request or a fork.
+    if: >-
+      github.repository == 'metril/whatsit' && (
+        github.event_name == 'workflow_dispatch' || (
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.full_name == github.repository
+        )
+      )
+    runs-on: ubuntu-24.04
+    outputs:
+      release: ${{ steps.next.outputs.release }}
+      version: ${{ steps.next.outputs.version }}
+      tag: ${{ steps.next.outputs.tag }}
+      tagged: ${{ steps.next.outputs.tagged }}
+      move_latest: ${{ steps.next.outputs.move_latest }}
+      move_minor: ${{ steps.next.outputs.move_minor }}
+      sha: ${{ steps.next.outputs.sha }}
+    steps:
+      - name: Check the tag input
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Not a release tag"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Exactly the commit CI passed on, not whatever main is now.
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Release scripts from this workflow's commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-scripts
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Work out the version
+        id: next
+        env:
+          IS_DISPATCH: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          git fetch --quiet --tags origin
+          if [ "$IS_DISPATCH" = true ]; then tip=""; else git fetch --quiet origin main; tip=origin/main; fi
+          { "$SCRIPTS/next-version.sh" "$sha" $tip; echo "sha=$sha"; } | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.platform }}
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+            pair: linux-amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            pair: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: Release scripts from this workflow's commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-scripts
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            VERSION=${{ needs.plan.outputs.version }}
+            REVISION=${{ needs.plan.outputs.sha }}
+          # One plain image per platform; the merge job makes the multi-platform index.
+          provenance: false
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.platform }}
+          cache-to: type=gha,scope=${{ matrix.platform }},mode=max
+      - name: Run this platform's image natively (health check and version)
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          "$SCRIPTS/check-image.sh" "$IMAGE@$DIGEST" "$VERSION"
+      - name: Keep the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-${{ matrix.pair }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      SHA: ${{ needs.plan.outputs.sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+      - name: Release scripts from this workflow's commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-scripts
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digests-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Only a sha tag first: nothing a person pulls by name changes until the checks pass.
+      - name: Merge the platforms under the commit tag
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          set -euo pipefail
+          sources=()
+          for digest in *; do sources+=("$IMAGE@sha256:$digest"); done
+          [ "${#sources[@]}" = 2 ] || { echo "::error::Expected one image per platform"; exit 1; }
+          docker buildx imagetools create -t "$IMAGE:sha-${SHA:0:7}" "${sources[@]}"
+      - name: Check the merged image
+        id: image
+        run: |
+          set -euo pipefail
+          docker buildx imagetools inspect "$IMAGE:sha-${SHA:0:7}" | tee "$RUNNER_TEMP/inspect.txt"
+          grep -q 'linux/amd64' "$RUNNER_TEMP/inspect.txt"
+          grep -q 'linux/arm64' "$RUNNER_TEMP/inspect.txt"
+          echo "digest=$(sed -n 's/^Digest: *//p' "$RUNNER_TEMP/inspect.txt" | head -1)" >> "$GITHUB_OUTPUT"
+      # Job outputs may be old (re-running failed jobs reuses them), so decide again from the
+      # repository as it is now. Fails if the tag is on another commit or the version changed.
+      # If main moved on, the newer commit's own run releases these changes: that is a clean
+      # skip on the first attempt, and an error when someone re-runs this one.
+      - name: Recheck the plan right before naming the image
+        id: fresh
+        env:
+          IS_DISPATCH: ${{ github.event_name == 'workflow_dispatch' }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          git fetch --quiet --tags --force origin
+          tip=""
+          if [ "$IS_DISPATCH" != true ]; then git fetch --quiet origin main; tip=origin/main; fi
+          first=()
+          if [ "$ATTEMPT" = 1 ]; then first=(--first-attempt); fi
+          out=$("$SCRIPTS/verify-release.sh" "${first[@]}" "$SHA" "$TAG" "$VERSION" $tip)
+          printf '%s\n' "$out" | tee -a "$GITHUB_OUTPUT"
+          if grep -qx skip=true <<<"$out"; then
+            echo "::notice title=Release skipped::$TAG was not published: a newer commit on main supersedes $SHA and will release these changes."
+          fi
+      - name: Add the version, X.Y and latest tags
+        if: steps.fresh.outputs.skip != 'true'
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+          MOVE_LATEST: ${{ steps.fresh.outputs.move_latest }}
+          MOVE_MINOR: ${{ steps.fresh.outputs.move_minor }}
+        run: |
+          set -euo pipefail
+          args=()
+          while IFS= read -r ref; do args+=(-t "$ref"); done < <("$SCRIPTS/image-tags.sh" "$IMAGE" "$VERSION" "$MOVE_MINOR" "$MOVE_LATEST")
+          docker buildx imagetools create "${args[@]}" "$IMAGE@$DIGEST"
+      - name: Tag and create the release
+        if: steps.fresh.outputs.skip != 'true'
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+          MOVE_LATEST: ${{ steps.fresh.outputs.move_latest }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            echo "Tag $TAG already exists; leaving it."
+          else
+            git tag -a "$TAG" -m "Release $TAG" "$SHA"
+            git push origin "refs/tags/$TAG"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # A republish builds a new image; keep the notes but point them at it.
+            gh release view "$TAG" --json body --jq .body | "$SCRIPTS/update-notes-digest.sh" "$IMAGE" "$DIGEST" > "$RUNNER_TEMP/notes.md"
+            gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --latest="$MOVE_LATEST"
+            exit 0
+          fi
+          prev=$(git tag --merged "$SHA" -l 'v[0-9]*' --sort=-v:refname | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | { grep -vx "$TAG" || true; } | head -1)
+          "$SCRIPTS/release-notes.sh" "$prev" "$SHA" "$DIGEST" "$IMAGE" > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag --latest="$MOVE_LATEST"
