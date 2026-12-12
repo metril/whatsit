@@ -3,6 +3,7 @@ import type { Page, TestInfo } from "@playwright/test";
 import { expect, test } from "./fixtures.ts";
 import type { Env } from "./fixtures.ts";
 import { quickStart, resultsOf, seedSession, useAi } from "./journey.ts";
+import { COLLECTION_HOME, HOMEBOX_TOKEN } from "../stubs/homebox.ts";
 import { DESKTOP } from "./shooting.ts";
 
 interface Row {
@@ -125,6 +126,17 @@ async function approveAll(page: Page, env: Env, sid: string) {
 }
 
 const states = async (page: Page, env: Env, sid: string) => (await drafts(page, env, sid)).map((d) => d.state);
+
+test("the stub Homebox replaces a whole item on PUT, as the real one does @phone", async ({ env }) => {
+  env.allowSaves();
+  const base = `${env.homebox.url}/api/v1`;
+  const headers = { authorization: `Bearer ${HOMEBOX_TOKEN}`, "x-tenant": COLLECTION_HOME, "content-type": "application/json" };
+  const made = (await (await fetch(`${base}/entities`, { method: "POST", headers, body: JSON.stringify({ name: "Hammer", description: "Steel head.", quantity: 2, parentId: env.homebox.garage, manufacturer: "Acme" }) })).json()) as { id: string };
+  const put = await fetch(`${base}/entities/${made.id}`, { method: "PUT", headers, body: JSON.stringify({ name: "Mallet", parentId: env.homebox.garage }) });
+  expect(put.status).toBe(200);
+  const item = env.homebox.items.find((i) => i.id === made.id)!;
+  expect([item.name, item.description, item.manufacturer, item.quantity]).toEqual(["Mallet", "", "", 1]); // what the PUT left out is gone
+});
 
 test("nothing is written before approval and save @phone", async ({ page, env }) => {
   const shot = await shelf(page, env, 2);

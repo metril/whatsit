@@ -162,9 +162,9 @@ export async function startHomebox(): Promise<HomeboxStub> {
       const body = JSON.parse(await readBody(req)) as Partial<StubItem>;
       if (!item) return json(res, 404, { error: "Not Found" });
       if (body.parentId && !known(body.parentId)) return json(res, 404, { error: "Not Found" });
-      for (const k of ["name", "description", "quantity", "parentId", "manufacturer", "modelNumber", "serialNumber", "notes", "tagIds"] as const) {
-        if (body[k] !== undefined) Object.assign(item, { [k]: body[k] });
-      }
+      // A PUT replaces the whole item, as Homebox does: what the body leaves out goes back to its default.
+      const defaults = { name: "", description: "", quantity: 1, parentId: "", manufacturer: "", modelNumber: "", serialNumber: "", notes: "", tagIds: [] as string[] };
+      for (const [k, fallback] of Object.entries(defaults)) Object.assign(item, { [k]: (body as Record<string, unknown>)[k] ?? fallback });
       item.puts += 1;
       return json(res, 200, shown(item));
     }
