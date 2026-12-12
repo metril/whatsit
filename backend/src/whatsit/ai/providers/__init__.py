@@ -15,9 +15,10 @@ from whatsit.services.ai import NAMES
 log = logging.getLogger(__name__)
 
 BOX_RULES = {
-    "pixels": "Give each box as [left, top, right, bottom] in pixels of the picture you were sent.",
-    "yx1000": "Give each box as [ymin, xmin, ymax, xmax], each from 0 to 1000 across the picture.",
-    "none": "Give no boxes.",
+    "pixels": "[left, top, right, bottom] around the thing, in pixels of that photo. "
+    "Its size is given before the photo.",
+    "yx1000": "[ymin, xmin, ymax, xmax] around the thing, scaled 0 to 1000.",
+    "none": "always [].",
 }
 SCHEMA_NAME = "result"
 _memories: list[dict | set] = []

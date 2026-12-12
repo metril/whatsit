@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
 
-from whatsit.schemas import Collection, Place, normal_name, uuid_text
+from whatsit.schemas import Collection, Place, Tag, normal_name, uuid_text
 from whatsit.services import MAX_LIST_BYTES, SendFailed, parse_json, send
 
 log = logging.getLogger(__name__)
@@ -226,6 +226,20 @@ class HomeboxClient:
             try:
                 found.setdefault(
                     (cid := uuid_text(str(row.get("id")))), Collection(id=cid, name=row["name"])
+                )
+            except ValueError:
+                raise _odd() from None
+        return list(found.values())
+
+    async def tags(self) -> list[Tag]:
+        """The collection's tags. One that is not readable spoils the reply."""
+        found: dict[str, Tag] = {}
+        for row in _rows(await self.request("GET", "/v1/tags")):
+            if not isinstance(row, dict) or not isinstance(row.get("name"), str):
+                raise _odd()
+            try:
+                found.setdefault(
+                    (tid := uuid_text(str(row.get("id")))), Tag(id=tid, name=row["name"])
                 )
             except ValueError:
                 raise _odd() from None

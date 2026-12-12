@@ -28,8 +28,11 @@ IDS = list(SPECS)
 IMAGE = AiImage(b"jpeg", 100, 50)
 PROMPT = Prompt("Look. {box_rule}", "What is this?")
 SCHEMA = {"type": "object"}
-PIXELS = "Give each box as [left, top, right, bottom] in pixels of the picture you were sent."
-YX = "Give each box as [ymin, xmin, ymax, xmax], each from 0 to 1000 across the picture."
+PIXELS = (
+    "[left, top, right, bottom] around the thing, in pixels of that photo. "
+    "Its size is given before the photo."
+)
+YX = "[ymin, xmin, ymax, xmax] around the thing, scaled 0 to 1000."
 
 
 @pytest.fixture
@@ -138,7 +141,7 @@ SHAPES = {
             "model": "llava",
             "stream": False,
             "messages": [
-                {"role": "system", "content": "Look. Give no boxes."},
+                {"role": "system", "content": "Look. always []."},
                 {"role": "user", "content": "What is this?", "images": ["anBlZw=="]},
             ],
             "format": {"type": "object"},

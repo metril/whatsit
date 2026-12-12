@@ -129,6 +129,11 @@ class User(BaseModel):
     is_admin: bool
 
 
+class Tag(BaseModel):
+    id: str
+    name: str
+
+
 class Me(BaseModel):
     state: Literal["setup", "signed_out", "signed_in"]
     user: User | None = None

@@ -35,6 +35,9 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
+[tool.ruff.lint.per-file-ignores]
+"src/whatsit/recognise/prompt.py" = ["E501"]  # the prompt text is exact
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-n auto"

@@ -68,6 +68,13 @@ class Ai:
         self._settings = settings
         self._provider_for = provider_for
 
+    def provider(self) -> Provider:
+        """The chosen service now, for work that depends on it (picture size, box style)."""
+        provider = self._provider_for(self._settings.get())
+        if provider is None:
+            raise Paused("ai_off")
+        return provider
+
     async def generate[T: BaseModel](
         self,
         task: str,
@@ -78,9 +85,7 @@ class Ai:
         person_id: int | None,
         group_id: str | None,
     ) -> AiResult[T]:
-        provider = self._provider_for(self._settings.get())
-        if provider is None:
-            raise Paused("ai_off")
+        provider = self.provider()
         spec = schema.model_json_schema()
         asked = Ask(task, images, spec, person_id, group_id)
         tokens_in = tokens_out = ms = 0
