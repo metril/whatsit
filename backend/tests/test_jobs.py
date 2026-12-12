@@ -758,3 +758,63 @@ async def test_rejections_under_old_settings_do_not_close_the_new(make):
         await w.shot()
     await settle(w, 7)
     assert w.provider.calls == 3 and w.jobs.gate() is None
+
+
+async def test_many_taps_during_a_busy_spell_make_one_trial(make):
+    w = await make(Fake(AiError("rate_limit", retry_after=600), at_once=3))
+    gids = [await w.shot() for _ in range(5)]
+    await settle(w, 7)
+    assert w.provider.calls == 3
+    w.provider.calls = 0
+    for g in gids:
+        await w.jobs.ask(g, w.user.id)
+    await w.jobs.drain()
+    assert w.provider.calls == 1
+    await settle(w, 300)
+    assert w.provider.calls == 1  # Retry-After still holds for the rest
+    await settle(w, 400)
+    assert w.provider.calls > 1
+
+
+async def test_many_taps_during_an_outage_make_one_trial_and_keep_the_backoff(make):
+    w = await make(Fake(AiError("connection"), at_once=1))
+    gids = [await w.shot() for _ in range(5)]
+    await settle(w, 7)
+    step, until = w.jobs._gate.step, w.jobs._gate.until
+    calls = w.provider.calls
+    for g in gids:
+        await w.jobs.ask(g, w.user.id)
+    await w.jobs.drain()
+    assert w.provider.calls == calls + 1
+    assert (w.jobs._gate.step, w.jobs._gate.until) == (step, until)
+
+
+async def test_read_everything_during_busy_makes_one_call(make):
+    w = await make(Fake(AiError("rate_limit", retry_after=600), at_once=1))
+    await w.shot()
+    await settle(w, 7)  # now busy
+    for _ in range(4):
+        await w.shot(days_old=10)
+    w.provider.calls = 0
+    for g in [r["id"] for r in await w.db.fetchall("SELECT id FROM photo_groups")]:
+        await w.jobs.ask(g, w.user.id)
+    await w.jobs.drain()
+    assert w.provider.calls == 1
+    for g in [r["id"] for r in await w.db.fetchall("SELECT id FROM photo_groups")]:
+        await w.jobs.ask(g, w.user.id)
+    await w.jobs.drain()
+    assert w.provider.calls == 1
+
+
+async def test_read_again_survives_a_delete_and_restore(make):
+    w = await make()
+    gid = await w.shot(photos=2)
+    await settle(w, 7)
+    await w.jobs.ask(gid, w.user.id)
+    gone = (await w.db.fetchone("SELECT id FROM photos ORDER BY seq"))["id"]
+    await w.delete(gone)
+    await w.jobs.touch(gid)
+    await w.restore(gone)
+    await w.jobs.touch(gid)
+    live = await w.job(gid, "queued")
+    assert live is not None and live["asked"] == 1

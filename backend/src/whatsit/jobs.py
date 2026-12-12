@@ -109,7 +109,8 @@ class Jobs:
         self._busy = 0
         self._trial: str | None = None  # the one job testing a closed gate
         self._rejected = 0  # in a row
-        self._tried: set[str] = set()  # asked jobs that failed as the trial of this gate
+        self._ask_spent = False  # a tap gets one trial per pause
+        self._ask_job: str | None = None
         self._glitches: dict[str, int] = {}
 
     # -- lifecycle ----------------------------------------------------------------------------
@@ -203,7 +204,7 @@ class Jobs:
 
     def _reset_gate(self) -> None:
         self._gate = None
-        self._tried.clear()
+        self._ask_spent = False
         self._busy = 0
         self._trial = None
         self._rejected = 0
@@ -289,8 +290,10 @@ class Jobs:
             and (r["state"] in ("queued", "running", "failed") or r is newest)
         ]
         live = [r for r in rows if r["state"] in ("queued", "running")]
-        live_other = any(r not in mine for r in live)
-        if mine:
+        live_other_rows = [r for r in live if r not in mine]
+        live_other = bool(live_other_rows)
+        tapped = any(r["asked"] for r in live_other_rows)
+        if mine and not tapped:
             if live_other:  # undone: what was waiting was for a version nobody has now
                 await self._db.execute_atomic(
                     [self._supersede_other(group_id, version, now), self._prune(group_id)]
@@ -439,7 +442,7 @@ class Jobs:
             return
         mode = self._mode(now)
         room = provider.at_once - len(self._running)
-        if mode == "ask" and self._trial is not None:
+        if mode == "ask" and (self._trial is not None or self._ask_spent):
             return
         if mode in ("trial", "ask"):
             room = min(room, 1)
@@ -449,6 +452,8 @@ class Jobs:
                 return
             if mode in ("trial", "ask"):
                 self._trial = job["id"]
+                if mode == "ask":
+                    self._ask_spent, self._ask_job = True, job["id"]
                 mode = None
             task = asyncio.create_task(self._run(job))
             self._running.add(task)
@@ -471,16 +476,15 @@ class Jobs:
 
     async def _take(self, now: datetime, *, asked_only: bool = False) -> Any:
         """The oldest due job, taken by one UPDATE that only works while it is still queued."""
-        skip = list(self._tried) if asked_only else []
         for _ in range(5):
             row = await self._db.fetchone(
                 "SELECT j.id FROM jobs j JOIN photo_groups g ON g.id = j.group_id "
                 "WHERE j.state = 'queued' AND j.kind = 'recognise' AND j.attempts < ? "
                 "AND (j.run_after IS NULL OR j.run_after <= ?) "
                 f"AND (j.asked = 1 OR g.created_at >= ?){' AND j.asked = 1' if asked_only else ''} "
-                f"AND j.id NOT IN ({','.join('?' * len(skip))}) "
-                "ORDER BY j.created_at, j.rowid LIMIT 1",
-                (MAX_TRIES, stamp(now), stamp(now - YOUNG), *skip),
+                f"ORDER BY j.created_at {'DESC' if asked_only else ''}, "
+                f"j.rowid {'DESC' if asked_only else ''} LIMIT 1",
+                (MAX_TRIES, stamp(now), stamp(now - YOUNG)),
             )
             if row is None:
                 return None
@@ -586,7 +590,7 @@ class Jobs:
         """The service answered, so trouble reaching it or paying it is over."""
         self._rejected = self._rejected + 1 if rejected else 0
         self._busy = 0
-        self._tried.clear()
+        self._ask_spent = False
         if self._gate and self._gate.reason in ("busy", "unreachable", "no_credit"):
             self._gate = None
 
@@ -600,9 +604,7 @@ class Jobs:
             if self._rejected >= 3:
                 self._close("unsupported", None, fp)
             return
-        trial = self._trial == job["id"]
-        if trial and job["asked"]:
-            self._tried.add(job["id"])
+        trial = self._trial == job["id"] and self._ask_job != job["id"]
         if self._fp() != fp:  # the settings changed under this call: nothing is learned
             await self._requeue(job["id"])
             return
@@ -625,7 +627,8 @@ class Jobs:
                 until, step = self._next_trial(now, g, trial)
                 self._close("unreachable", until, fp, step)
         elif kind == "credit":
-            self._close("no_credit", now + timedelta(seconds=self._wait(NO_CREDIT_S)), fp)
+            if self._ask_job != job["id"]:  # a tap's trial does not move the hour on
+                self._close("no_credit", now + timedelta(seconds=self._wait(NO_CREDIT_S)), fp)
         else:  # auth, unsupported
             self._close("bad_key" if kind == "auth" else "unsupported", None, fp)
         await self._requeue(job["id"])
@@ -642,8 +645,6 @@ class Jobs:
 
     async def _paused(self, job: Any, stop: Paused, fp: tuple) -> None:
         now = self._clock()
-        if self._trial == job["id"] and job["asked"]:
-            self._tried.add(job["id"])
         if stop.reason == "limit":
             end = datetime(now.year + now.month // 12, now.month % 12 + 1, 1, tzinfo=UTC)
             if self._fp() == fp:
