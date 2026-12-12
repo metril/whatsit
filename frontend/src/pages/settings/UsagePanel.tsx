@@ -45,8 +45,8 @@ export function UsagePanel() {
               <tr><th scope="col">Person</th><th scope="col" className="num">Calls</th><th scope="col" className="num">Cost</th></tr>
             </thead>
             <tbody>
-              {u.people.map((p) => (
-                <tr key={p.name}>
+              {u.people.map((p, i) => (
+                <tr key={i}>
                   <th scope="row">{p.name}</th>
                   <td className="num">{p.calls}</td>
                   <td className="num">{dollars(p.usd)}</td>

@@ -224,3 +224,29 @@ async def test_usage_by_person(db):
         ("Sam", 2, 0.024),
         ("Not attributed", 1, 0),
     ]
+
+
+async def test_free_calls_run_even_when_the_limit_is_below_what_was_spent(db):
+    cfg = Cfg(monthly_limit_usd=5)
+    s = Spending(db, cfg, clock=Clock())
+    await s.settle(await s.reserve(provider=Fake(), **ASK), (1000, 1000), 1)
+    cfg.values = SettingsValues(monthly_limit_usd=0)  # lowered below what is already spent
+    await s.reserve(provider=Fake("ollama", "llava"), **ASK)
+    with pytest.raises(Paused):
+        await s.reserve(provider=Fake(), **ASK)
+
+
+def test_december_ends_in_january():
+    from whatsit.spending import month_bounds
+
+    assert month_bounds("2026-12") == ("2026-12-01T00:00:00.000000Z", "2027-01-01T00:00:00.000000Z")
+    assert month_bounds("2026-11")[1] == "2026-12-01T00:00:00.000000Z"
+
+
+async def test_a_late_answer_replaces_a_row_another_process_marked_lost(db):
+    s = spending(db, monthly_limit_usd=5)
+    r = await s.reserve(provider=Fake(), **BIG)
+    await spending(db, monthly_limit_usd=5).recover()  # a second server starts on the same file
+    await s.settle(r, (1000, 6000), 9)
+    row = await db.fetchone("SELECT state, cost_micro FROM ai_usage")
+    assert (row["state"], row["cost_micro"]) == ("settled", 1000 * 4 + 6000 * 20)

@@ -1,5 +1,6 @@
 """The only way to call an AI service: limit, reserve, call, settle, validate."""
 
+import asyncio
 import json
 import time
 from collections.abc import Callable
@@ -26,11 +27,33 @@ class AiResult[T]:
     ms: int
 
 
-def mistakes(exc: ValidationError) -> str:
-    """Where and why, never what was in the answer."""
-    return "; ".join(
-        f"{'.'.join(str(p) for p in e['loc']) or 'answer'}: {e['msg']}" for e in exc.errors()
-    )
+def field_names(spec: dict) -> set[str]:
+    """Every field name the schema itself declares."""
+    found: set[str] = set()
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            props = node.get("properties")
+            if isinstance(props, dict):
+                found.update(props)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(spec)
+    return found
+
+
+def mistakes(exc: ValidationError, names: set[str]) -> str:
+    """Where and why, in our words: a key the model wrote is never repeated, nor its values."""
+    out = []
+    for e in exc.errors():
+        where = ".".join(str(p) for p in e["loc"] if isinstance(p, int) or p in names)
+        why = "unexpected field" if e["type"] == "extra_forbidden" else e["msg"]
+        out.append(f"{where or 'answer'}: {why}")
+    return "; ".join(out)
 
 
 class Ai:
@@ -84,7 +107,7 @@ class Ai:
             except ValidationError as exc:
                 if fixed:
                     raise AiError("invalid_response") from None
-                fixed, current = True, retry_prompt(prompt, mistakes(exc))
+                fixed, current = True, retry_prompt(prompt, mistakes(exc, field_names(spec)))
                 continue
             return AiResult(value, provider.model, provider.box_style, tokens_in, tokens_out, ms)
 
@@ -92,13 +115,11 @@ class Ai:
         self, provider: Provider, ask: "Ask", prompt: Prompt, room: int
     ) -> tuple[Reply, int]:
         """One provider call with its own reservation and its own usage row."""
-        r = await self._spending.reserve(
-            person_id=ask.person_id,
-            group_id=ask.group_id,
-            task=ask.task,
-            provider=provider,
+        r = await self._reserve(
+            provider,
+            ask,
             input_bound=bound(provider, ask.images, prompt, ask.spec),
-            max_output=room,
+            room=room,
         )
         started = time.monotonic()
         try:
@@ -109,16 +130,46 @@ class Ai:
         except BaseException:  # cancelled, or a bug: it may have been sent
             await self._spending.lost(r)
             raise
-        await self._spending.settle(r, tokens_of(reply), took(started))
+        await finish(self._spending.settle(r, tokens_of(reply), took(started)))
         return reply, took(started)
+
+    async def _reserve(self, provider: Provider, ask: "Ask", *, input_bound: int, room: int):
+        """Reserve to the end: a caller cancelled meanwhile gets its row released, not left held."""
+        job = asyncio.ensure_future(
+            self._spending.reserve(
+                person_id=ask.person_id,
+                group_id=ask.group_id,
+                task=ask.task,
+                provider=provider,
+                input_bound=input_bound,
+                max_output=room,
+            )
+        )
+        try:
+            return await asyncio.shield(job)
+        except asyncio.CancelledError:
+            await asyncio.wait({job})
+            if not job.cancelled() and job.exception() is None:
+                await finish(self._spending.release(job.result()))  # nothing was sent
+            raise
 
     async def _after_error(self, r: Reservation, exc: AiError, ms: int) -> None:
         if exc.kind in ("refusal", "truncated", "invalid_response"):
-            await self._spending.settle(r, exc.tokens, ms)  # answered: billed
+            await finish(self._spending.settle(r, exc.tokens, ms))  # answered: billed
         elif not exc.sent or exc.status is not None:
-            await self._spending.release(r)  # never left, or an error status
+            await finish(self._spending.release(r))  # never left, or an error status
         else:
             await self._spending.lost(r)  # sent, nothing came back
+
+
+async def finish(work) -> None:
+    """Run bookkeeping to the end even if the caller is cancelled; the cancel is then re-raised."""
+    job = asyncio.ensure_future(work)
+    try:
+        await asyncio.shield(job)
+    except asyncio.CancelledError:
+        await asyncio.wait({job})
+        raise
 
 
 @dataclass(frozen=True)

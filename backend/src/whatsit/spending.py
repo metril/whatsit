@@ -89,13 +89,13 @@ class Spending:
             "INSERT INTO ai_usage (person_id, group_id, task, provider, model, state, "
             "reserved_micro, priced, input_tokens, created_at) "
             "SELECT ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ? "
-            f"WHERE ? IS NULL OR (SELECT COALESCE(SUM({_COUNTED}), 0) FROM ai_usage "
+            f"WHERE ? IS NULL OR ? = 0 OR (SELECT COALESCE(SUM({_COUNTED}), 0) FROM ai_usage "
             "WHERE created_at >= ? AND created_at < ?) + ? <= ? "
             "RETURNING id",
             (
                 person_id, group_id, task, provider.name, provider.model, held,
                 int(rate is not None), input_bound, stamp(now),
-                None if limit is None else 1, start, end, held,
+                None if limit is None else 1, held, start, end, held,
                 None if limit is None else round(limit * 1_000_000),
             ),
         )  # fmt: skip
@@ -103,10 +103,14 @@ class Spending:
             raise Paused("limit")
         return Reservation(rows[0]["id"], input_bound, max_output, held)
 
-    async def _close(self, r: Reservation, state: str, cost: int, tin: int, tout: int, ms: int):
+    async def _close(
+        self, r: Reservation, state: str, cost: int, tin: int, tout: int, ms: int, *, late=False
+    ):
+        # A real answer may also replace a row another process's recover() marked lost.
+        was = "state IN ('reserved', 'lost')" if late else "state = 'reserved'"
         await self._db.execute(
             "UPDATE ai_usage SET state = ?, cost_micro = ?, input_tokens = ?, output_tokens = ?, "
-            "ms = ? WHERE id = ? AND state = 'reserved'",
+            f"ms = ? WHERE id = ? AND {was}",
             (state, cost, tin, tout, ms, r.id),
         )
 
@@ -117,10 +121,10 @@ class Spending:
         """Answered, even if refused or cut off. Without counts it is settled at the reservation."""
         row = await self._row(r)
         if tokens is None:
-            await self._close(r, "settled", r.micro, r.input_bound, r.max_output, ms)
+            await self._close(r, "settled", r.micro, r.input_bound, r.max_output, ms, late=True)
             return
         cost = micro(*tokens, self._rate(row["provider"], row["model"]))
-        await self._close(r, "settled", cost, *tokens, ms)
+        await self._close(r, "settled", cost, *tokens, ms, late=True)
 
     async def release(self, r: Reservation) -> None:
         """Nothing was billed: the service answered with an error status or never got it."""

@@ -21,11 +21,11 @@ export function PriceTable() {
   if (prices.isPending) return null;
   if (prices.isError) return <Notice tone="error">Could not read the prices.</Notice>;
 
-  const save = (body: PriceIn) =>
-    run(async () => {
+  const save = async (body: PriceIn) =>
+    (await run(async () => {
       client.setQueryData(["prices"], await api.savePrice(body));
       void client.invalidateQueries({ queryKey: ["usage"] }); // a price can make "no price" calls countable
-    });
+    })) !== undefined;
   const rows = prices.data.prices.filter((p): p is Price & { provider: Priced } => p.provider !== "ollama");
   return (
     <div className="stack-s">
@@ -58,7 +58,7 @@ export function PriceTable() {
   );
 }
 
-function PriceRow({ row, busy, onSave }: { row: Price & { provider: Priced }; busy: boolean; onSave: (b: PriceIn) => void }) {
+function PriceRow({ row, busy, onSave }: { row: Price & { provider: Priced }; busy: boolean; onSave: (b: PriceIn) => unknown }) {
   const [input, setInput] = useState(String(row.input_usd));
   const [output, setOutput] = useState(String(row.output_usd));
   const i = parsePrice(input);
@@ -90,7 +90,7 @@ function PriceInput({ label, value, onChange, invalid }: { label: string; value:
   );
 }
 
-function AddPrice({ busy, onSave }: { busy: boolean; onSave: (b: PriceIn) => unknown }) {
+function AddPrice({ busy, onSave }: { busy: boolean; onSave: (b: PriceIn) => Promise<boolean> }) {
   const [provider, setProvider] = useState<Priced>("openai_compat");
   const [model, setModel] = useState("");
   const [input, setInput] = useState("");
@@ -112,8 +112,10 @@ function AddPrice({ busy, onSave }: { busy: boolean; onSave: (b: PriceIn) => unk
         <PriceInput label="Input price for new model" value={input} onChange={setInput} invalid={input !== "" && i === null} />
         <PriceInput label="Output price for new model" value={output} onChange={setOutput} invalid={output !== "" && o === null} />
         <Button unavailable={!ready || busy} onClick={() => {
-          onSave({ provider, model: model.trim(), input_usd: i, output_usd: o });
-          setModel(""); setInput(""); setOutput("");
+          // The fields stay until the server has taken the price.
+          void onSave({ provider, model: model.trim(), input_usd: i, output_usd: o }).then((saved) => {
+            if (saved) { setModel(""); setInput(""); setOutput(""); }
+          });
         }}>Add price</Button>
       </div>
     </fieldset>

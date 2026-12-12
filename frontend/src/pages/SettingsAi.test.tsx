@@ -1,7 +1,9 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { http, HttpResponse } from "msw";
+import { describe, expect, it, vi } from "vitest";
 import { fakeBackend } from "../test/backend.ts";
+import { server } from "../test/server.ts";
 import { isOff, renderApp, settle } from "../test/utils.tsx";
 
 const section = async (name: string) => within(await screen.findByRole("region", { name }));
@@ -306,5 +308,33 @@ describe("Settings: AI use, prices and what is sent", () => {
       ]),
     );
     expect(await ai.findByLabelText("Input price for my-model")).toHaveValue("1");
+  });
+
+  it("keeps what was typed for a new price when the save is refused", async () => {
+    const b = fakeBackend();
+    server.use(http.put("/api/v1/settings/prices", () => HttpResponse.json({ error: { code: "server_error", message: "Not saved." } }, { status: 500 })));
+    renderApp("/settings");
+    const user = userEvent.setup();
+    const ai = await section("AI");
+    await ai.findByText(/Checked 12 December 2026/);
+    await user.type(ai.getByLabelText("Model for new price"), "my-model");
+    await user.type(ai.getByLabelText("Input price for new model"), "1");
+    await user.type(ai.getByLabelText("Output price for new model"), "2");
+    await user.click(ai.getByRole("button", { name: "Add price" }));
+    expect(await ai.findByText("Not saved.")).toBeInTheDocument();
+    expect(ai.getByLabelText("Model for new price")).toHaveValue("my-model");
+    expect(ai.getByLabelText("Input price for new model")).toHaveValue("1");
+    expect(b.prices.prices.some((p) => p.model === "my-model")).toBe(false);
+  });
+
+  it("lists two people with the same name", async () => {
+    const b = fakeBackend();
+    b.usage = { ...b.usage, people: [{ name: "Sam", calls: 1, usd: 0.1 }, { name: "Sam", calls: 2, usd: 0.2 }] };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    renderApp("/settings");
+    const ai = await section("AI");
+    expect(await ai.findAllByText("Sam")).toHaveLength(2);
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
   });
 });
