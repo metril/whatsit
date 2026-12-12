@@ -177,57 +177,58 @@ _STOPPED = object()
 MAX_SCANS = 200  # a progressive JPEG with more scans than this can take hours to decode
 
 
-_ENTROPY_END = re.compile(rb"\xff+[\x01-\xcf\xd8-\xfe]")  # FF then a real marker, not 00 or RSTn
-_NO_LENGTH = frozenset([0x01, 0xD8, *range(0xD0, 0xD8)])
+_MARKER = re.compile(rb"\xff[\x02-\xcf\xd8-\xfe]")  # FF then a real marker: not 00, 01, RSTn or FF
+_NO_LENGTH = frozenset([0xD8])
+MAX_SEGMENTS = 5000
+
+
+def _next_marker(f, chunk: int) -> int | None:
+    """Move past the next marker and return its code. Anything else (scan data, stray bytes,
+    fill) is skipped, as a decoder does. Linear: each byte is looked at once or twice."""
+    carry = b""
+    while True:
+        data = f.read(chunk)
+        if not data:
+            return None
+        data = carry + data
+        found = _MARKER.search(data)
+        if found:
+            f.seek(found.end() - len(data), 1)
+            return data[found.end() - 1]
+        carry = data[-1:] if data.endswith(b"\xff") else b""  # a marker split between reads
 
 
 def _too_many_scans(path: Path, limit: int = MAX_SCANS, chunk: int = 1 << 16) -> bool:
     """Walk a JPEG's markers, without decoding it, and count the scans of the picture itself.
 
-    Segments are skipped by their length (so a picture inside EXIF is not counted), the
-    compressed data of a scan is skipped to the next real marker, and the walk ends at the
-    picture's own end marker, so what follows it (the video of a motion photo, a second MPO
-    image) is not counted. A file that stops early or is not made of markers is not refused
-    here: the decoder will say what is wrong with it."""
-    scans = 0
+    Segments are skipped by their length (so a picture inside EXIF is not counted), bytes
+    between segments are skipped to the next real marker, and the walk ends at the picture's
+    own end marker, so what follows it (the video of a motion photo, a second MPO image) is
+    not counted. More than `limit` scans or MAX_SEGMENTS segments is refused. A file that
+    stops early is not refused here: the decoder will say what is wrong with it."""
+    scans = segments = 0
     with open(path, "rb") as f:
         if f.read(2) != b"\xff\xd8":
             return False
-        while True:
-            head = f.read(2)
-            if len(head) < 2 or head[0] != 0xFF:
-                return False
-            code = head[1]
-            if code == 0xFF:  # fill byte before a marker
-                f.seek(-1, 1)
-                continue
+        while (code := _next_marker(f, chunk)) is not None:
             if code == 0xD9:
                 return False  # the end of the picture
             if code in _NO_LENGTH:
                 continue
+            segments += 1
+            if segments > MAX_SEGMENTS:
+                return True
             size = f.read(2)
             if len(size) < 2:
                 return False
             length = int.from_bytes(size, "big")
-            if length < 2:
-                return False
-            f.seek(length - 2, 1)
-            if code != 0xDA:
-                continue
-            scans += 1
-            if scans > limit:
-                return True
-            carry = b""
-            while True:  # the scan's own data, up to the next marker
-                data = f.read(chunk)
-                if not data:
-                    return False
-                data = carry + data
-                found = _ENTROPY_END.search(data)
-                if found:
-                    f.seek(found.end() - 2 - len(data), 1)
-                    break
-                carry = b"\xff" if data.endswith(b"\xff") else b""  # a marker split between reads
+            if length > 2:
+                f.seek(length - 2, 1)
+            if code == 0xDA:
+                scans += 1
+                if scans > limit:
+                    return True
+    return False
 
 
 def pixels_allowed(format_: str, width: int, height: int) -> bool:

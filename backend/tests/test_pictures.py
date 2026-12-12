@@ -596,3 +596,28 @@ async def test_a_failed_photo_is_tried_again_by_itself(hb, monkeypatch):
     sid, gid, pid, _ = await shoot_one(hb)
     assert await pictures_done(hb.app, pid, timeout=10) == "ready"  # nobody woke it
     assert len(calls) == 2
+
+
+def test_a_run_of_ff_bytes_does_not_hold_up_the_server(tmp_path):
+    import time
+
+    path = tmp_path / "ff.jpg"
+    path.write_bytes(b"\xff\xd8\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00" + b"\xff" * (1 << 20))
+    start = time.monotonic()
+    assert not pictures._too_many_scans(path)
+    assert time.monotonic() - start < 0.5
+
+
+def test_stray_bytes_between_segments_do_not_hide_the_scans(tmp_path):
+    scans = (b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00" + b"\x12") * 300
+    for stray in (b"\xff\x01\x41", b"\xff\xfe\x00\x02\x41", b"\xff\xfe\x00\x02\xff\x00"):
+        path = tmp_path / "stray.jpg"
+        path.write_bytes(b"\xff\xd8" + stray + scans + b"\xff\xd9")
+        for chunk in (1, 3, 65536):
+            assert pictures._too_many_scans(path, chunk=chunk), (stray, chunk)
+
+
+def test_a_flood_of_empty_segments_is_refused(tmp_path):
+    path = tmp_path / "segments.jpg"
+    path.write_bytes(b"\xff\xd8" + b"\xff\xfe\x00\x02" * (pictures.MAX_SEGMENTS + 1) + b"\xff\xd9")
+    assert pictures._too_many_scans(path)
