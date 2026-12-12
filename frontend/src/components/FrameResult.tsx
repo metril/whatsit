@@ -34,7 +34,7 @@ export function StateMarks({ drafts }: { drafts: Draft[] }) {
   const states = STATE_ORDER.filter((st) => drafts.some((d) => d.state === st));
   if (states.length === 0) return null;
   const saved = drafts.find((d) => d.state === "saved" && d.homebox_url);
-  const failed = drafts.find((d) => d.state === "save_failed" && d.problem);
+  const failed = drafts.find((d) => (d.state === "save_failed" || d.state === "saving") && d.problem);
   return (
     <div className="state-marks">
       <ul className="marks" aria-label="Where it stands">
@@ -44,7 +44,11 @@ export function StateMarks({ drafts }: { drafts: Draft[] }) {
           </li>
         ))}
       </ul>
-      {failed && <p className="state-problem">{failed.problem}</p>}
+      {failed && (
+        <p className="state-problem" role={failed.state === "saving" ? "status" : undefined}>
+          {failed.problem}
+        </p>
+      )}
       {saved && (
         <a href={saved.homebox_url!} target="_blank" rel="noopener noreferrer">
           Open in Homebox

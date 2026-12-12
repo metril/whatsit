@@ -89,4 +89,9 @@ describe("what the frame says about each item", () => {
     render(<FrameResult ai={groupAi("done")} drafts={[draft(G, "Ladder")]} canRead onRead={() => {}} onHand={() => {}} />);
     expect(screen.queryByLabelText("Where it stands")).not.toBeInTheDocument();
   });
+
+  it("a saving item says why it waits", () => {
+    show(groupAi("done"), [draft(G, "Washers", { state: "saving", problem: "Reconnect Homebox." })]);
+    expect(screen.getByRole("status")).toHaveTextContent("Reconnect Homebox.");
+  });
 });
