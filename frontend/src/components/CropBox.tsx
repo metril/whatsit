@@ -51,15 +51,12 @@ export function CropBox({
   followId?: string;
 }) {
   const [at, setAt] = useState(() => Math.max(0, photos.findIndex((p) => p.id === photoId)));
-  const [followed, setFollowed] = useState(followId);
-  if (followId !== followed) {
-    setFollowed(followId);
-    const i = photos.findIndex((p) => p.id === followId);
-    if (i >= 0) setAt(i);
-  }
+  const followAt = followId === undefined ? -1 : photos.findIndex((p) => p.id === followId);
+  if (followAt >= 0 && followAt !== at) setAt(followAt);
   const stage = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<{ grab: Grab; x: number; y: number; from: Box; live: Box } | null>(null);
   const shown = photos[Math.min(at, photos.length - 1)];
+  if (followId !== undefined && followAt < 0) return <p className="muted crop-wait">This photo is still being made. Its crop is here when it is ready.</p>;
   if (!shown) return null;
   const own = shown.id === photoId;
   const ready = shown.state === "ready" && !shown.purged;

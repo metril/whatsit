@@ -68,4 +68,12 @@ describe("the crop box", () => {
     await user.click(screen.getByRole("button", { name: "Use this photo" }));
     expect(use).toHaveBeenCalledWith(two[1].id);
   });
+
+  it("shows no crop for a photo it does not have, instead of the one before", () => {
+    const two = [photo(1), photo(2)];
+    const { rerender } = render(<CropBox photos={[two[0]]} photoId={two[0].id} crop={null} onChange={() => {}} onUsePhoto={() => {}} followId={two[1].id} />);
+    expect(screen.queryByRole("group", { name: /Crop/ })).not.toBeInTheDocument();
+    rerender(<CropBox photos={two} photoId={two[0].id} crop={null} onChange={() => {}} onUsePhoto={() => {}} followId={two[1].id} />);
+    expect(screen.getByRole("img", { name: "Photo 2 of 2" })).toBeInTheDocument(); // once it is made, it follows
+  });
 });
