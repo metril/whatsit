@@ -344,12 +344,53 @@ describe("the shoot screen", () => {
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent("This phone is out of space. Connect to upload this photo, or save it to your phone.");
       expect(isOff(shutter())).toBe(true);
-      expect(isOff(screen.getByRole("button", { name: /Done/ }))).toBe(true); // leaving would lose it
       await user.click(within(alert).getByRole("button", { name: "Save to phone" }));
       expect(download).toHaveBeenCalledTimes(1);
       expect(screen.queryByText(/out of space/)).not.toBeInTheDocument();
       expect(screen.getByText(/Check your downloads/)).toBeInTheDocument();
       expect(isOff(shutter())).toBe(false);
+    });
+
+    it("Done never leaves a photo that is only in memory", async () => {
+      fakeCamera();
+      noSignal();
+      let rescue!: (ok: boolean) => void;
+      nowhere(new Promise<boolean>((r) => (rescue = r)));
+      const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+      const user = userEvent.setup();
+      renderApp("/shoot");
+      await waitFor(() => expect(isOff(shutter())).toBe(false));
+      await user.click(shutter());
+      await screen.findByText("Not safe yet");
+      const away = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(away);
+      expect(away.defaultPrevented).toBe(true);
+      await user.click(screen.getByRole("button", { name: /Done/ }));
+      const box = await screen.findByRole("dialog", { name: "1 photo isn't safe yet" });
+      expect(where().pathname).toMatch(/^\/shoot\//);
+      await user.click(within(box).getByRole("button", { name: "Wait" }));
+      expect(where().pathname).toMatch(/^\/shoot\//);
+      await user.click(screen.getByRole("button", { name: /Done/ }));
+      await act(async () => rescue(true)); // safe now: it leaves by itself
+      await waitFor(() => expect(where().pathname).toBe("/"));
+      expect(download).not.toHaveBeenCalled();
+    });
+
+    it("Done offers to save a photo nothing could keep, and leaves once it is saved", async () => {
+      fakeCamera();
+      noSignal();
+      nowhere(Promise.resolve(false));
+      const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+      const user = userEvent.setup();
+      renderApp("/shoot");
+      await waitFor(() => expect(isOff(shutter())).toBe(false));
+      await user.click(shutter());
+      await screen.findByRole("alert");
+      await user.click(screen.getByRole("button", { name: /Done/ }));
+      const box = await screen.findByRole("dialog", { name: "1 photo isn't safe yet" });
+      await user.click(within(box).getByRole("button", { name: "Save to phone" }));
+      expect(download).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(where().pathname).toBe("/"));
     });
 
     it("tries again with the same photo", async () => {

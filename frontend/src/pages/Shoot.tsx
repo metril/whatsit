@@ -121,6 +121,10 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
   const [frames, setFrames] = useState<Frame[]>([]);
   const [count, setCount] = useState(0);
   const [held, setHeld] = useState<Held[]>([]);
+  // Every photo that is only in memory (being rescued, or not rescued): leaving the screen would lose it.
+  const [risky, setRisky] = useState<Held[]>([]);
+  const [leaving, setLeaving] = useState(false);
+  const safe = (key: string) => setRisky((r) => r.filter((x) => x.key !== key));
   const [notice, setNotice] = useState<string | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
   const [lost, setLost] = useState(photoLost);
@@ -143,10 +147,17 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
   }
   /** Not yet safe stays said until the server has it; if it never can, the shutter is held and the photo is offered back. */
   function settle(kept: Kept, shot: Shot, blob: Blob) {
-    if (kept.where !== "nowhere") return setSafety(shot.id, "kept");
+    if (kept.where !== "nowhere") {
+      safe(shot.id);
+      return setSafety(shot.id, "kept");
+    }
     setSafety(shot.id, "pending");
+    setRisky((r) => [...r.filter((x) => x.key !== shot.id), { key: shot.id, shot, blob }]);
     void kept.rescued.then((ok) => {
-      if (ok) return setSafety(shot.id, "kept");
+      if (ok) {
+        safe(shot.id);
+        return setSafety(shot.id, "kept");
+      }
       setSafety(shot.id, "lost");
       setHeld((h) => [...h, { key: shot.id, shot, blob }]);
     });
@@ -277,6 +288,7 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
   function saveHeld(h: Held) {
     download(h.blob, `photo-${h.shot.takenAt.replace(/[^0-9A-Za-z]/g, "")}.jpg`);
     setHeld((x) => x.filter((y) => y.key !== h.key));
+    safe(h.key);
     setSafety(h.key, "saved");
     setNotice("Your phone was asked to save it. Check your downloads.");
   }
@@ -284,6 +296,19 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
     setHeld((x) => x.filter((y) => y.key !== h.key));
     setSafety(h.key, "pending");
     settle(await outbox.keep(h.shot), h.shot, h.blob);
+  }
+
+  useEffect(() => {
+    if (risky.length === 0) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [risky.length]);
+  useEffect(() => {
+    if (leaving && risky.length === 0) navigate("/");
+  }, [leaving, risky.length, navigate]);
+  function saveAll() {
+    for (const h of risky) saveHeld(h);
   }
 
   const placeText = placeId ? showPath(placePath) : "No place yet";
@@ -384,7 +409,7 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
         >
           <span />
         </button>
-        <Button variant="primary" onClick={() => navigate("/")} unavailable={held.length > 0}>
+        <Button variant="primary" onClick={() => (risky.length > 0 ? setLeaving(true) : navigate("/"))}>
           Done{count > 0 ? ` (${count})` : ""}
         </Button>
       </div>
@@ -392,6 +417,15 @@ function Session({ who, sessionId }: { who: ShootWho; sessionId: string }) {
       <input ref={phoneInput} type="file" accept="image/*" capture="environment" className="sr-only" tabIndex={-1} aria-hidden="true" data-testid="phone-camera" onChange={onPhonePhoto} />
       <input ref={libraryInput} type="file" accept="image/*" multiple className="sr-only" tabIndex={-1} aria-hidden="true" data-testid="library" onChange={onLibrary} />
 
+      {leaving && risky.length > 0 && (
+        <Dialog title={`${risky.length} ${risky.length === 1 ? "photo isn't" : "photos aren't"} safe yet`} onClose={() => setLeaving(false)}>
+          <p>{risky.length === 1 ? "It is" : "They are"} only on the screen right now. Leaving loses {risky.length === 1 ? "it" : "them"} unless the server has {risky.length === 1 ? "it" : "them"} or you save {risky.length === 1 ? "it" : "them"} to your phone.</p>
+          <div className="outbox-actions">
+            <Button variant="primary" onClick={saveAll}>Save to phone</Button>
+            <Button onClick={() => setLeaving(false)}>Wait</Button>
+          </div>
+        </Dialog>
+      )}
       {picking && collectionId && <PlacePicker collectionId={collectionId} value={placeId} onPick={pickPlace} onClose={() => setPicking(false)} />}
       {list && list.length > 1 && (choosing || !collectionId) && (
         <Dialog title="Which collection?" onClose={() => setChoosing(false)}>
