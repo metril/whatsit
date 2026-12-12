@@ -1,3 +1,5 @@
+import logging
+import secrets
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -5,10 +7,14 @@ from pathlib import Path
 from fastapi import APIRouter, FastAPI
 from fastapi.responses import FileResponse
 
+from whatsit import auth
 from whatsit.db import Database
 from whatsit.errors import ApiError, install_error_handlers
 from whatsit.secretbox import SecretBox
+from whatsit.session import SessionMiddleware
 from whatsit.settings import SettingsStore
+
+log = logging.getLogger(__name__)
 
 VERSION_FILE = Path("/app/VERSION")
 DEFAULT_STATIC_DIR = Path("/app/static")
@@ -21,7 +27,7 @@ def version() -> str:
         return "dev"
 
 
-async def _encrypted_samples(db: Database) -> list[str]:
+async def encrypted_samples(db: Database) -> list[str]:
     """One stored ciphertext from settings and one from users' tokens, if any exist."""
     samples = []
     row = await db.fetchone("SELECT value FROM settings WHERE encrypted = 1 LIMIT 1")
@@ -38,6 +44,7 @@ async def _encrypted_samples(db: Database) -> list[str]:
 
 def _include_routers(app: FastAPI, extra: Sequence[APIRouter]) -> None:
     """The one place feature routers are added; it must run before the catch-alls below."""
+    app.include_router(auth.router)
     for router in extra:
         app.include_router(router)
 
@@ -52,18 +59,28 @@ def create_app(
         data_dir.mkdir(parents=True, exist_ok=True)
         db = await Database.open(data_dir / "whatsit.db")
         try:
-            samples = await _encrypted_samples(db)
+            samples = await encrypted_samples(db)
             box = SecretBox.open(data_dir, has_secrets=bool(samples))
             for token in samples:
                 box.verify(token)
             app.state.db = db
             app.state.box = box
             app.state.settings = await SettingsStore.load(db, box)
+            if not app.state.settings.get().session_secret:
+                await app.state.settings.update_internal(
+                    {"session_secret": secrets.token_urlsafe(48)}
+                )
+            app.state.setup = auth.SetupState()
+            if not app.state.settings.get().oidc_active:
+                log.info("Setup code: %s", app.state.setup.code)
             yield
         finally:
             await db.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.data_dir = data_dir
+    app.state.oidc_tests = {}
+    app.add_middleware(SessionMiddleware)
     install_error_handlers(app)
 
     @app.get("/api/v1/health")

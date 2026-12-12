@@ -77,3 +77,36 @@ class InternalSettingsIn(SettingsIn):
     def _issuer(cls, value: str | None) -> str | None:
         # Kept exactly as entered: OIDC compares issuers exactly, and some end in a slash.
         return check_url(value)
+
+
+class User(BaseModel):
+    id: int
+    name: str
+    email: str | None
+    is_admin: bool
+
+
+class Me(BaseModel):
+    state: Literal["setup", "signed_out", "signed_in"]
+    user: User | None = None
+
+
+class SetupIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    code: str
+
+
+class OidcIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    issuer: str
+    client_id: str = Field(min_length=1)
+    client_secret: Secret = None
+    admin_group: str = Field(min_length=1)
+
+    @field_validator("issuer")
+    @classmethod
+    def _issuer(cls, value: str) -> str:
+        # Exactly as entered: the provider's issuer is compared character for character.
+        return check_url(value) or value

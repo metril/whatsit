@@ -1,7 +1,19 @@
+import time
+from dataclasses import dataclass
+from urllib.parse import parse_qs, urlsplit
+
 import httpx
 import pytest
+import respx
+from joserfc import jwt
+from joserfc.jwk import KeySet, RSAKey
 
+from whatsit import session
 from whatsit.main import create_app
+from whatsit.schemas import User
+from whatsit.users import LOCAL_ISSUER, upsert_user
+
+PUBLIC_URL = "https://whatsit.example.com"
 
 
 @pytest.fixture
@@ -21,6 +33,28 @@ def static_dir(tmp_path):
     return d
 
 
+def new_client(app, **kwargs) -> httpx.AsyncClient:
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    client = httpx.AsyncClient(transport=transport, base_url="https://test", **kwargs)
+    client.app = app  # login_as and the OIDC helpers need the app behind the client
+    return client
+
+
+def session_cookie(app, user_id: int) -> str:
+    return session.sign(app.state.settings.get().session_secret, session.payload(user_id))
+
+
+async def login_as(client, *, admin: bool) -> User:
+    """Sign the client in as a user of the issuer that is valid right now."""
+    app = client.app
+    values = app.state.settings.get()
+    issuer = values.oidc_issuer if values.oidc_active else LOCAL_ISSUER
+    subject = "test-admin" if admin else "test-user"
+    user = await upsert_user(app.state.db, issuer, subject, subject, None, admin)
+    client.cookies.set(session.COOKIE, session_cookie(app, user.id))
+    return user
+
+
 @pytest.fixture
 async def make_client(data_dir):
     """Build an app with its lifespan running; raise_app_exceptions=False so 500s are observable."""
@@ -30,8 +64,7 @@ async def make_client(data_dir):
         app = create_app(data_dir=data_dir, static_dir=static_dir, extra_routers=routers)
         ctx = app.router.lifespan_context(app)
         await ctx.__aenter__()
-        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
-        client = httpx.AsyncClient(transport=transport, base_url="http://test")
+        client = new_client(app)
         stack.append((ctx, client))
         return app, client
 
@@ -39,3 +72,126 @@ async def make_client(data_dir):
     for ctx, client in reversed(stack):
         await client.aclose()
         await ctx.__aexit__(None, None, None)
+
+
+_RSA_KEY = RSAKey.generate_key(2048, parameters={"kid": "k1"}, private=True)
+_OTHER_KEY = RSAKey.generate_key(2048, parameters={"kid": "k1"}, private=True)
+
+
+@dataclass
+class Idp:
+    """A fake provider: discovery, JWKS, token and userinfo endpoints, with a real RSA key."""
+
+    issuer: str
+    mock: respx.MockRouter
+    client_id: str = "client-abc"
+    client_secret: str = "client-secret-xyz"
+
+    def __post_init__(self):
+        base = self.issuer.rstrip("/")
+        self.base = base
+        self.discovery = self.mock.get(f"{base}/.well-known/openid-configuration").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "issuer": self.issuer,
+                    "authorization_endpoint": f"{base}/authorize",
+                    "token_endpoint": f"{base}/token",
+                    "jwks_uri": f"{base}/jwks",
+                    "userinfo_endpoint": f"{base}/userinfo",
+                    "id_token_signing_alg_values_supported": ["RS256"],
+                },
+            )
+        )
+        keys = KeySet([_RSA_KEY]).as_dict(private=False)
+        self.mock.get(f"{base}/jwks").mock(return_value=httpx.Response(200, json=keys))
+        self.token_route = self.mock.post(f"{base}/token")
+        self.userinfo_route = self.mock.get(f"{base}/userinfo").mock(
+            return_value=httpx.Response(200, json={"sub": "user-1"})
+        )
+
+    def id_token(self, nonce, *, sub="user-1", groups=("admins",), signing_key=None, **claims):
+        now = int(time.time())
+        body = {
+            "iss": self.issuer,
+            "aud": self.client_id,
+            "sub": sub,
+            "iat": now,
+            "exp": now + 300,
+            "nonce": nonce,
+            "name": "Test User",
+            "email": "test@example.com",
+            **claims,
+        }
+        if groups is not None:
+            body["groups"] = list(groups)
+        return jwt.encode({"alg": "RS256", "kid": "k1"}, body, signing_key or _RSA_KEY)
+
+    async def complete(self, client, authorize_url, *, code="code-1", **token_args):
+        """Play the provider's side: answer the code exchange, then hit the callback."""
+        query = parse_qs(urlsplit(authorize_url).query)
+        token = token_args.pop("raw_token", None)
+        if token is None:
+            token = {
+                "access_token": "at-1",
+                "token_type": "Bearer",
+                "expires_in": 3600,
+                "id_token": self.id_token(token_args.pop("nonce", query["nonce"][0]), **token_args),
+            }
+        self.token_route.mock(return_value=httpx.Response(200, json=token))
+        return await client.get(
+            "/api/v1/auth/callback", params={"code": code, "state": query["state"][0]}
+        )
+
+    async def login(self, client, *, next=None, headers=None, **token_args):
+        params = {"next": next} if next is not None else {}
+        r = await client.get("/api/v1/auth/login", params=params, headers=headers)
+        assert r.status_code == 302, r.text
+        return await self.complete(client, r.headers["location"], **token_args)
+
+    async def start_test(self, client, *, admin_group="admins", **overrides):
+        body = {
+            "issuer": self.issuer,
+            "client_id": self.client_id,
+            "client_secret": self.client_secret,
+            "admin_group": admin_group,
+            **overrides,
+        }
+        return await client.post("/api/v1/auth/oidc-test", json=body)
+
+    async def run_test_login(self, client, **token_args):
+        r = await self.start_test(client)
+        assert r.status_code == 200, r.text
+        return await self.complete(client, r.json()["authorize_url"], **token_args)
+
+
+@pytest.fixture
+def idp_mock():
+    with respx.mock(assert_all_called=False) as mock:
+        yield mock
+
+
+@pytest.fixture
+def make_idp(idp_mock):
+    return lambda issuer="https://idp.example.com": Idp(issuer, idp_mock)
+
+
+@pytest.fixture
+def idp(make_idp):
+    return make_idp()
+
+
+@pytest.fixture
+async def activate(make_client):
+    """Run setup sign-in plus a successful OIDC test login; returns (app, client signed in)."""
+
+    async def run(idp, **token_args):
+        app, client = await make_client()
+        await app.state.settings.update({"public_url": PUBLIC_URL})
+        r = await client.post("/api/v1/auth/setup", json={"code": app.state.setup.code})
+        assert r.status_code == 200, r.text
+        r = await idp.run_test_login(client, **token_args)
+        assert r.headers["location"] == "/settings?oidc_test=ok", r.headers["location"]
+        return app, client
+
+    return run
