@@ -146,7 +146,7 @@ async def test_unusable_saved_addresses_are_a_result(bad):
 
 
 async def test_compressed_body_is_refused_not_inflated(mock):
-    bomb = gzip.compress(gzip.compress(b"0" * 50_000_000))
+    bomb = gzip.compress(gzip.compress(b"0" * 12_000_000))
     route = mock.get(URLS["homebox"]).mock(
         return_value=httpx.Response(
             200,

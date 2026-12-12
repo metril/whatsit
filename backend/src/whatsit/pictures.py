@@ -10,6 +10,7 @@ import contextlib
 import io
 import logging
 import os
+import re
 import secrets
 import threading
 import time
@@ -135,8 +136,7 @@ def make_pictures(orig: Path, view: Path, thumb: Path) -> tuple[int, int] | None
         if _too_many_scans(orig):  # before decoding: it could take hours
             return None
         with Image.open(orig, formats=FORMATS) as src:
-            limit = MAX_PIXELS_BY_FORMAT.get(src.format or "", 0)
-            if src.width < 1 or src.height < 1 or src.width * src.height > limit:
+            if not pixels_allowed(src.format or "", src.width, src.height):
                 return None
             icc = src.info.get("icc_profile")
             turn = _TURN.get(src.getexif().get(0x0112, 1))
@@ -177,21 +177,62 @@ _STOPPED = object()
 MAX_SCANS = 200  # a progressive JPEG with more scans than this can take hours to decode
 
 
-def _too_many_scans(path: Path, limit: int = MAX_SCANS, chunk: int = 1 << 20) -> bool:
-    """Count the start-of-scan markers of a JPEG without decoding it. FF DA cannot occur inside
-    the compressed data (an FF there is always followed by 00), so the count is exact."""
-    count = 0
+_ENTROPY_END = re.compile(rb"\xff+[\x01-\xcf\xd8-\xfe]")  # FF then a real marker, not 00 or RSTn
+_NO_LENGTH = frozenset([0x01, 0xD8, *range(0xD0, 0xD8)])
+
+
+def _too_many_scans(path: Path, limit: int = MAX_SCANS, chunk: int = 1 << 16) -> bool:
+    """Walk a JPEG's markers, without decoding it, and count the scans of the picture itself.
+
+    Segments are skipped by their length (so a picture inside EXIF is not counted), the
+    compressed data of a scan is skipped to the next real marker, and the walk ends at the
+    picture's own end marker, so what follows it (the video of a motion photo, a second MPO
+    image) is not counted. A file that stops early or is not made of markers is not refused
+    here: the decoder will say what is wrong with it."""
+    scans = 0
     with open(path, "rb") as f:
         if f.read(2) != b"\xff\xd8":
             return False
-        tail = b""
-        while data := f.read(chunk):
-            data = tail + data
-            count += data.count(b"\xff\xda")
-            if count > limit:
+        while True:
+            head = f.read(2)
+            if len(head) < 2 or head[0] != 0xFF:
+                return False
+            code = head[1]
+            if code == 0xFF:  # fill byte before a marker
+                f.seek(-1, 1)
+                continue
+            if code == 0xD9:
+                return False  # the end of the picture
+            if code in _NO_LENGTH:
+                continue
+            size = f.read(2)
+            if len(size) < 2:
+                return False
+            length = int.from_bytes(size, "big")
+            if length < 2:
+                return False
+            f.seek(length - 2, 1)
+            if code != 0xDA:
+                continue
+            scans += 1
+            if scans > limit:
                 return True
-            tail = data[-1:] if data.endswith(b"\xff") else b""  # a marker split between reads
-    return False
+            carry = b""
+            while True:  # the scan's own data, up to the next marker
+                data = f.read(chunk)
+                if not data:
+                    return False
+                data = carry + data
+                found = _ENTROPY_END.search(data)
+                if found:
+                    f.seek(found.end() - 2 - len(data), 1)
+                    break
+                carry = b"\xff" if data.endswith(b"\xff") else b""  # a marker split between reads
+
+
+def pixels_allowed(format_: str, width: int, height: int) -> bool:
+    """Whether a picture of this format and size may be decoded. Decided from the header."""
+    return 0 < width * height <= MAX_PIXELS_BY_FORMAT.get(format_, 0)
 
 
 class _Guard:
@@ -222,10 +263,11 @@ class _Guard:
         with self._lock:
             self._stopped = True
             for marker, before in self._active.items():
-                if before is None:
-                    marker.unlink(missing_ok=True)
-                else:
-                    marker.write_text(before)
+                with contextlib.suppress(OSError):  # a full disk must not stop the rest
+                    if before is None:
+                        marker.unlink(missing_ok=True)
+                    else:
+                        marker.write_text(before)
             self._active.clear()
 
 

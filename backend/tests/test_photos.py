@@ -647,20 +647,18 @@ async def test_a_stalled_upload_times_out_and_leaves_nothing(hb, monkeypatch):
     assert files(hb.app) == []
 
 
-async def _server(data_dir, script=None, ids=None):
-    """A real server on a free port, with one user, session and group set up (kept if they exist).
-    `script` runs instead of the `whatsit` command: it must end by calling its main()."""
+async def _setup(data_dir, sid, gid) -> str:
+    """One user, session and group (kept if they exist); returns the user's cookie."""
     from unittest.mock import AsyncMock, patch
 
-    from conftest import session_cookie as cookie_for
+    from conftest import session_cookie
 
     from whatsit.main import create_app
     from whatsit.pictures import PictureWorker
     from whatsit.users import LOCAL_ISSUER, upsert_user
 
     app = create_app(data_dir=data_dir, static_dir=None)
-    sid, gid = ids or (new_id(), new_id())
-    # Only the server below may work on the photos, so this setup must not make their pictures.
+    # Only the server may work on the photos, so this setup must not make their pictures.
     with patch.object(PictureWorker, "start", AsyncMock()):
         async with app.router.lifespan_context(app):
             user = await upsert_user(app.state.db, LOCAL_ISSUER, "term-test", "Tess", None, False)
@@ -676,7 +674,14 @@ async def _server(data_dir, script=None, ids=None):
                 "VALUES (?, ?, NULL, '[]', '2026-12-12T10:00:00.000000Z')",
                 (gid, sid),
             )
-            cookie = cookie_for(app, user.id)
+            return session_cookie(app, user.id)
+
+
+async def _server(data_dir, script=None, ids=None, cookie=None):
+    """A real server on a free port. `script` runs instead of the `whatsit` command: it must end
+    by calling its main(). Give `cookie` when the user, session and group already exist."""
+    sid, gid = ids or (new_id(), new_id())
+    cookie = cookie or await _setup(data_dir, sid, gid)
     command = ["-m", "whatsit.cli"] if script is None else [str(script)]
     proc = await asyncio.create_subprocess_exec(
         sys.executable, *command, "serve", "--data-dir", str(data_dir),
@@ -706,7 +711,9 @@ async def _stops_within(proc, seconds):
 
 
 async def test_sigterm_with_a_half_sent_upload_ends_quickly(data_dir):
-    proc, port, sid, gid, cookie = await _server(data_dir)
+    # the server's own grace period is 5 s; the test shortens it in code, and still needs the
+    # server to use it
+    proc, port, sid, gid, cookie = await _server(data_dir, HERE / "short_grace_serve.py")
     try:
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
         writer.write(
@@ -719,7 +726,7 @@ async def test_sigterm_with_a_half_sent_upload_ends_quickly(data_dir):
         )
         await writer.drain()
         await asyncio.sleep(0.5)  # the app is now waiting for the rest
-        assert await _stops_within(proc, 10)
+        assert await _stops_within(proc, 3)
         writer.close()
     finally:
         if proc.returncode is None:
@@ -838,39 +845,65 @@ def _state(data_dir, pid):
     return row[0] if row else None
 
 
-async def test_clean_restarts_during_a_decode_do_not_condemn_the_photo(data_dir):
+async def test_a_real_sigterm_during_a_decode_puts_the_marker_back(data_dir):
     import httpx
 
     ids, pid = (new_id(), new_id()), new_id()
-    for round_ in range(3):  # a deploy, a restart, a restart: each ends while the decode runs
-        proc, port, sid, gid, cookie = await _server(data_dir, HERE / "slow_serve.py", ids)
-        try:
-            if round_ == 0:
-                async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as c:
-                    r = await c.put(
-                        f"/api/v1/sessions/{sid}/photos/{pid}",
-                        params={"group": gid, "taken_at": "2026-12-12T10:00:00Z", "seq": 1},
-                        content=jpeg(),
-                        headers={"cookie": f"whatsit_session={cookie}"},
-                    )
-                    assert r.status_code == 201
-            async with asyncio.timeout(60):
-                while not (data_dir / f"started.{proc.pid}").exists():  # the decode has started
-                    await asyncio.sleep(0.02)
-            assert await _stops_within(proc, 20)
-        finally:
-            if proc.returncode is None:
-                proc.kill()
-                await proc.wait()
-    assert _state(data_dir, pid) == "stored"
-    proc, *_ = await _server(data_dir, None, ids)  # now the real decode
+    proc, port, sid, gid, cookie = await _server(data_dir, HERE / "slow_serve.py", ids)
     try:
-        async with asyncio.timeout(90):
-            while _state(data_dir, pid) == "stored":
-                await asyncio.sleep(0.05)
-        assert _state(data_dir, pid) == "ready"
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as c:
+            r = await c.put(
+                f"/api/v1/sessions/{sid}/photos/{pid}",
+                params={"group": gid, "taken_at": "2026-12-12T10:00:00Z", "seq": 1},
+                content=jpeg(),
+                headers={"cookie": f"whatsit_session={cookie}"},
+            )
+            assert r.status_code == 201
+        async with asyncio.timeout(60):
+            while not (data_dir / f"started.{proc.pid}").exists():  # the decode has started
+                await asyncio.sleep(0.02)
+        assert (data_dir / "photos" / sid / f"{pid}.work").read_text() == "0"
+        assert await _stops_within(proc, 20)  # the process ends in the middle of the decode
     finally:
-        await _stops_within(proc, 20)
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+    assert not (data_dir / "photos" / sid / f"{pid}.work").exists()  # as before the start
+    assert _state(data_dir, pid) == "stored"
+
+
+async def test_clean_restarts_during_a_decode_do_not_condemn_the_photo(
+    hb, make_client, monkeypatch
+):
+    import threading
+
+    from whatsit import pictures
+
+    started, gate = [], threading.Event()
+
+    def slow(*_):
+        started.append(1)
+        gate.wait(30)
+        return (10, 10)
+
+    monkeypatch.setattr(pictures, "make_pictures", slow)
+    sid, gid, pid, _ = await shoot_one(hb)
+    app = hb.app
+    for round_ in range(3):  # a deploy, a restart, a restart: each ends while the decode runs
+        async with asyncio.timeout(10):
+            while len(started) <= round_:
+                await asyncio.sleep(0.01)
+        await app.state.pictures.stop()
+        if round_ < 2:
+            app, _ = await make_client()
+    assert (
+        await _row(hb.app, pid) is not None
+        and _state(hb.app.state.photos.root.parent, pid) == "stored"
+    )
+    gate.set()  # the old threads finish late and must leave their markers alone
+    monkeypatch.undo()
+    app, _ = await make_client()  # now the real decode
+    assert await pictures_done(app, pid) == "ready"
 
 
 def test_a_clean_stop_puts_the_markers_back_and_a_late_thread_leaves_them_alone(tmp_path):
@@ -953,3 +986,25 @@ async def test_a_failure_record_is_cleared_when_the_photo_is_mended(hb, monkeypa
     r = await put_photo(hb.client, sid, gid, jpeg(), pid=pid)  # the phone sends it again
     assert r.status_code == 200
     assert await pictures_done(hb.app, pid, timeout=5) == "ready"
+
+
+def test_a_full_disk_cannot_stop_the_rest_of_a_clean_stop(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from whatsit import pictures
+
+    guard = pictures._Guard()
+    first, second = tmp_path / "1.work", tmp_path / "2.work"
+    first.write_text("0")  # was "0" before this start
+    second.write_text("0")
+    guard._active = {first: "0", second: None}
+    real = Path.write_text
+
+    def full(self, *a, **k):
+        if self == first:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "write_text", full)
+    guard.stop()  # does not raise
+    assert not second.exists()  # the rest was still put back

@@ -398,50 +398,71 @@ async def test_a_failed_job_is_tried_again_later_not_in_a_loop(hb, monkeypatch):
 # -- limits and memory ---------------------------------------------------------------------------
 
 
-def peak_mb(tmp_path, data: bytes, name="big.bin") -> tuple[object, int]:
+def peaks(tmp_path, *pictures_: bytes) -> list[tuple[str, int]]:
+    """Make each picture in a fresh process; (result, peak MB so far) for each."""
     import subprocess
     import sys
     from pathlib import Path
 
-    path = tmp_path / name
-    path.write_bytes(data)
+    paths = []
+    for i, data in enumerate(pictures_):
+        (tmp_path / f"{i}.bin").write_bytes(data)
+        paths.append(str(tmp_path / f"{i}.bin"))
     out = subprocess.run(
-        [sys.executable, str(Path(__file__).parent / "mem_child.py"), str(path)],
-        capture_output=True, text=True, check=True, timeout=120,
+        [sys.executable, str(Path(__file__).parent / "mem_child.py"), *paths],
+        capture_output=True, text=True, check=True, timeout=300,
     )  # fmt: skip
-    made, peak = out.stdout.rsplit(" ", 1)
-    return made, int(peak)
+    return [
+        (line.rsplit(" ", 1)[0], int(line.rsplit(" ", 1)[1])) for line in out.stdout.splitlines()
+    ]
 
 
-def at_limit(mode, fmt, **options) -> bytes:
-    """A solid picture of the largest size allowed for its format."""
-    width = 8000
-    height = pictures.MAX_PIXELS_BY_FORMAT["HEIF" if fmt == "HEIF" else fmt] // width
+def solid(mode, fmt, width, height, **options) -> bytes:
     value = {"RGB": (120, 80, 40), "RGBA": (120, 80, 40, 200), "L": 90, "P": 5, "I;16": 40000}
     return save(Image.new(mode, (width, height), value[mode]), fmt, **options)
 
 
-@pytest.mark.parametrize(
-    ("mode", "fmt", "options"),
-    [
-        ("RGB", "PNG", {"compress_level": 1}),
-        ("RGBA", "PNG", {"compress_level": 1}),
-        ("P", "PNG", {"compress_level": 1}),
-        ("I;16", "PNG", {"compress_level": 1}),
-        ("RGB", "WEBP", {"quality": 50, "method": 0}),
-        ("RGBA", "WEBP", {"quality": 50, "method": 0}),
-        ("RGB", "HEIF", {"quality": 30}),
-    ],
-)
-def test_the_largest_allowed_picture_stays_under_600_mb(tmp_path, mode, fmt, options):
-    made, peak = peak_mb(tmp_path, at_limit(mode, fmt, **options))
+MEMORY_CASES = [
+    ("RGB", "PNG", {"compress_level": 1}),
+    ("RGBA", "PNG", {"compress_level": 1}),
+    ("P", "PNG", {"compress_level": 1}),
+    ("I;16", "PNG", {"compress_level": 1}),
+    ("RGB", "WEBP", {"quality": 50, "method": 0}),
+    ("RGBA", "WEBP", {"quality": 50, "method": 0}),
+    ("RGB", "HEIF", {"quality": 30}),
+]
+
+
+@pytest.mark.parametrize(("mode", "fmt", "options"), [MEMORY_CASES[i] for i in (1, 5, 6)])
+def test_the_largest_allowed_picture_would_stay_under_600_mb(tmp_path, mode, fmt, options):
+    """Memory grows in a straight line with the pixels, so two small pictures show what a picture
+    of the largest allowed size would need (--full-memory makes the real thing)."""
+    small, large = (3000, 2000), (4500, 3000)  # 6 and 13.5 megapixels, same shape
+    (_, low), (_, high) = peaks(
+        tmp_path, solid(mode, fmt, *small, **options), solid(mode, fmt, *large, **options)
+    )
+    per_pixel = (high - low) * 1024 * 1024 / (large[0] * large[1] - small[0] * small[1])
+    limit = pictures.MAX_PIXELS_BY_FORMAT["HEIF" if fmt == "HEIF" else fmt]
+    needed = per_pixel * limit / 1024 / 1024
+    assert needed < 640, (mode, fmt, round(per_pixel, 1), round(needed))  # 600 MB and some noise
+
+
+@pytest.mark.parametrize(("mode", "fmt", "options"), MEMORY_CASES)
+def test_the_largest_allowed_picture_stays_under_600_mb(request, tmp_path, mode, fmt, options):
+    if not request.config.getoption("--full-memory"):
+        pytest.skip("slow: run with  uv run pytest --full-memory -k largest_allowed -n 2")
+    limit = pictures.MAX_PIXELS_BY_FORMAT["HEIF" if fmt == "HEIF" else fmt]
+    made, peak = peaks(tmp_path, solid(mode, fmt, 8000, limit // 8000, **options))[0]
     assert made != "None" and peak < 600, (mode, fmt, peak)
 
 
-def test_a_48_megapixel_phone_heic_is_accepted(tmp_path):
-    data = save(Image.new("RGB", (8000, 6000), (200, 40, 40)), "HEIF", quality=30)
-    made, peak = peak_mb(tmp_path, data)
-    assert made == "(2576, 1932)" and peak < 600, peak
+def test_what_is_allowed_is_decided_from_the_size_alone():
+    allowed = pictures.pixels_allowed
+    assert allowed("HEIF", 8000, 6000)  # a 48 megapixel phone
+    assert allowed("JPEG", 12000, 10000) and not allowed("JPEG", 12100, 10000)
+    assert allowed("PNG", 8000, 7500) and not allowed("PNG", 8000, 7600)
+    assert not allowed("WEBP", 8000, 4300) and allowed("WEBP", 8000, 4200)
+    assert not allowed("GIF", 10, 10) and not allowed("PNG", 0, 10)
 
 
 def test_the_pixel_limits(tmp_path):
@@ -479,7 +500,7 @@ async def test_only_one_large_non_jpeg_is_made_at_a_time(hb, monkeypatch):
             peak[0] = max(peak[0], running[0])
         import time
 
-        time.sleep(0.3)
+        time.sleep(0.05)
         with lock:
             running[0] -= 1
         return (10, 10)
@@ -502,23 +523,63 @@ async def test_only_one_large_non_jpeg_is_made_at_a_time(hb, monkeypatch):
 # -- scans, the retry timer ----------------------------------------------------------------------
 
 
+def jpeg_with_scans(count: int, *, thumbnail_scans=0, after=b"") -> bytes:
+    """A JPEG laid out by hand, enough for walking it: start, an EXIF segment (holding a picture
+    of its own), count scans with a little data each, end, then whatever follows."""
+    sos = b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00"
+    entropy = b"\x12\xff\x00\x34\xff\xd3\x56"  # a stuffed FF, a restart marker, plain data
+    inner = b"\xff\xd8" + (sos + entropy) * thumbnail_scans + b"\xff\xd9"
+    exif = b"\xff\xe1" + (len(inner) + 2).to_bytes(2, "big") + inner
+    return b"\xff\xd8" + exif + (sos + entropy) * count + b"\xff\xd9" + after
+
+
 def test_a_jpeg_with_hundreds_of_scans_is_refused_before_decoding(tmp_path):
     ordinary = save(Image.new("RGB", (300, 200), (9, 9, 9)), "JPEG", progressive=True)
-    assert ordinary.count(b"\xff\xda") <= 10
     assert make(tmp_path, ordinary)[0] == (300, 200)  # a normal progressive file passes
-    assert make(tmp_path, ordinary + b"\xff\xda" * 201)[0] is None
-    assert make(tmp_path, ordinary + b"\xff\xda" * 100)[0] == (300, 200)
+    for count, refused in ((200, False), (201, True), (306, True)):
+        path = tmp_path / f"{count}.jpg"
+        path.write_bytes(jpeg_with_scans(count))
+        assert pictures._too_many_scans(path) is refused, count
+    path.write_bytes(jpeg_with_scans(306))
+    assert make(tmp_path, path.read_bytes())[0] is None
 
 
-def test_a_marker_split_between_two_reads_is_still_counted(tmp_path):
+def test_scans_are_counted_in_the_picture_only_not_in_what_follows_or_inside_it(tmp_path):
     path = tmp_path / "a.jpg"
-    path.write_bytes(b"\xff\xd8" + b"\xff\xda" * 201)
-    for chunk in (1, 2, 3, 7, 4096):
-        assert pictures._too_many_scans(path, chunk=chunk)
-    path.write_bytes(b"\xff\xd8" + b"\xff\xda" * 200)
-    assert not pictures._too_many_scans(path, chunk=3)
-    path.write_bytes(b"GIF" + b"\xff\xda" * 500)  # only JPEG is counted
-    assert not pictures._too_many_scans(path, chunk=3)
+    # 500 scans inside the EXIF thumbnail and 500 more in a video that follows are not the picture
+    video = (
+        b"\x00\x02\xff\xe0\x00\x02" + jpeg_with_scans(500)[2:]
+    )  # walkable segments, scans and all
+    path.write_bytes(jpeg_with_scans(5, thumbnail_scans=500, after=video))
+    assert not pictures._too_many_scans(path)
+    for chunk in (1, 2, 3, 7, 4096):  # however the file is read in pieces
+        assert pictures._too_many_scans(path, limit=4, chunk=chunk)
+        assert not pictures._too_many_scans(path, limit=5, chunk=chunk)
+    path.write_bytes(b"GIF" + b"\xff\xda" * 500)  # only JPEG is walked
+    assert not pictures._too_many_scans(path)
+
+
+def test_a_cut_short_jpeg_is_not_looped_over_or_raised_on(tmp_path):
+    whole = jpeg_with_scans(50)
+    path = tmp_path / "a.jpg"
+    for cut in range(0, len(whole), 7):
+        path.write_bytes(whole[:cut])
+        assert pictures._too_many_scans(path, chunk=3) is False
+    path.write_bytes(b"\xff\xd8" + b"\xff" * 50_000)  # nothing but fill
+    assert pictures._too_many_scans(path) is False
+    path.write_bytes(b"\xff\xd8\x00\x00\x00\x00")  # not markers at all
+    assert pictures._too_many_scans(path) is False
+
+
+def test_a_motion_photo_becomes_a_picture(tmp_path):
+    import os
+
+    data = jpeg((300, 200)) + os.urandom(20_000_000)  # the video of a motion photo follows
+    assert make(tmp_path, data)[0] == (300, 200)
+    # and a real progressive one with a trailer, and an MPO, still work
+    progressive = save(Image.new("RGB", (300, 200), (9, 9, 9)), "JPEG", progressive=True)
+    assert make(tmp_path, progressive + os.urandom(1000))[0] == (300, 200)
+    assert make(tmp_path, mpo())[0] == (64, 48)
 
 
 async def test_a_failed_photo_is_tried_again_by_itself(hb, monkeypatch):

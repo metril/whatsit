@@ -319,6 +319,11 @@ async def serve():
 
 def pytest_addoption(parser):
     parser.addoption(
+        "--full-memory",
+        action="store_true",
+        help="also run the slow memory tests that decode pictures of the largest allowed size",
+    )
+    parser.addoption(
         "--shard", metavar="I/N", help="run only slice I of N (1-based); every test is in one slice"
     )
 
