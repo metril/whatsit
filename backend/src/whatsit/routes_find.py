@@ -63,6 +63,7 @@ async def find_route(cid: Annotated[UUID, Path()], request: Request, user: Curre
     try:
         data = await _body(request)
         client = await state.memberships.client(user, collection_id)
+        fp = state.jobs.fingerprint()  # what this call was made under
         try:
             async with asyncio.timeout(FIND_SECONDS):
                 found = await find(state, user, client, data)
@@ -71,7 +72,7 @@ async def find_route(cid: Annotated[UUID, Path()], request: Request, user: Curre
         except TimeoutError:
             raise ApiError(504, "find_slow", "That took too long. Try again.") from None
         except Paused as stop:
-            state.jobs.paused_outside(stop.reason)
+            state.jobs.paused_outside(stop.reason, fp)
             raise paused(stop.reason, state.jobs.message(stop.reason)) from None
         except NotAPhoto:
             raise ApiError(

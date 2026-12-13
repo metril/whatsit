@@ -10,7 +10,7 @@ from typing import Any
 
 from whatsit.db import utcnow
 from whatsit.errors import ApiError
-from whatsit.find.shortlist import place_path
+from whatsit.find.shortlist import place_path, place_paths
 from whatsit.homebox_client import HomeboxClient, HomeboxError, HomeboxNotFound, find, is_place
 from whatsit.schemas import Candidate, Place, Tidy, TidyIn, TidyItem, User
 from whatsit.tidy.schema import (
@@ -95,13 +95,14 @@ async def preview(
                 break
             page += 1
     found = []
+    paths = place_paths(tree)
     for row in rows.values():
         if row.get("archived") or is_place(row):
             continue
         score, reasons = needs(row)
         name = str(row.get("name") or "")
         found.append(Candidate(
-            id=row["id"], name=name, place=place_path(tree, row), score=score, reasons=reasons
+            id=row["id"], name=name, place=place_path(paths, row), score=score, reasons=reasons
         ))  # fmt: skip
     found.sort(key=lambda c: (-c.score, c.name.casefold(), c.id))
     return found[:MAX_PREVIEW], total

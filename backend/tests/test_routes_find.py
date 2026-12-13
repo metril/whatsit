@@ -14,6 +14,7 @@ from pictures import jpeg
 from shoot import second_person
 
 from whatsit.ai.types import AiError
+from whatsit.spending import Paused
 
 STRANGER = "00000000-0000-0000-0000-00000000cccc"
 
@@ -288,9 +289,58 @@ async def test_find_hitting_the_limit_closes_the_gate(hb):
 async def test_paused_outside_closes_no_price_until_something_changes(hb):
     await ready(hb)
     jobs = hb.app.state.jobs
-    jobs.paused_outside("no_price")
+    jobs.paused_outside("no_price", jobs.fingerprint())
     assert jobs.gate().reason == "no_price"
     jobs.wake()  # settings changed
     assert jobs.gate() is None
-    jobs.paused_outside("ai_off")  # needs no gate: read from the settings
+    jobs.paused_outside("ai_off", jobs.fingerprint())  # needs no gate: read from the settings
     assert jobs.gate() is None
+
+
+async def test_late_find_after_settings_change_leaves_gate_open(hb):
+    await ready(hb)
+    state = hb.app.state
+    release = asyncio.Event()
+
+    async def late(*args, **kwargs):
+        await release.wait()
+        raise Paused("limit")
+
+    state.ai.generate = late
+    task = asyncio.create_task(hb.client.post(url(hb.collection), content=jpeg()))
+    for _ in range(200):
+        if state.finding:
+            break
+        await asyncio.sleep(0.01)
+    await state.settings.update({"monthly_limit_usd": 50, "ai_model": "other-model"})
+    release.set()
+    r = await task
+    assert r.status_code == 409
+    assert state.jobs.gate() is None
+
+
+async def test_paused_outside_ignores_other_provider_or_model(hb):
+    await ready(hb)
+    jobs = hb.app.state.jobs
+    old = jobs.fingerprint()
+    await hb.app.state.settings.update({"ai_model": "another-model"})
+    jobs.paused_outside("limit", old)
+    jobs.paused_outside("no_price", old)
+    assert jobs.gate() is None
+    jobs.paused_outside("limit", jobs.fingerprint())
+    assert jobs.gate().reason == "limit"
+
+
+async def test_find_success_keeps_fresh_busy_gate(hb):
+    provider, _ = await ready(hb)
+    provider.hold = asyncio.Event()
+    task = asyncio.create_task(hb.client.post(url(hb.collection), content=jpeg()))
+    await provider.until(1)
+    jobs = close(hb, "busy", until=jobs_now(hb) + timedelta(seconds=60))  # a job met a busy service
+    provider.hold.set()
+    assert (await task).status_code == 200
+    assert jobs.gate() is not None and jobs.gate().reason == "busy"
+
+
+def jobs_now(hb):
+    return hb.app.state.jobs.now()

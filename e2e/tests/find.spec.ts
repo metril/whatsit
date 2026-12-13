@@ -160,6 +160,19 @@ test("find screens", async ({ page, env, context }, info) => {
   await snap(page, info, "find-not-found");
   await page.getByRole("button", { name: "Find another" }).click();
 
+  env.ai.setMode("hang");
+  await pick(page, DRILL);
+  await expect(page.getByText("Looking…")).toBeVisible();
+  await snap(page, info, "find-finding");
+  await page.getByRole("button", { name: "Cancel" }).click();
+
+  env.ai.setMode("http500");
+  await pick(page, DRILL);
+  await expect(page.getByRole("heading", { name: "Find didn't work" })).toBeVisible();
+  await snap(page, info, "find-failed");
+  await page.getByRole("button", { name: "Find another" }).click();
+  env.ai.setMode("answer");
+
   await context.setOffline(true);
   await expect(page.getByText("Find needs a connection.")).toBeVisible();
   await snap(page, info, "find-offline");

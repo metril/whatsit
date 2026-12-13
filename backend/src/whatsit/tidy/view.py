@@ -7,7 +7,7 @@ from typing import Any
 
 from whatsit.db import utcnow
 from whatsit.errors import ApiError
-from whatsit.find.shortlist import place_path
+from whatsit.find.shortlist import place_path, place_paths
 from whatsit.homebox_client import HomeboxError, HomeboxNotFound
 from whatsit.schemas import (
     TagPick,
@@ -114,10 +114,11 @@ def _shown(state: Any, row: Any, item: dict | None, tree: list | None) -> TidyIt
     place = None
     asked = result.get("place")
     if asked and tree is not None and now_item is not None:
+        paths = place_paths(tree)
         place = TidyPlace(
             id=asked["id"],
-            path=place_path(tree, {"location": {"id": asked["id"]}}),
-            now=place_path(tree, now_item),
+            path=place_path(paths, {"location": {"id": asked["id"]}}),
+            now=place_path(paths, now_item),
             reason=asked["reason"],
             changed=_parent(now_item) != seen.get("parent"),  # the snapshot keeps `parent`
         )

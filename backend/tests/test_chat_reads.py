@@ -107,7 +107,7 @@ async def test_item_read_drops_serial_price_purchase_custom_fields(hb):
     for banned in (a, "SN-99", "123.45", "Shop", "secret", "att", "manual"):
         assert banned not in dumped
     assert not {"id", "serialNumber", "purchasePrice", "fields", "attachments"} & row.keys()
-    assert row_for_ai({"name": "x"}, [], None).get("tags") is None
+    assert row_for_ai({"name": "x"}, {}, None).get("tags") is None
 
 
 async def test_reads_over_12_skipped_with_limit_note(hb):

@@ -285,16 +285,27 @@ class Jobs:
                 return None
         return pause
 
+    def fingerprint(self) -> tuple:
+        """The provider, model and key a call is made under."""
+        return self._fp()
+
     def answered(self) -> None:
-        """A call outside the queue got through: trouble reaching or paying the service is over."""
+        """A call outside the queue got through: trouble reaching or paying the service is over,
+        but a pause that is still running its course stays."""
+        g = self._gate
+        if g is not None and g.reason in ("busy", "unreachable", "no_credit"):
+            if g.until is not None and self._clock() < g.until:
+                return
         if self._gate is not None:
             self._contact(rejected=False)
             if self._gate and self._gate.reason == "limit":
                 self._gate = None  # a call settled: money may be free again
 
-    def paused_outside(self, reason: str) -> None:
+    def paused_outside(self, reason: str, fp: tuple | None = None) -> None:
         """A call outside the queue found the spending limit or a missing price: close the gate as
-        a job would, so the page and the queue agree."""
+        a job would, so the page and the queue agree. Nothing if the settings changed meanwhile."""
+        if fp is not None and self._fp() != fp:
+            return
         now = self._clock()
         if reason == "limit":
             end = datetime(now.year + now.month // 12, now.month % 12 + 1, 1, tzinfo=UTC)

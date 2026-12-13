@@ -4,7 +4,7 @@ import pytest
 import respx
 from fake_homebox import HB, FakeHomebox, new_id
 
-from whatsit.find.shortlist import find_tokens, place_path, suspects
+from whatsit.find.shortlist import find_tokens, place_path, place_paths, suspects
 from whatsit.homebox_client import HomeboxClient
 from whatsit.schemas import Place
 
@@ -102,7 +102,9 @@ async def test_item_gone_after_search_dropped(world):
     assert [s.item_id for s in await suspects(client, ["drill"])] == [stay]
 
 
-TREE = [Place(id="g", name="Garage", children=[Place(id="s", name="Shelf A", children=[])])]
+TREE_ = [Place(id="g", name="Garage", children=[Place(id="s", name="Shelf A", children=[])])]
+
+TREE = place_paths(TREE_)
 
 
 def test_path_from_location_tree():
@@ -120,3 +122,36 @@ def test_unknown_place_is_empty_path():
     assert place_path(TREE, {"location": {"id": "gone"}}) == []
     assert place_path(TREE, {}) == []
     assert place_path(TREE, {"parent": {"id": "box", "name": "Box"}}) == []
+
+
+async def test_path_through_nested_items(world):
+    fake, cid, client = world
+    shelf = fake.place("Shelf")
+    fake.trees[cid] = [shelf]
+    box, tin, drill = new_id(), new_id(), new_id()
+    here = {"id": shelf["id"]}
+    for item_id, name, parent in ((box, "Box", None), (tin, "Tin", box), (drill, "Drill", tin)):
+        fake.items.setdefault(cid, {})[item_id] = {
+            "id": item_id, "name": name, "location": here, "archived": False,
+            "createdAt": stamp(0), "manufacturer": "", "modelNumber": "", "description": "",
+            "parent": {"id": parent, "name": {box: "Box", tin: "Tin"}[parent]} if parent else None,
+        }  # fmt: skip
+    found = await suspects(client, ["Drill"])
+    assert [s.place for s in found] == [["Shelf", "Box", "Tin"]]
+
+
+async def test_tree_walked_once_per_shortlist(world, monkeypatch):
+    fake, cid, client = world
+    fake.trees[cid] = [fake.place("Garage")]
+    for n in range(25):
+        add(fake, cid, f"Tool{n:02d}", n)
+    walks = []
+    real = place_paths
+
+    def spy(tree):
+        walks.append(1)
+        return real(tree)
+
+    monkeypatch.setattr("whatsit.find.shortlist.place_paths", spy)
+    assert len(await suspects(client, ["Tool0", "Tool1", "Tool2"])) == 20
+    assert len(walks) == 1

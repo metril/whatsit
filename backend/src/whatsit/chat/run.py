@@ -24,7 +24,7 @@ from whatsit.chat.schema import (
     ProposalOut,
     Step,
 )
-from whatsit.find.shortlist import place_path
+from whatsit.find.shortlist import place_path, place_paths
 from whatsit.recognise.rules import LIMITS, clean_text
 from whatsit.schemas import Cited, Part, Place, User
 
@@ -183,6 +183,7 @@ def parts(
     place paths and links come from the rows read, never from the AI; a marker or ref that was
     not read is dropped."""
     cards: dict[str, Cited] = {}
+    paths = place_paths(tree)
 
     def card(ref: str) -> Cited | None:
         row = ledger.items.get(ref)
@@ -195,7 +196,7 @@ def parts(
             cards[ref] = Cited(
                 id=item_id,
                 name=clean_text(str(row.get("name") or ""), 255),
-                place=place_path(tree, row),
+                place=place_path(paths, row),
                 url=f"{homebox_url.rstrip('/')}/item/{item_id}" if homebox_url else None,
             )
         return cards[ref]

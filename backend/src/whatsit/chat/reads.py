@@ -19,7 +19,7 @@ from whatsit.chat.schema import (
     Ledger,
     Read,
 )
-from whatsit.find.shortlist import place_path
+from whatsit.find.shortlist import place_path, place_paths
 from whatsit.homebox_client import HomeboxClient, HomeboxNotFound
 from whatsit.recognise.rules import clean_text
 from whatsit.schemas import Place, Tag
@@ -31,7 +31,7 @@ def _text(value: Any) -> str:
     return clean_text(value, FIELD_CHARS) if isinstance(value, str) else ""
 
 
-def row_for_ai(item: dict, tree: list[Place], tag_names: dict[str, str] | None) -> dict:
+def row_for_ai(item: dict, paths: dict[str, list[str]], tag_names: dict[str, str] | None) -> dict:
     """The least that answers "where is it": name, maker, model, quantity, tags, text and place.
     No id, serial, price, purchase details, custom fields or attachments. `tag_names` None means
     the person switched tags off for the AI: none are sent."""
@@ -42,7 +42,7 @@ def row_for_ai(item: dict, tree: list[Place], tag_names: dict[str, str] | None) 
         "quantity": item.get("quantity") if isinstance(item.get("quantity"), int) else 1,
         "description": _text(item.get("description")),
         "notes": _text(item.get("notes")),
-        "place": place_path(tree, item),
+        "place": place_path(paths, item),
     }
     if tag_names is not None:
         tags = item.get("tags") if isinstance(item.get("tags"), list) else []
@@ -68,6 +68,7 @@ class Reads:
     def __init__(self, client: HomeboxClient, tree: list[Place], tags: list[Tag] | None) -> None:
         self._client = client
         self._tree = tree
+        self._paths = place_paths(tree)
         self._tags = tags
         self._names = None if tags is None else {t.id: t.name for t in tags}
 
@@ -128,7 +129,7 @@ class Reads:
                 out.append({"ref": ref, "shown": True})
             else:
                 ledger.shown.add(ref)
-                out.append({"ref": ref, **row_for_ai(row, self._tree, self._names)})
+                out.append({"ref": ref, **row_for_ai(row, self._paths, self._names)})
         return out
 
     async def run(self, ledger: Ledger, read: Read) -> dict:
@@ -161,4 +162,4 @@ class Reads:
             return {"gone": "no longer in Homebox"}
         ledger.items[read.arg] = {**fresh, "id": old["id"]}
         ledger.shown.add(read.arg)
-        return {"item": row_for_ai(ledger.items[read.arg], self._tree, self._names)}
+        return {"item": row_for_ai(ledger.items[read.arg], self._paths, self._names)}
