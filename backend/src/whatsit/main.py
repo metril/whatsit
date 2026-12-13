@@ -15,6 +15,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from whatsit import (
     auth,
     routes_ai,
+    routes_chat,
     routes_collections,
     routes_connections,
     routes_documents,
@@ -152,6 +153,7 @@ def _include_routers(app: FastAPI, extra: Sequence[APIRouter]) -> None:
     app.include_router(routes_scan.router)
     app.include_router(routes_find.router)
     app.include_router(routes_tidy.router)
+    app.include_router(routes_chat.router)
     for router in extra:
         app.include_router(router)
 
@@ -221,6 +223,7 @@ def create_app(
     app.state.oidc_tests = {}
     app.state.activation_lock = asyncio.Lock()
     app.state.finding = set()  # people with a find under way: one at a time
+    app.state.chatting = set()  # people with a chat question under way: one at a time
     app.add_middleware(SessionMiddleware)
     install_error_handlers(app)
     build_stack = app.build_middleware_stack

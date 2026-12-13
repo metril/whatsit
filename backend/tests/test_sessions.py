@@ -297,6 +297,13 @@ CASES = {
     ),
     ("POST", "/api/v1/tidies/{tid}/items/{iid}/undo"): lambda i: dict(json={"revision": 1}),
     ("POST", "/api/v1/tidies/{tid}/approve-sure"): lambda i: {},
+    ("POST", "/api/v1/collections/{cid}/chats"): lambda i: {},
+    ("GET", "/api/v1/collections/{cid}/chats"): lambda i: {},
+    ("GET", "/api/v1/chats/{chat_id}"): lambda i: {},
+    ("POST", "/api/v1/chats/{chat_id}/messages"): lambda i: dict(
+        json={"text": "where is it", "request_id": "r"}
+    ),
+    ("DELETE", "/api/v1/chats/{chat_id}"): lambda i: {},
     ("GET", "/api/v1/sessions/{sid}/labels"): lambda i: {},
     ("POST", "/api/v1/sessions/{sid}/labels"): lambda i: dict(json={}),
     ("POST", "/api/v1/labels/{lid}/adjust"): lambda i: dict(json={"revision": 1, "words": "x"}),
@@ -329,6 +336,7 @@ IDS = (
     "{lnid}",
     "{tid}",
     "{iid}",
+    "{chat_id}",
 )
 
 
@@ -382,6 +390,12 @@ async def test_outsider_gets_404_on_every_session_route(hb):
         "state) VALUES (?, ?, ?, ?, ?, 'Drill', 0, 'queued')",
         (iid, tid, hb.user.id, hb.collection, new_id()),
     )
+    chat_id = new_id()
+    await hb.app.state.db.execute(
+        "INSERT INTO chats (id, user_id, collection_id, title, created_at, touched_at) "
+        "VALUES (?, ?, ?, '', ?, ?)",
+        (chat_id, hb.user.id, hb.collection, utcnow(), utcnow()),
+    )
     found = discovered(hb.app)
     assert found, "no routes found"
     assert found <= set(CASES), f"routes without an outsider check: {sorted(found - set(CASES))}"
@@ -390,7 +404,7 @@ async def test_outsider_gets_404_on_every_session_route(hb):
     real = {
         "sid": sid, "gid": gid, "pid": pid, "did": did, "cid": hb.collection,
         "home": hb.collection, "lid": lid, "prid": prid, "rid": rid, "lnid": lnid,
-        "tid": tid, "iid": iid,
+        "tid": tid, "iid": iid, "chat_id": chat_id,
     }  # fmt: skip
     made_up = {
         "did": new_id(),
@@ -404,6 +418,7 @@ async def test_outsider_gets_404_on_every_session_route(hb):
         "lnid": new_id(),
         "tid": new_id(),
         "iid": new_id(),
+        "chat_id": new_id(),
         "home": hb.collection,
     }
     for (method, template), build in CASES.items():

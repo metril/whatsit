@@ -855,6 +855,11 @@ class Chat(BaseModel):
     messages: list[ChatMessage]
 
 
+class MessageIn(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+    request_id: str = Field(min_length=1, max_length=100)  # the same send again answers once
+
+
 class ChatSummary(BaseModel):
     id: str
     collection_id: str

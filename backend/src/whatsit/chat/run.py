@@ -42,7 +42,6 @@ AFFIRM = re.compile(
     r"sounds good|that works)\b",
     re.IGNORECASE,
 )
-NOTHING = "I could not find an answer to that."
 TEXT_FIELDS = ("name", "description", "notes", "manufacturer", "model_number")
 NEW_TAGS = 2
 
@@ -73,7 +72,13 @@ def _change(c: Change, ledger: Ledger) -> Change | None:
     )  # fmt: skip
 
 
-def _clean(answer: Answer, ledger: Ledger, question: str, history: list[tuple[str, str]]) -> Answer:
+def nothing(collection: str) -> str:
+    return f"I couldn't find that in {clean_text(collection, 100) or 'this collection'}."
+
+
+def _clean(
+    answer: Answer, ledger: Ledger, question: str, history: list[tuple[str, str]], collection: str
+) -> Answer:
     cites = list(dict.fromkeys(c for c in answer.cites if c in ledger.items))[:MAX_CITES]
     proposal = None
     if answer.proposal is not None and _asks_for_change(question, history):
@@ -85,12 +90,17 @@ def _clean(answer: Answer, ledger: Ledger, question: str, history: list[tuple[st
                 changes.append(kept)
         if changes:
             proposal = ProposalOut(items=changes, reason=clean_text(answer.proposal.reason, 200))
-    text = clean_text(answer.text, MAX_ANSWER) or NOTHING
+    text = clean_text(answer.text, MAX_ANSWER) or nothing(collection)
     return Answer(text=text, cites=cites, proposal=proposal)
 
 
 async def ask(
-    state: Any, user: User, reads: Reads, question: str, history: list[tuple[str, str]]
+    state: Any,
+    user: User,
+    reads: Reads,
+    question: str,
+    history: list[tuple[str, str]],
+    collection: str = "",
 ) -> tuple[Answer, Ledger]:
     """Raises `Paused` (before any read or call), `AiError`; Homebox errors pass through."""
     ai = state.ai
@@ -106,7 +116,7 @@ async def ask(
         )
     for call in range(MAX_CALLS):
         last = call == MAX_CALLS - 1 or ledger.used >= MAX_READS
-        prompt = chat_prompt(question, history, ledger, places, tags, last, seen)
+        prompt = chat_prompt(question, history, ledger, places, tags, last, seen, collection)
         got = await ai.generate(
             "chat", [], prompt, Answer if last else Step,
             person_id=user.id, group_id=None, provider=provider,
@@ -115,10 +125,12 @@ async def ask(
         step = None if last else value
         answer = value if last else value.answer
         if answer is not None:
-            return _clean(answer, ledger, question, history), ledger
+            return _clean(answer, ledger, question, history, collection), ledger
         for read in step.reads if step else []:
             seen.append({"read": read.tool, "of": read.arg, **await reads.run(ledger, read)})
-    return Answer(text=NOTHING, cites=[], proposal=None), ledger  # unreachable: last gives one
+    return Answer(
+        text=nothing(collection), cites=[], proposal=None
+    ), ledger  # unreachable: last gives one
 
 
 def parts(

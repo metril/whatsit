@@ -47,9 +47,14 @@ class Rig:
     async def reads(self) -> Reads:
         return Reads(self.client, await self.client.places(), None)
 
-    async def ask(self, question, history=()):
+    async def ask(self, question, history=(), collection=""):
         return await ask(
-            self.world.state, self.world.user, await self.reads(), question, list(history)
+            self.world.state,
+            self.world.user,
+            await self.reads(),
+            question,
+            list(history),
+            collection,
         )
 
     def requests(self) -> list[str]:
@@ -294,3 +299,10 @@ def test_prompt_keeps_fixed_rules():
     for last in (False, True):
         p = chat_prompt.chat_prompt("where?", [], led, [], None, last)
         assert p.system.startswith("You answer") and p.system.endswith(chat_prompt.RULES)
+
+
+async def test_prompt_names_the_collection_and_refuses_off_topic(rig):
+    await rig.ask("where is the glue", collection="Home")
+    sent = rig.provider.sent[0][1]
+    assert "I couldn't find that in" in sent.system and "anything else" in sent.system
+    assert '"Home"' in sent.user

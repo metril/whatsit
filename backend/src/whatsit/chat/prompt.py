@@ -12,7 +12,8 @@ from whatsit.recognise.rules import clean_text
 TASK = """\
 You answer a person's questions about where things are in their home inventory, using the items you are shown. You get their question, the last few messages, their places and tags as refs, and what has been read from the inventory so far.
 - To look something up, ask for reads instead of answering: tool "search" with a few words as arg, "place" with a place ref (p1...) as arg to list what is in it, or "item" with an item ref (i1...) as arg to read it again. At most 6 reads at a time.
-- Answer as soon as you can. Say plainly when you did not find it. Keep it short.
+- Answer as soon as you can. Keep it short. When you did not find it, say "I couldn't find that in" and the collection's name.
+- Only help with the items in this collection: where things are, what they are, tidying them. If the question is about anything else, say plainly that you can only help with the items in the collection, read nothing and propose nothing.
 - text: the answer in plain words. Mark an item you mean with its ref in square brackets, like [i1]. Never write where something is from memory: say only what the items you read say.
 - cites: the refs of the items your answer relies on, and only refs you were shown.
 - proposal: null, unless the person asked in their own words to tidy, rename, fix or reorganise items. Then list the refs of those items and say in a few words what to change. Nothing is changed by this; the person looks at it first.\
@@ -41,6 +42,7 @@ def chat_prompt(
     tags: list[dict] | None,
     last: bool,
     read: list[dict] | None = None,
+    collection: str = "",
 ) -> Prompt:
     """`read`: what the reads of this message gave back, already stripped for the AI. `last`: the
     caller asks for an `Answer` only, so no more reads are offered."""
@@ -49,6 +51,7 @@ def chat_prompt(
         _block("The person's question, as a string", clean_text(question, 500)).replace(
             ", as quoted data", ""
         ),
+        _block("The collection's name", clean_text(collection, 100)),
         _block("Earlier messages", earlier),
         _block("Places", places),
         _block("Tags", tags if tags is not None else "none"),

@@ -43,9 +43,9 @@ def _result(change: Change, reason: str) -> TidyResult:
 
 async def propose(
     state: Any, user: User, chat: Any, out: ProposalOut, ledger: Ledger, question: str
-) -> Proposal | None:
-    """Store the changes as a tidy for this person, or None when nothing is left of them. Items
-    already open in another tidy are named in `skipped`."""
+) -> tuple[Proposal | None, list[str]]:
+    """The changes stored as a tidy for this person (None when nothing is left of them), and the
+    names of items left out because they are already open in another tidy."""
     cid = chat["collection_id"]
     reason = clean_text(out.reason, REASON_CHARS)
     flats = [Flat(ref, p.id, [p.name]) for ref, p in ledger.places.items()]
@@ -85,7 +85,7 @@ async def propose(
             continue
         rows.append((str(uuid.uuid4()), row["id"], name, result, snapshot(item)))
     if not rows:
-        return None
+        return None, skipped
     tid, now = str(uuid.uuid4()), utcnow()
 
     try:
@@ -126,6 +126,6 @@ async def propose(
             ]
         )
     except sqlite3.IntegrityError:  # an item was opened elsewhere meanwhile: nothing is stored
-        return None
+        return None, skipped
     shown = await tidy_view(state, user, tid)
-    return Proposal(tidy_id=tid, items=shown.items, skipped=skipped)
+    return Proposal(tidy_id=tid, items=shown.items, skipped=skipped), skipped

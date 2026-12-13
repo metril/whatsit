@@ -33,7 +33,7 @@ def led(hb, *ids, places=(), tags=()) -> Ledger:
 
 
 async def go(hb, ledger, *changes, question="rename it"):
-    return await propose(
+    got, _ = await propose(
         hb.app.state,
         hb.user,
         await chat_of(hb),
@@ -41,6 +41,7 @@ async def go(hb, ledger, *changes, question="rename it"):
         ledger,
         question,
     )
+    return got
 
 
 def result_of(p):
@@ -180,7 +181,7 @@ async def test_capped_at_25_items(hb):
     out = ProposalOut.model_construct(
         items=[Change(**c) for c in changes], reason="as asked"
     )  # the AI's own answer is cut at 25 already; this is the second guard
-    got = await propose(hb.app.state, hb.user, await chat_of(hb), out, ledger, "rename")
+    got, _ = await propose(hb.app.state, hb.user, await chat_of(hb), out, ledger, "rename")
     assert MAX_CHANGES == 25 and len(got.items) == 25
 
 
