@@ -426,3 +426,17 @@ async def test_readings_run_before_queued_label_jobs(make):
     await w.jobs.drain()
     assert w.provider.images[0] == 1 and w.provider.images[1:] == [0] * 5
     assert (await w.drafts(gid))[0].state == "done"
+
+
+async def test_small_qr_warning_is_a_note_not_a_rejection(make):
+    make.lm.warnings = [
+        {"code": "barcode_small_module", "severity": "warning", "message": "module size 1px"}
+    ]
+    w = await make(label_reply())
+    did = await saved(w)
+    await labels(w, did)
+    row = await label(w, did)
+    assert row["state"] == "ready" and w.provider.calls == 1
+    assert [x["message"] for x in json.loads(row["warnings"])] == [
+        "The QR code may be hard to scan on 12 mm tape."
+    ]

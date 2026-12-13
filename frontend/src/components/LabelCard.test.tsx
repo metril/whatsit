@@ -13,6 +13,12 @@ describe("a label card", () => {
     expect(screen.getByText("Name and QR")).toBeInTheDocument();
   });
 
+  it("a ready label shows the note about a small QR code", () => {
+    render(<LabelCard label={label(1, { warnings: ["The QR code may be hard to scan on 12 mm tape."] })} {...fns()} />);
+    expect(screen.getByText("The QR code may be hard to scan on 12 mm tape.")).toBeInTheDocument();
+    expect(screen.getByRole("img")).toBeInTheDocument();
+  });
+
   it("a failed label shows its problem and Try again", async () => {
     const f = fns();
     const user = userEvent.setup();

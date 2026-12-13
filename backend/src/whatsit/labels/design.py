@@ -243,8 +243,20 @@ async def session_labels(db: Database, session_id: str) -> list[LabelRow]:
 # -- designing ------------------------------------------------------------------------------------
 
 
+SMALL_QR = "barcode_small_module"
+
+
 def _bad(warnings: list[RenderWarning]) -> str | None:
-    return next((w.message for w in warnings if w.severity == "warning"), None)
+    """What turns a design down. A QR code that is small for the tape only gets a note."""
+    return next(
+        (w.message for w in warnings if w.severity == "warning" and w.code != SMALL_QR), None
+    )
+
+
+def _noted(warnings: list[RenderWarning], tape: Tape) -> list[RenderWarning]:
+    """The label maker's small-QR warning, in our words and for this tape."""
+    note = f"The QR code may be hard to scan on {tape.width_mm:g} mm tape."
+    return [w.model_copy(update={"message": note}) if w.code == SMALL_QR else w for w in warnings]
 
 
 def _couldnt_fit(message: str) -> str:
@@ -337,7 +349,7 @@ async def design(state, job: Any) -> tuple[str, str | None]:
             continue
         kept = await _keep(
             db, label["id"], label["revision"], "designing", choice, definition, preview,
-            preview.warnings,
+            _noted(preview.warnings, tape),
         )  # fmt: skip
         return ("done", None) if kept else ("superseded", None)
     return "failed", _couldnt_fit(problem or "")
@@ -373,7 +385,14 @@ async def refit(state, label: LabelRow) -> None:
         await _fail(db, label, _couldnt_fit(bad))
         return
     await _keep(
-        db, label.id, label.revision, label.state, choice, definition, preview, preview.warnings
+        db,
+        label.id,
+        label.revision,
+        label.state,
+        choice,
+        definition,
+        preview,
+        _noted(preview.warnings, tape),
     )
 
 

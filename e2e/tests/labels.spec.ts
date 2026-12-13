@@ -6,7 +6,7 @@ import { dockerAvailable } from "../stubs/realHomebox.ts";
 import { expect, test } from "./fixtures.ts";
 import type { Env } from "./fixtures.ts";
 import { quickStart, resultsOf, seedSession, useAi } from "./journey.ts";
-import { approveAndSave } from "./real.ts";
+import { rows } from "./real.ts";
 
 const haveDocker = await dockerAvailable();
 // Needs Docker for the app's image (and, for @contract, the label maker). On a developer's machine without it the tests skip; in CI they must run.
@@ -22,6 +22,8 @@ interface Label {
   name: string;
   state: string;
   kind: string | null;
+  photo_id: string | null;
+  warnings: string[];
   crop: [number, number, number, number] | null;
   picked: boolean;
   printed: { by: string } | null;
@@ -55,7 +57,12 @@ async function savedShelf(page: Page, env: Env, n: number, labelMakerUrl = env.l
   await expect
     .poll(async () => (await drafts(page, env, shot.sid)).filter((d) => d.state === "ready" && !d.correcting && !d.checks.includes("unchecked")).length, { timeout: 60_000 })
     .toBe(n);
-  await approveAndSave(page, env, shot.sid);
+  // Approved last-shot first, so the order things are approved and saved in is not the order they were shot in.
+  for (const d of (await rows(page, env, shot.sid)).reverse()) {
+    const r = await page.request.post(`${env.url}/api/v1/drafts/${d.id}/approve`, { data: { revision: d.revision } });
+    expect(r.status(), await r.text()).toBe(200);
+  }
+  expect((await page.request.post(`${env.url}/api/v1/sessions/${shot.sid}/save`)).status()).toBe(202);
   await expect.poll(async () => (await drafts(page, env, shot.sid)).filter((d) => d.state === "saved").length, { timeout: 60_000 }).toBe(n);
   return shot;
 }
@@ -119,8 +126,13 @@ test("save, design, adjust, print, stick @phone", async ({ page, env }) => {
   await expect(page.locator(".label-kind")).toHaveText(["ID tag", "ID tag", "ID tag"]); // Homebox gave each item an asset id
   expect(env.labelmaker.previews).toHaveLength(3);
   expect(designCalls(env)).toHaveLength(3);
+  // The order shot, from the photos: the group each label's photo was shot in. The AI names things in reading order, which is not this.
   const { labels } = await labelsOf(page, env, shot.sid);
-  const names = labels.map((l) => l.name);
+  const shotAt = (l: Label) => shot.groups.findIndex((g) => g.includes(l.photo_id ?? ""));
+  const inShotOrder = [...labels].sort((a, b) => shotAt(a) - shotAt(b));
+  expect(labels.map(shotAt), "every label's photo is in a shot group").toEqual([0, 1, 2]);
+  expect(labels.map((l) => l.id)).toEqual(inShotOrder.map((l) => l.id));
+  const names = inShotOrder.map((l) => l.name);
 
   // Adjust the first: its words go to the AI, and the design comes back without the ID.
   await cards(page).nth(0).getByRole("button", { name: "Adjust" }).click();
@@ -200,6 +212,8 @@ test("label screens have no accessibility violations", async ({ page, env }, inf
   test.setTimeout(240_000);
   env.allowPrints();
   const shot = await savedShelf(page, env, 4);
+  // The label maker warns that the QR code is small: each label is ready and carries a note.
+  env.labelmaker.warnings = [{ code: "barcode_small_module", severity: "warning", message: "QR code module size 1px is below the recommended minimum of 2px", object_id: null }];
 
   // Designing: the AI has not answered yet.
   env.ai.setMode("hang");
@@ -211,6 +225,7 @@ test("label screens have no accessibility violations", async ({ page, env }, inf
   env.ai.setMode("answer");
   await picturesLoaded(page, 4);
   await expect(page.getByText("Designing…")).toHaveCount(0);
+  await expect(page.getByText("The QR code may be hard to scan on 12 mm tape.")).toHaveCount(4);
   await snap(page, info, "labels-ready");
 
   // The adjust box, with words in it.
@@ -270,6 +285,7 @@ test("@contract label maker v1", async ({ realLabelMaker: lm }) => {
     const r = await lm.call("POST", "/render/preview", { definition, scale: 2 });
     expect(r.status, `${kind}: ${JSON.stringify(r.json).slice(0, 300)}`).toBe(200);
     expect(Buffer.from(r.json.png_b64, "base64").subarray(1, 4).toString(), kind).toBe("PNG");
+    for (const w of r.json.warnings as { message: unknown }[]) expect(typeof w.message, `${kind}: whatsit reads each warning's message`).toBe("string");
     const serious = (r.json.warnings as { code: string; severity: string }[]).filter((w) => w.severity === "warning").map((w) => w.code);
     // Found by this test: on 12 mm tape a QR code always gets 1 px modules, so the label maker warns it "may not scan reliably". Everything else is clean.
     expect(serious, kind).toEqual(kind === "text" ? [] : ["barcode_small_module"]);
@@ -287,6 +303,7 @@ test("@contract label maker v1", async ({ realLabelMaker: lm }) => {
   const refused = await lm.call("POST", "/render/preview", { definition: long, scale: 2 });
   expect(refused.status).toBe(422);
   expect(refused.json.error.code).toBe("invalid_design");
+  expect(typeof refused.json.error.message).toBe("string"); // whatsit passes it on to the AI
 
   // A print finishes, and the job holds the labels in the order sent.
   // The mock printer reports a 24 mm cassette: a design for any other tape fails the job.
@@ -294,10 +311,14 @@ test("@contract label maker v1", async ({ realLabelMaker: lm }) => {
   const printed = await lm.call("POST", "/print", { labels: sent });
   expect(printed.status, JSON.stringify(printed.json)).toBeLessThan(300);
   let job = await lm.call("GET", `/print/jobs/${printed.json.job_id}`);
+  const seen = new Set<string>([job.json.status]);
   for (let i = 0; i < 100 && job.json.status !== "done" && job.json.status !== "failed"; i++) {
     await new Promise((r) => setTimeout(r, 200));
     job = await lm.call("GET", `/print/jobs/${printed.json.job_id}`);
+    seen.add(job.json.status);
   }
+  // The statuses whatsit's client knows (labelmaker_client.STATES); anything else it would call an odd answer.
+  expect([...seen].filter((x) => !["queued", "printing", "done", "failed", "canceled"].includes(x))).toEqual([]);
   expect(job.json.status).toBe("done");
   const held = job.json.definition.labels as { type: string; params: { name?: string; lines?: string[] } }[];
   expect(held.map((l) => l.type)).toEqual(["text", "homebox_asset", "homebox_location"]);
@@ -307,11 +328,17 @@ test("@contract label maker v1", async ({ realLabelMaker: lm }) => {
 test("whatsit designs and prints through the real label maker @contract", async ({ page, env, realLabelMaker: lm }) => {
   test.setTimeout(150_000);
   env.allowPrints();
-  // The mock printer reports a 24 mm cassette, and the label maker refuses to print a design made for another tape. 12 mm labels with a QR code are also refused at design time (see above).
-  const shot = await savedShelf(page, env, 2, lm.url, { label_tape: { width_mm: 24, family: "tze" } });
+  // Designed on the default 12 mm tape: the label maker warns that a QR code is small, which whatsit keeps as a note on a ready label.
+  const shot = await savedShelf(page, env, 2, lm.url);
   const made = await page.request.post(`${env.url}/api/v1/sessions/${shot.sid}/labels`);
   expect(made.status(), await made.text()).toBe(202);
   await expect.poll(async () => (await labelsOf(page, env, shot.sid)).labels.map((l) => l.state), { timeout: 60_000 }).toEqual(["ready", "ready"]);
+  expect((await labelsOf(page, env, shot.sid)).labels.map((l) => l.warnings)).toEqual([["The QR code may be hard to scan on 12 mm tape."], ["The QR code may be hard to scan on 12 mm tape."]]);
+  // The mock printer reports a 24 mm cassette, and the label maker refuses to print a design made for another tape: change the tape and fit the labels to it.
+  const tape = await page.request.put(`${env.url}/api/v1/settings`, { data: { label_tape: { width_mm: 24, family: "tze" } } });
+  expect(tape.status(), await tape.text()).toBe(200);
+  expect((await page.request.post(`${env.url}/api/v1/sessions/${shot.sid}/labels`)).status()).toBe(202);
+  await expect.poll(async () => (await labelsOf(page, env, shot.sid)).labels.map((l) => `${l.state} ${l.warnings.length}`), { timeout: 60_000 }).toEqual(["ready 0", "ready 0"]);
   const { labels } = await labelsOf(page, env, shot.sid);
   const png = await page.request.get(`${env.url}/api/v1/labels/${labels[0].id}/preview`);
   expect((await png.body()).subarray(1, 4).toString()).toBe("PNG"); // drawn by the real renderer

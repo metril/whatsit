@@ -53,6 +53,8 @@ export interface LabelMakerStub extends Stub {
   prints: { labels: Record<string, unknown>[]; authorization: string | undefined }[];
   /** The next this-many previews are turned down as an invalid design. */
   rejectPreviews: (n: number, message?: string) => void;
+  /** The warnings every preview carries (none by default), as the real label maker words them. */
+  warnings: { code: string; severity: "info" | "warning"; message: string; object_id: null }[];
   /** How the next print jobs end ("done" by default; "failed" shows what a failed print looks like). */
   jobStatus: "done" | "failed";
 }
@@ -82,7 +84,7 @@ export async function startLabelMaker(): Promise<LabelMakerStub> {
         reject -= 1;
         return json(res, 422, { error: { code: "invalid_design", message } });
       }
-      return json(res, 200, { png_b64: png, png_width_px: 240, png_height_px: 64, length_mm: 40, min_feed_mm: 0, warnings: [] });
+      return json(res, 200, { png_b64: png, png_width_px: 240, png_height_px: 64, length_mm: 40, min_feed_mm: 0, warnings: api.warnings });
     }
     if (method === "POST" && path === "/print") {
       const body = JSON.parse(await readBody(req)) as { labels: Record<string, unknown>[] };
@@ -101,6 +103,7 @@ export async function startLabelMaker(): Promise<LabelMakerStub> {
       reject = n;
       message = text;
     },
+    warnings: [],
     jobStatus: "done",
   };
   return api;
