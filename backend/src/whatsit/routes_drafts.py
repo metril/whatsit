@@ -12,6 +12,7 @@ from whatsit.schemas import (
     CorrectIn,
     Draft,
     DraftEdit,
+    FieldRules,
     ItemHit,
     MergeIn,
     RevisionIn,
@@ -52,6 +53,20 @@ async def _picked(
     return picked
 
 
+def _custom(request: Request, given: dict[str, str] | None) -> dict[str, str] | None:
+    """Only names the admin configured, spelled as configured."""
+    if given is None:
+        return None
+    rules = FieldRules.model_validate(request.app.state.settings.get().field_rules)
+    names = {r.name.casefold(): r.name for r in rules.custom}
+    out: dict[str, str] = {}
+    for name, value in given.items():
+        if (known := names.get(" ".join(name.split()).casefold())) is None:
+            raise ApiError(422, "bad_custom", "That is not one of the custom fields.")
+        out[known] = value.strip()
+    return out
+
+
 @router.patch("/drafts/{did}")
 async def patch_draft(did: UUID, body: DraftEdit, request: Request, user: CurrentUser) -> Draft:
     draft = await require_draft(request, did, user)
@@ -59,7 +74,13 @@ async def patch_draft(did: UUID, body: DraftEdit, request: Request, user: Curren
         await _picked(request, user, draft, body.tags) if "tags" in body.model_fields_set else None
     )
     made = await drafts.edit(
-        request.app.state.db, draft, body, user, tags=tags, homebox_url=_link(request)
+        request.app.state.db,
+        draft,
+        body,
+        user,
+        tags=tags,
+        homebox_url=_link(request),
+        custom=_custom(request, body.custom),
     )
     if checker := getattr(request.app.state, "checker", None):
         checker.wake()

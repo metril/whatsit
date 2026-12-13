@@ -5,6 +5,7 @@ from dataclasses import replace
 
 from whatsit.ai import AiError, prepare, to_unit
 from whatsit.ai.client import Ai
+from whatsit.compose import custom_block
 from whatsit.recognise.lookup import hints_for
 from whatsit.recognise.prompt import SENDS, build, label
 from whatsit.recognise.rules import clean_found, too_many
@@ -46,12 +47,15 @@ async def read_pairs(
     provider = ai.provider()
     images = [await asyncio.to_thread(prepare, view, provider) for _, view in photos]
     images = [label(n, i) for n, i in enumerate(images, 1)]
+    rules = ai.field_rules()
+    custom = custom_block(rules)[1]
     prompt, codes = build(
         tags,
         correction,
         hints,
         text=ai.instructions("recognise"),
         correct_text=ai.instructions("correct") if correction is not None else None,
+        rules=rules,
     )
     got = await ai.generate(
         task,
@@ -66,7 +70,7 @@ async def read_pairs(
     too_many(len(found))
     items: list[tuple[Found, Item]] = []
     for f in found:
-        item = clean_found(f, codes)
+        item = clean_found(f, codes, custom)
         if item is None:
             continue
         if 1 <= f.photo <= len(photos):

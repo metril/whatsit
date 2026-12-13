@@ -10,7 +10,7 @@ import unicodedata
 from dataclasses import dataclass
 
 from whatsit.chat import prompt as chat
-from whatsit.compose import FENCE, compose
+from whatsit.compose import FENCE, compose, custom_block, rules_block
 from whatsit.db import Database, utcnow
 from whatsit.documents import prompt as documents
 from whatsit.errors import ApiError
@@ -20,7 +20,17 @@ from whatsit.recognise import prompt as recognise
 from whatsit.schemas import PromptName, PromptVersionOut, PromptView, TryInput
 from whatsit.tidy import prompt as tidy
 
-__all__ = ["FENCE", "MAX_PROMPT", "TASKS", "PromptStore", "TaskPrompt", "compose", "default_hash"]
+__all__ = [
+    "FENCE",
+    "MAX_PROMPT",
+    "TASKS",
+    "PromptStore",
+    "TaskPrompt",
+    "compose",
+    "custom_block",
+    "default_hash",
+    "rules_block",
+]
 
 MAX_PROMPT = 4000
 KEPT = 50  # versions kept for each prompt

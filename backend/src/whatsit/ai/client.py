@@ -16,6 +16,7 @@ from whatsit.spending import Paused, Reservation, Spending
 
 if TYPE_CHECKING:
     from whatsit.prompts import PromptStore
+    from whatsit.schemas import FieldRules
 
 MAX_OUTPUT = 8000  # thinking included
 MAX_OUTPUT_AFTER_CUT = 16000
@@ -74,6 +75,15 @@ class Ai:
         self._settings = settings
         self._provider_for = provider_for
         self._prompts = prompts  # None: the defaults in code
+
+    def field_rules(self) -> "FieldRules":
+        """What the admin says about each field, now."""
+        from whatsit.schemas import FieldRules
+
+        try:
+            return FieldRules.model_validate(self._settings.get().field_rules)
+        except ValueError:
+            return FieldRules()
 
     def instructions(self, name: PromptName) -> str:
         """The editable words of a task now: the saved text, or the default."""

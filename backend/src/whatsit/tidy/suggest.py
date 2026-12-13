@@ -297,7 +297,9 @@ class Tidier:
         try:
             got = await state.ai.generate(
                 "tidy", [image] if image is not None else [],
-                tidy_prompt(item, tags, places, state.ai.instructions("tidy")),
+                tidy_prompt(
+                    item, tags, places, state.ai.instructions("tidy"), state.ai.field_rules()
+                ),
                 TidyResult, person_id=user.id, group_id=None, provider=provider,
             )  # fmt: skip
         except Paused as stop:

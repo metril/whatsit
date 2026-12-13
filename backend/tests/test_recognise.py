@@ -82,6 +82,7 @@ async def rig(tmp_path):
         return Ai(Spending(db, cfg), cfg, provider_for=lambda v: script), script
 
     make.db = db
+    make.cfg = cfg
     yield make
     await db.close()
 

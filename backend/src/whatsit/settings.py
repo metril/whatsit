@@ -33,6 +33,7 @@ class SettingsValues:
     barcode_lookup: bool = True
     photo_keep_days: int = 30
     ai_prices: dict = field(default_factory=dict)  # only what the admin changed
+    field_rules: dict = field(default_factory=dict)  # FieldRules, as saved
     anthropic_key: str | None = _secret()
     openai_key: str | None = _secret()
     gemini_key: str | None = _secret()
@@ -194,6 +195,8 @@ class SettingsStore:
             merged["barcode_lookup"] = True
         if merged["label_tape"] is None:
             merged["label_tape"] = SettingsValues().label_tape
+        if merged["field_rules"] is None:
+            merged["field_rules"] = {}
         if merged["photo_keep_days"] is None:
             merged["photo_keep_days"] = SettingsValues.photo_keep_days
         self._values = SettingsValues(**merged)
