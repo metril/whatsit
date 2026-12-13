@@ -694,3 +694,18 @@ class AdjustIn(BaseModel):
 
 class PickIn(RevisionIn):
     on: bool
+
+
+class FoundItem(BaseModel):
+    id: str
+    name: str
+    place: list[str]  # top down; [] when Homebox can't say
+    reason: str
+    likely: bool
+    url: str | None
+
+
+class Found(BaseModel):
+    state: Literal["found", "not_found", "nothing"]
+    looked_for: str
+    results: list[FoundItem]  # at most 5, best first

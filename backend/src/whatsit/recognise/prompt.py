@@ -50,6 +50,8 @@ SENDS = [
     "as text.",
     "When matching documents you chose: each document's title, date, sender and text, and the "
     "name, maker, model and serial of the items it might cover.",
+    "When you use Find: that photo, made smaller, and the name, maker, model and description of "
+    "the items it might be.",
     "Nothing else: no place names, collection name, names of people in Whatsit, Homebox ids "
     "or Homebox keys.",
 ]

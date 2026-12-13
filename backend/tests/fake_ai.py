@@ -7,6 +7,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from jobs_kit import Fake
+
 from whatsit.ai import Claude, Compat, Gemini, Ollama, OpenAI
 from whatsit.services import SendFailed
 
@@ -32,6 +34,49 @@ def match_reply(*lines: dict, **over) -> dict:
 def match_line(text="Cordless drill", item=None, **over) -> dict:
     base = dict(text=text, quantity=1, unit_price=89.5, item=item, reason="same maker and model")
     return {**base, **over}
+
+
+def look_reply(**over) -> dict:
+    """A `Look` as the AI would answer it."""
+    base = dict(nothing=False, name="Cordless drill", maker="Bosch", model="GSR120",
+                text=["GSR120"], words=["power tool"])  # fmt: skip
+    return {**base, **over}
+
+
+def rank_reply(*picks: dict) -> dict:
+    """A `Rank` as the AI would answer it; each pick is `pick(...)`."""
+    return {"picks": list(picks)}
+
+
+def pick(item="s1", reason="same maker and model", likely=True) -> dict:
+    return dict(item=item, reason=reason, likely=likely)
+
+
+# The first words of each Find prompt say which task a call is.
+FIND_TASKS = {"You look at": "find_look", "You rank": "find_rank"}
+
+
+class FindFake(Fake):
+    """The AI for Find: each task has its own queued replies (the last repeats), told apart by the
+    first words of the prompt. A reply is a dict or an exception to raise."""
+
+    def __init__(self, look=None, rank=None) -> None:
+        super().__init__()
+        self.replies = {
+            "find_look": list(look if look is not None else [look_reply()]),
+            "find_rank": list(rank if rank is not None else [rank_reply(pick())]),
+        }
+        self.sent: list[tuple[str, Any, list]] = []  # task, prompt, images
+
+    def tasks(self) -> list[str]:
+        return [task for task, *_ in self.sent]
+
+    async def call(self, prompt, images, schema, max_output):
+        task = next(t for words, t in FIND_TASKS.items() if prompt.system.startswith(words))
+        self.sent.append((task, prompt, images))
+        queue = self.replies[task]
+        self.plan = [queue.pop(0) if len(queue) > 1 else queue[0]]
+        return await super().call(prompt, images, schema, max_output)
 
 
 @dataclass
