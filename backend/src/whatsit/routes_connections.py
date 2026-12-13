@@ -6,9 +6,18 @@ from whatsit.auth import CurrentUser
 from whatsit.db import Database
 from whatsit.documents.choices import forget_documents
 from whatsit.errors import ApiError
+from whatsit.paperless_client import REFUSED
 from whatsit.schemas import Conn, Connections, TestResult, TokenIn
 from whatsit.services import homebox, paperless
 from whatsit.settings import same_server
+
+
+def refused(row: Any, service: str) -> bool:
+    """The stored key was turned down: Homebox says so on the user, Paperless on its choices."""
+    if service == "homebox":
+        return row["homebox_rejected_at"] is not None
+    return row["paperless_problem"] == REFUSED
+
 
 router = APIRouter(prefix="/api/v1/me/connections")
 
@@ -48,7 +57,8 @@ async def list_connections(request: Request, user: CurrentUser) -> Connections:
     values = request.app.state.settings.get()
     row = await request.app.state.db.fetchone(
         "SELECT homebox_token, homebox_account, homebox_rejected_at, "
-        "paperless_token, paperless_account FROM users WHERE id = ?",
+        "paperless_token, paperless_account, (SELECT problem FROM document_choices "
+        "WHERE user_id = users.id) AS paperless_problem FROM users WHERE id = ?",
         (user.id,),
     )
 
@@ -60,10 +70,7 @@ async def list_connections(request: Request, user: CurrentUser) -> Connections:
             server_configured=bool(getattr(values, url_field)),
             connected=token is not None,
             account=row[f"{service}_account"] if token is not None and row else None,
-            # Paperless gets the same in phase 3.
-            needs_reconnect=service == "homebox"
-            and token is not None
-            and row["homebox_rejected_at"] is not None,
+            needs_reconnect=token is not None and row is not None and refused(row, service),
         )
 
     return Connections(homebox=conn("homebox"), paperless=conn("paperless"))
@@ -110,6 +117,8 @@ async def connect(service: str, body: TokenIn, request: Request, user: CurrentUs
         return TestResult(ok=False, message="The server address changed while checking. Try again.")
     if service == "homebox":
         request.app.state.saver.wake()  # drafts that waited for a working key try again
+    else:
+        request.app.state.documents.wake()  # checks that waited for a working token try again
     return TestResult(ok=True, message=result.message)
 
 

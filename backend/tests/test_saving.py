@@ -700,6 +700,8 @@ FORBIDDEN = (
     "whatsit.drafts",
     "whatsit.labels",
     "whatsit.routes_labels",
+    "whatsit.documents",
+    "whatsit.routes_documents",
     "whatsit.routes_ai",
 )
 
