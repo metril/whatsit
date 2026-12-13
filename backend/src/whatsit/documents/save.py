@@ -86,9 +86,15 @@ async def approve(
             raise ApiError(422, "nothing_matched", "Choose an item for at least one line first.")
         got = await state.db.fetchall(
             "UPDATE receipts SET state = 'saving', revision = revision + 1, request_id = ?, "
-            "approved_at = ?, problem = NULL, attempts = 0 "
+            "approved_at = ?, link_url = ?, problem = NULL, attempts = 0 "
             "WHERE id = ? AND revision = ? AND state = 'ready' RETURNING id",
-            (request_id, utcnow(), receipt_id, revision),
+            (
+                request_id,
+                utcnow(),
+                detail_link(state.settings.get().paperless_url or "", row["doc_id"]),
+                receipt_id,
+                revision,
+            ),
         )
         if not got:
             raise ApiError(409, "stale", "This receipt changed. Reload and try again.")
@@ -139,7 +145,9 @@ async def save_receipt(state: Any, receipt_id: str) -> None:
                 return await _stalled(db, receipt_id)  # Homebox could not be asked
             return await _end(db, receipt_id, NO_ACCESS)
         result = MatchResult.model_validate_json(row["result"])
-        url = detail_link(state.settings.get().paperless_url or "", row["doc_id"])
+        url = row["link_url"] or detail_link(  # older rows have none: the current address
+            state.settings.get().paperless_url or "", row["doc_id"]
+        )
         title = row["title"].strip()
         kind = KIND[result.kind]
         rows = await db.fetchall(

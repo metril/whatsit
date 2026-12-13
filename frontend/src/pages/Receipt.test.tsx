@@ -127,4 +127,59 @@ describe("a receipt", () => {
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Change item" })).toHaveFocus());
   });
+
+  it("the dismiss dialog names the lines already linked", async () => {
+    fakeDocs([receipt({ state: "failed", lines: [line(1, { state: "saved" }), line(2, { state: "saved" }), line(3, { state: "failed" })] })]);
+    open();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Not for any item" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("2 lines are already linked in Homebox and stay linked. Nothing more is written.")).toBeInTheDocument();
+  });
+
+  it("the dismiss dialog says one line in the singular", async () => {
+    fakeDocs([receipt({ state: "failed", lines: [line(1, { state: "saved" })] })]);
+    open();
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Not for any item" }));
+    expect(await screen.findByText("1 line is already linked in Homebox and stays linked. Nothing more is written.")).toBeInTheDocument();
+  });
+
+  it("the dismiss dialog keeps its text when no line is linked", async () => {
+    fakeDocs([receipt({ state: "failed", lines: [line(1, { state: "failed" })] })]);
+    open();
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Not for any item" }));
+    expect(await screen.findByText("This document leaves your list. Nothing is written to Homebox.")).toBeInTheDocument();
+  });
+
+  it("shows Now as it will be written: Lifetime, and a formatted price", async () => {
+    fakeDocs([
+      receipt({
+        lines: [
+          line(1, {
+            proposals: [
+              { field: "warranty_expires", value: "2028-01-01", current: "lifetime", replace: false },
+              { field: "purchase_price", value: "89.5", current: "12.5", replace: false },
+            ],
+          }),
+        ],
+      }),
+    ]);
+    open();
+    expect(await screen.findByText("Now: Lifetime ·")).toBeInTheDocument();
+    expect(screen.getByText("Purchase price: $89.50")).toBeInTheDocument();
+    expect(screen.getByText("Now: $12.50 ·")).toBeInTheDocument();
+  });
+
+  it("a stale refusal reads the receipt again and shows the new text", async () => {
+    const f = fakeDocs([receipt({ lines: [line(1, { proposals: [{ ...date, current: "2026-01-01" }] })] })]);
+    f.lineFails = { status: 409, code: "stale", message: "This receipt changed. Reload and try again." };
+    open();
+    const user = userEvent.setup();
+    const box = await screen.findByRole("checkbox", { name: /Replace/ });
+    const before = f.calls.filter((c) => c.path === "get").length;
+    f.receipts[0]!.lines[0]!.text = "Changed elsewhere";
+    await user.click(box);
+    expect(await screen.findByText("Changed elsewhere")).toBeInTheDocument();
+    expect(f.calls.filter((c) => c.path === "get").length).toBeGreaterThan(before);
+  });
 });

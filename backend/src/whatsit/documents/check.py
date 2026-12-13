@@ -15,7 +15,7 @@ from typing import Any
 
 from whatsit.db import utcnow
 from whatsit.documents.choices import FIRST_LOOK_DAYS
-from whatsit.documents.match import AI_PAUSED, PERSON_WAITS, match_receipt
+from whatsit.documents.match import AI_PAUSED, AI_WAITS, PERSON_WAITS, match_receipt
 from whatsit.errors import ApiError
 from whatsit.paperless_client import (
     REFUSED,
@@ -43,6 +43,7 @@ class DocumentChecker:
         self._loop: asyncio.Task[None] | None = None
         self._all = True  # the first round, and any wake, looks at everyone
         self._asked: set[int] = set()  # "Check now" from these people
+        self._serving: set[int] = set()  # the people in the round that is running
         self._busy: dict[int, asyncio.Lock] = {}
         self._next = 0.0
 
@@ -69,7 +70,8 @@ class DocumentChecker:
 
     def checking(self, user_id: int) -> bool:
         lock = self._busy.get(user_id)
-        return user_id in self._asked or (lock is not None and lock.locked())
+        busy = lock is not None and lock.locked()
+        return user_id in self._asked or user_id in self._serving or busy
 
     # -- asking -------------------------------------------------------------------------------
 
@@ -108,15 +110,18 @@ class DocumentChecker:
         rows = await self._db.fetchall(
             f"SELECT user_id FROM document_choices WHERE {_ON} AND problem IS NULL ORDER BY user_id"
         )
-        for row in rows:
-            if only is not None and row["user_id"] not in only:
-                continue
-            try:
-                await self.check_person(row["user_id"])
-            except Exception:
-                log.exception("The document check for one person failed")
-        await self._match()
-        await self._resume()
+        people = [r["user_id"] for r in rows if only is None or r["user_id"] in only]
+        self._serving.update(people)
+        try:
+            for user_id in people:
+                try:
+                    await self.check_person(user_id)
+                except Exception:
+                    log.exception("The document check for one person failed")
+            await self._resume()  # a save waiting on Homebox goes first
+            await self._match()
+        finally:
+            self._serving.difference_update(people)
 
     async def _resume(self) -> None:
         """Receipts that were approved and are still saving (Homebox was away, or the app
@@ -158,7 +163,7 @@ class DocumentChecker:
                 continue
             if outcome == PERSON_WAITS:
                 skipped.add(row["user_id"])
-            elif outcome == AI_PAUSED:
+            elif outcome in (AI_PAUSED, AI_WAITS):
                 return
 
     # -- one person ---------------------------------------------------------------------------

@@ -358,3 +358,17 @@ async def test_a_stuck_save_says_why_and_then_fails(world):  # noqa: F811
     r = await world.alex_client.post(f"/api/v1/documents/{rid}/retry")
     assert r.json()["state"] == "saved" and r.json()["problem"] is None
     assert len(world.hb.links) == 1
+
+
+async def test_saving_receipt_keeps_link_after_address_change(world):  # noqa: F811
+    drill = world.item("Drill", attachments=[])
+    rid, _ = await world.receipt(world.alex, lines=[("Drill", drill, 5)])
+    first = link_url(world)
+    world.hb.fail_after_write = True
+    assert (await approve(world, rid)).json()["state"] == "saving"
+    world.hb.fail_after_write = False
+    await world.app.state.settings.update({"paperless_url": "https://moved.example.com"})
+    r = await world.alex_client.post(f"/api/v1/documents/{rid}/retry")
+    assert r.json()["state"] == "saved"
+    assert {link["external_id"] for link in world.hb.links} == {first}
+    assert len(world.hb.items[world.cid][drill]["attachments"]) == 1
