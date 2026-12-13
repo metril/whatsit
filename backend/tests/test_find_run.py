@@ -213,7 +213,9 @@ def test_prompt_keeps_fixed_rules():
 def test_find_package_only_reads_homebox():
     allowed = {"search_items", "item", "places"}
     used = set()
-    homebox_calls = {"search_items", "item", "places", "request", "put", "post", "delete", "patch"}
+    homebox_calls = {n for n in dir(HomeboxClient) if not n.startswith("_")} | {
+        "request", "put", "post", "delete", "patch",
+    }  # fmt: skip
     for path in Path(whatsit.find.__file__).parent.glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
