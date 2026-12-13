@@ -754,6 +754,45 @@ async def test_failed_after_restart_row_keeps_its_record(hb, monkeypatch):
     assert (await hb.client.get(item_url(tid, iid))).json()["reached"]
     c = await confirm(hb, tid, iid)
     assert c.status_code == 200 and c.json()["state"] == "saved"
+    stored(hb, item)["quantity"] = 7  # changed since: undo goes through the same check
+    u = await undo(hb, tid, iid)
+    assert u.status_code == 409 and u.json()["error"]["code"] == "item_changed"
+    assert (await row(hb, iid))["state"] == "saved"
+    u = await undo(hb, tid, iid, anyway=True)
+    assert u.status_code == 200 and stored(hb, item)["name"] == "IMG_1"
+
+
+async def test_a_saving_row_is_not_reached(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    assert (await hb.client.get(item_url(tid, iid))).json()["reached"]
+    await hb.app.state.db.execute("UPDATE tidy_items SET state = 'saving' WHERE id = ?", (iid,))
+    shown = (await hb.client.get(item_url(tid, iid))).json()
+    assert shown["state"] == "saving" and not shown["reached"]
+
+
+async def newer_save(hb, iid):
+    """Another tidy saved the same item after this row was set aside."""
+    db = hb.app.state.db
+    old = await row(hb, iid)
+    await db.execute("UPDATE tidy_items SET state = 'dismissed' WHERE id = ?", (iid,))
+    await db.execute(
+        "INSERT INTO tidy_items (id, tidy_id, user_id, collection_id, item_id, name, position, "
+        "state, saved_at) VALUES (?, ?, ?, ?, ?, ?, 9, 'saved', '2999-01-01T00:00:00Z')",
+        (new_id(), old["tidy_id"], old["user_id"], old["collection_id"], old["item_id"], "n"),
+    )
+
+
+async def test_confirm_refuses_when_a_newer_save_exists(hb, monkeypatch):
+    for state in ("dismissed", "failed"):
+        item, tid, iid = await reached_row(hb, monkeypatch)
+        await newer_save(hb, iid)
+        await hb.app.state.db.execute("UPDATE tidy_items SET state = ? WHERE id = ?", (state, iid))
+        r = await confirm(hb, tid, iid)
+        assert r.status_code == 409 and r.json()["error"]["code"] == "newer_save", state
+        assert "saved again" in r.json()["error"]["message"]
+        assert (await row(hb, iid))["state"] == state
+        await hb.app.state.db.execute("DELETE FROM tidy_items WHERE id != ?", (iid,))
+        await hb.app.state.db.execute("DELETE FROM tidy_items")
 
 
 async def test_dismiss_without_a_record_needs_no_homebox(hb, monkeypatch):

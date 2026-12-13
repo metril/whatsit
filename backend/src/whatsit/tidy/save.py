@@ -301,6 +301,16 @@ async def confirm(state: Any, user: User, tid: str, iid: str, revision: int) -> 
     meant = intended_of(row)
     if row["state"] not in ("ready", "failed", "dismissed") or not meant:
         raise NOT_CHANGEABLE
+    if row["state"] in ("failed", "dismissed") and await db.fetchone(
+        "SELECT 1 FROM tidy_items WHERE user_id = ? AND collection_id = ? AND item_id = ? "
+        "AND state = 'saved' AND rowid > (SELECT rowid FROM tidy_items WHERE id = ?)",
+        (row["user_id"], row["collection_id"], row["item_id"], iid),
+    ):  # confirming would bring back an older save that a newer one has replaced
+        raise ApiError(
+            409,
+            "newer_save",
+            "This item was tidied and saved again since, so this change can't be marked as saved.",
+        )
     client = await state.memberships.client(user, cid)
     try:
         current = await client.item(row["item_id"])

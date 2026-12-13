@@ -120,7 +120,8 @@ def _shown(state: Any, row: Any, item: dict | None, tree: list | None) -> TidyIt
         saved_at=row["saved_at"],
         applied=json.loads(row["applied"]) if row["applied"] else [],
     )
-    if meant := intended_of(row):  # an unconfirmed save, in whatever state the row is now
+    meant = intended_of(row) if row["state"] != "saving" else None  # a live save is not lost
+    if meant:  # an unconfirmed save, in whatever state the row is now
         head["reached"] = item is not None and not unmatched(item, meant)
     if row["state"] not in REVIEWED or not row["result"]:
         return TidyItem(**head)
