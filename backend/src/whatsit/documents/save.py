@@ -27,6 +27,7 @@ from whatsit.users import get_user
 
 log = logging.getLogger(__name__)
 
+LINK_NOT_KEPT = "Homebox didn't keep the link. Try again."
 ITEM_GONE = "This item is no longer in Homebox."
 NO_ACCESS = "You no longer have access to this collection. Reconnect Homebox and try again."
 WAITING = "Homebox couldn't be reached. Trying again by itself."
@@ -52,6 +53,16 @@ def fill(current: dict, proposed: dict[DocField, str], replace: set[DocField]) -
             continue
         changes[HOMEBOX[field]] = float(value) if field == "purchase_price" else value
     return changes
+
+
+class _NotKept(Exception):
+    """Homebox answered the link and does not list it."""
+
+
+def _frozen_link(state: Any, doc_id: int) -> str | None:
+    """The address written to Homebox, kept as it was at approval. None when there is none."""
+    base = state.settings.get().paperless_url
+    return detail_link(base, doc_id) if base else None
 
 
 def has_link(item: dict, url: str) -> bool:
@@ -81,9 +92,15 @@ async def approve(
             raise ApiError(422, "nothing_matched", "Choose an item for at least one line first.")
         got = await state.db.fetchall(
             "UPDATE receipts SET state = 'saving', revision = revision + 1, request_id = ?, "
-            "approved_at = ?, problem = NULL, attempts = 0 "
+            "approved_at = ?, link_url = ?, problem = NULL, attempts = 0 "
             "WHERE id = ? AND revision = ? AND state = 'ready' RETURNING id",
-            (request_id, utcnow(), receipt_id, revision),
+            (
+                request_id,
+                utcnow(),
+                _frozen_link(state, row["doc_id"]),
+                receipt_id,
+                revision,
+            ),
         )
         if not got:
             raise ApiError(409, "stale", "This receipt changed. Reload and try again.")
@@ -134,7 +151,9 @@ async def save_receipt(state: Any, receipt_id: str) -> None:
                 return await _stalled(db, receipt_id)  # Homebox could not be asked
             return await _end(db, receipt_id, NO_ACCESS)
         result = MatchResult.model_validate_json(row["result"])
-        url = detail_link(state.settings.get().paperless_url or "", row["doc_id"])
+        url = row["link_url"] or detail_link(  # older rows have none: the current address
+            state.settings.get().paperless_url or "", row["doc_id"]
+        )
         title = row["title"].strip()
         kind = KIND[result.kind]
         rows = await db.fetchall(
@@ -163,10 +182,14 @@ async def save_receipt(state: Any, receipt_id: str) -> None:
                 if line["linked_at"] is None:
                     if not has_link(current, url):
                         await client.attach_link(item_id, title, url, kind)
+                        if not has_link(await client.item(item_id), url):
+                            raise _NotKept
                     await db.execute(
                         "UPDATE receipt_lines SET linked_at = ? WHERE id = ?",
                         (utcnow(), line["id"]),
                     )
+            except _NotKept:
+                problem = LINK_NOT_KEPT
             except HomeboxNotFound:
                 problem = ITEM_GONE
             except HomeboxUnavailable:

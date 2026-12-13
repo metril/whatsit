@@ -39,8 +39,8 @@ async def own_receipt(db: Any, user: User, receipt_id: str) -> Any:
     return row
 
 
-def _link(state: Any, doc_id: int) -> str:
-    return detail_link(state.settings.get().paperless_url or "", doc_id)
+def _link(state: Any, row: Any) -> str:
+    return detail_link(state.settings.get().paperless_url or "", row["doc_id"])
 
 
 async def receipt_list(state: Any, user: User) -> ReceiptList:
@@ -72,7 +72,7 @@ def _head(state: Any, row: Any) -> dict[str, Any]:
         "title": row["title"],
         "created": row["created"],
         "sender": row["sender"],
-        "link": _link(state, row["doc_id"]),
+        "link": _link(state, row),
         "state": row["state"],
         "revision": row["revision"],
         "problem": row["problem"],

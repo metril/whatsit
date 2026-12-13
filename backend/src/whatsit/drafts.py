@@ -31,12 +31,13 @@ log = logging.getLogger(__name__)
 FIELDS = ("name", "description", "manufacturer", "model_number", "serial_number", "size", "notes")
 IDENTITY = ("name", "manufacturer", "model_number", "serial_number", "size")  # edit: check again
 __all__ = ["BLOCKERS", "is_sure"]  # the rule lives in sessions.py; the saver cannot reach this file
-CAN_UNDO = (
+CAN_UNDO_WHERE = (
     "(d.state = 'saved' AND d.undone_at IS NULL AND d.target_id IS NULL "
     "AND d.saved_item IS NOT NULL AND EXISTS (SELECT 1 FROM save_steps s WHERE s.draft_id = d.id "
     "AND s.step = 'create' AND s.outcome = 'done') AND NOT EXISTS (SELECT 1 FROM photos p "
-    "WHERE p.group_id = d.group_id AND p.purged_at IS NOT NULL)) AS can_undo"
+    "WHERE p.group_id = d.group_id AND p.purged_at IS NOT NULL))"
 )
+CAN_UNDO = f"{CAN_UNDO_WHERE} AS can_undo"
 CODES = (
     "(SELECT json_group_array(t) FROM (SELECT j.value ->> 'text' AS t FROM photos p, "
     "json_each(p.codes) j WHERE p.group_id = d.group_id AND p.deleted_at IS NULL "

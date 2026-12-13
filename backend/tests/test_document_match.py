@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -12,7 +13,7 @@ from jobs_kit import Fake
 
 from whatsit.ai.types import AiError, Pause
 from whatsit.db import utcnow
-from whatsit.documents.match import match_receipt
+from whatsit.documents.match import AI_WAITS, match_receipt
 from whatsit.documents.proposals import proposals
 from whatsit.documents.schema import MatchResult
 from whatsit.paperless_client import REFUSED
@@ -486,3 +487,172 @@ async def test_the_round_stops_when_ai_is_paused(world):
     await world.app.state.documents.drain()
     assert len(calls) == 1
     assert [(await world.row(r))["state"] for r in rids] == ["queued"] * 3
+
+
+async def _hanging(world):
+    """An AI call that waits until released; `entered` is set once the call is under way."""
+    entered, release = asyncio.Event(), asyncio.Event()
+    real = world.app.state.ai.generate
+
+    async def hang(*args, **kw):
+        entered.set()
+        await release.wait()
+        return await real(*args, **kw)
+
+    world.app.state.ai.generate = hang
+    return entered, release
+
+
+async def test_checking_stays_true_until_matching_done(world):
+    world.item("Bosch drill")
+    await world.receipt()
+    world.ai(match_reply(match_line("Drill", "i1")))
+    entered, release = await _hanging(world)
+    checker = world.app.state.documents
+    task = asyncio.create_task(checker.drain())
+    await asyncio.wait_for(entered.wait(), 5)
+    assert checker.checking(world.user.id)  # the checks are over, matching is not
+    release.set()
+    await task
+    assert not checker.checking(world.user.id)
+
+
+async def test_checking_ends_when_the_round_fails(world):
+    world.ai(match_reply())
+    checker = world.app.state.documents
+
+    async def boom():
+        raise RuntimeError("x")
+
+    checker._match = boom
+    with pytest.raises(RuntimeError):
+        await checker.drain()
+    assert not checker.checking(world.user.id)
+
+
+async def test_resume_runs_before_match(world):
+    order = []
+    checker = world.app.state.documents
+
+    async def resume():
+        order.append("resume")
+
+    async def match():
+        order.append("match")
+
+    checker._resume, checker._match = resume, match
+    await checker.drain()
+    assert order == ["resume", "match"]
+
+
+async def test_auth_error_ends_round_after_one_call(world):
+    world.item("Bosch drill")
+    await world.client.put(
+        "/api/v1/documents/choices",
+        json={"collection_id": world.cid, "tag_ids": [], "type_ids": [7]},
+    )
+    rids = [await world.receipt() for _ in range(3)]
+    world.ai(match_reply())
+    calls = []
+
+    async def auth(*args, **kw):
+        calls.append(1)
+        raise AiError("auth")
+
+    world.app.state.ai.generate = auth
+    await world.app.state.documents.drain()
+    assert len(calls) == 1
+    rows = [await world.row(r) for r in rids]
+    assert [r["state"] for r in rows] == ["queued"] * 3 and all(r["attempts"] == 0 for r in rows)
+
+
+async def test_refused_during_match_ignored_after_reconnect(world):
+    rid = await world.receipt()
+    world.ai(match_reply())
+    real = world.paperless.users.copy()
+    world.paperless.users.clear()  # the token the match uses is refused ...
+    from whatsit.documents import match as match_module
+
+    original = match_module.Paperless.document
+
+    async def reconnect_first(self, doc_id):
+        try:
+            return await original(self, doc_id)
+        finally:
+            await world.app.state.db.execute(  # ... but the person has connected a new one since
+                "UPDATE users SET paperless_token = ? WHERE id = ?",
+                (world.app.state.box.encrypt("pl-new"), world.user.id),
+            )
+            world.paperless.users.update(real)
+
+    match_module.Paperless.document = reconnect_first
+    try:
+        await match_receipt(world.app.state, rid)
+    finally:
+        match_module.Paperless.document = original
+    choice = await world.app.state.db.fetchone("SELECT problem FROM document_choices")
+    assert choice["problem"] is None
+
+
+async def test_cancel_during_the_ai_call_requeues(world):
+    world.item("Bosch drill")
+    rid = await world.receipt()
+    world.ai(match_reply(match_line("Drill", "i1")))
+    entered, _ = await _hanging(world)
+    task = asyncio.create_task(match_receipt(world.app.state, rid))
+    await asyncio.wait_for(entered.wait(), 5)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    row = await world.row(rid)
+    assert (row["state"], row["attempts"]) == ("queued", 0)
+
+
+async def test_dismiss_during_the_ai_call_keeps_it_dismissed(world):
+    world.item("Bosch drill")
+    rid = await world.receipt()
+    world.ai(match_reply(match_line("Drill", "i1")))
+    entered, release = await _hanging(world)
+    task = asyncio.create_task(match_receipt(world.app.state, rid))
+    await asyncio.wait_for(entered.wait(), 5)
+    await world.app.state.db.execute("UPDATE receipts SET state = 'dismissed' WHERE id = ?", (rid,))
+    release.set()
+    await task
+    assert (await world.row(rid))["state"] == "dismissed" and await world.lines(rid) == []
+
+
+@pytest.mark.parametrize("kind", ["unsupported", "rate_limit", "credit", "connection"])
+async def test_waits_requeue_without_an_attempt(world, kind):
+    world.item("Bosch drill")
+    rid = await world.receipt()
+    world.ai(match_reply())
+
+    async def waits(*args, **kw):
+        raise AiError(kind)
+
+    world.app.state.ai.generate = waits
+    assert await match_receipt(world.app.state, rid) == AI_WAITS
+    row = await world.row(rid)
+    assert (row["state"], row["attempts"]) == ("queued", 0)
+
+
+async def test_rejected_counts_an_attempt(world):
+    world.item("Bosch drill")
+    rid = await world.receipt()
+    world.ai(match_reply())
+
+    async def rejected(*args, **kw):
+        raise AiError("rejected")
+
+    world.app.state.ai.generate = rejected
+    await match_receipt(world.app.state, rid)
+    row = await world.row(rid)
+    assert (row["state"], row["attempts"]) == ("queued", 1)
+
+
+async def test_homebox_error_while_matching_queues_without_an_attempt(world):
+    rid = await world.receipt()
+    provider = world.ai(match_reply())
+    world.hb.forced = httpx.Response(503)
+    await match_receipt(world.app.state, rid)
+    row = await world.row(rid)
+    assert (row["state"], row["attempts"]) == ("queued", 0) and provider.calls == 0

@@ -69,6 +69,7 @@ export function Receipt() {
 
   const gone = q.error instanceof ApiError && q.error.status === 404;
   const matched = r?.lines.filter((l) => l.item).length ?? 0;
+  const linked = r?.lines.filter((l) => l.state === "saved").length ?? 0;
   const failedLines = r?.lines.some((l) => l.state === "failed") ?? false;
   const editable = r?.state === "ready";
   const working = r ? WORKING[r.state] : undefined;
@@ -138,7 +139,13 @@ export function Receipt() {
       )}
       {asking && (
         <Dialog title="Not for any item?" onClose={() => setAsking(false)}>
-          <p>This document leaves your list. Nothing is written to Homebox.</p>
+          {linked === 0 ? (
+            <p>This document leaves your list. Nothing is written to Homebox.</p>
+          ) : (
+            <p>
+              {linked} {linked === 1 ? "line is" : "lines are"} already linked in Homebox and {linked === 1 ? "stays" : "stay"} linked. Nothing more is written.
+            </p>
+          )}
           <div className="dialog-actions">
             <Button data-autofocus onClick={() => setAsking(false)}>Cancel</Button>
             <Button variant="danger" onClick={() => void doDismiss()}>Not for any item</Button>

@@ -96,7 +96,8 @@ export function fakeDocs(rs: DocReceipt[] = []): FakeDocs {
       if (f.listFails) return err({ status: 500, code: "server_error", message: "The list is unavailable." });
       return HttpResponse.json({ receipts: f.receipts.map((r) => summary(r)), checking: f.checking, problem: null });
     }),
-    http.get(`${base}/:rid`, ({ params }) => {
+    http.get(`${base}/:rid`, async ({ params, request }) => {
+      await note(request, "get");
       const r = f.receipts.find((x) => x.id === params.rid);
       return r ? HttpResponse.json(structuredClone(r)) : err({ status: 404, code: "not_found", message: "Not found" });
     }),

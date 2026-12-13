@@ -40,6 +40,20 @@ describe("the undo dialog", () => {
     expect(onUndone).toHaveBeenCalled();
   });
 
+  it("an unfinished undo says so and refreshes the list", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.post("/api/v1/drafts/:did/undo", () =>
+        HttpResponse.json({ error: { code: "undo_incomplete", message: "Taken out of Homebox. Its photos are kept here." } }, { status: 409 }),
+      ),
+    );
+    const onUndone = vi.fn();
+    render(<AutoSavedList drafts={[draft("g", "Hammer", { state: "saved", auto: true, can_undo: true })]} onUndone={onUndone} />);
+    await user.click(screen.getByRole("button", { name: "Undo Hammer" }));
+    expect(await screen.findByText("Taken out of Homebox. Its photos are kept here.")).toBeInTheDocument();
+    expect(onUndone).toHaveBeenCalled();
+  });
+
   it("shows plain text only", () => {
     render(<UndoDialog name="X" changes={[{ field: "name", saved: "<b>a</b>", now: null }]} busy={false} onDelete={() => {}} onKeep={() => {}} />);
     expect(screen.getByText(/<b>a<\/b>/)).toBeInTheDocument();

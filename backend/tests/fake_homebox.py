@@ -47,6 +47,9 @@ class FakeHomebox:
         self.drop_create = False  # time out on a create without making the place
         self.lose_answer = False  # do any write, then time out
         self.fail_after_write = False  # do any write, then answer 503
+        self.drop_next_attachment = False  # answer the next attachment 201 but keep nothing
+        self.drop_all_attachments = False  # ... and every one after it
+        self.drop_next_link = False  # the same for the next link
         self.upload_limit: int | None = None  # attachments bigger than this get 413
         self.tags: dict[str, list[dict]] = {}  # collection id -> [{"id", "name"}]
         self.items: dict[str, dict[str, dict]] = {}  # collection id -> id -> item (GET shape)
@@ -229,6 +232,9 @@ class FakeHomebox:
             if rest[1:] == ["attachments", "external"] and request.method == "POST":
                 body = json.loads(request.content)
                 self.links.append({"item": rest[0], **body})
+                if self.drop_next_link:
+                    self.drop_next_link = False
+                    return await self._after_write(httpx.Response(201, json=item))
                 item.setdefault("attachments", []).append({
                     "id": new_id(), "title": body["title"], "path": body["external_id"],
                     "mimeType": "link/url", "type": body["attachment_type"], "primary": False,
@@ -316,6 +322,9 @@ class FakeHomebox:
         self.uploads.append(
             {"content_type": request.headers.get("content-type", ""), "raw": raw, **names}
         )
+        if self.drop_next_attachment or self.drop_all_attachments:  # like 0.27.1 under load
+            self.drop_next_attachment = False
+            return await self._after_write(httpx.Response(201, json=item))
         item["attachments"].append(
             {"id": new_id(), "title": names.get("name"), "primary": names.get("primary") == "true"}
         )

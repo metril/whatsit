@@ -2,6 +2,8 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { docPoll } from "../api/query.ts";
+import { http, HttpResponse } from "msw";
+import { server } from "../test/server.ts";
 import { fakeBackend } from "../test/backend.ts";
 import { choices, fakeDocs, line, receipt, RID } from "../test/documents.ts";
 import { renderApp } from "../test/utils.tsx";
@@ -81,5 +83,25 @@ describe("the documents page", () => {
     renderApp("/documents");
     expect(await screen.findByText("The monthly AI limit is reached.")).toBeInTheDocument();
     expect(screen.getByText("Homebox didn't answer.")).toBeInTheDocument();
+  });
+
+  it("polls at docPoll.ms while checking is true, and stops when it is false", async () => {
+    docPoll.ms = 40;
+    const f = fakeDocs([receipt()]);
+    f.checking = true;
+    let reads = 0;
+    server.use(
+      http.get("/api/v1/documents", () => {
+        reads++;
+        return HttpResponse.json({ receipts: [], checking: f.checking, problem: null });
+      }),
+    );
+    renderApp("/documents");
+    await waitFor(() => expect(reads).toBeGreaterThanOrEqual(3));
+    f.checking = false;
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Checking…" })).not.toBeInTheDocument());
+    const settled = reads;
+    await new Promise((r) => setTimeout(r, 200));
+    expect(reads - settled).toBeLessThanOrEqual(1);
   });
 });

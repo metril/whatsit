@@ -1,13 +1,20 @@
 """Photo clean-up: files go a set time after a session was saved, never before."""
 
+import json
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from conftest import login_as, new_client
 from pictures import jpeg
 from shoot import add_draft, make_group, pictures_done, put_photo, shoot_one
 
-from whatsit.cleanup import Cleaner
+from whatsit.cleanup import GUARD, Cleaner
 from whatsit.db import utcnow
+from whatsit.errors import ApiError
+from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable, NewItem
+from whatsit.saving import snapshot
+from whatsit.sessions import find_draft, find_photo
+from whatsit.undo import undo
 
 
 def cleaner(hb, days_later: float = 0) -> Cleaner:
@@ -261,3 +268,263 @@ async def test_deleted_then_purged_photo_says_so_neutrally(hb):
     assert r.status_code == 410 and "Homebox" not in r.json()["error"]["message"]
     r = await hb.client.post(f"/api/v1/photos/{pid}/restore")
     assert r.status_code == 410 and "Homebox" not in r.json()["error"]["message"]
+
+
+async def undoable(hb):
+    """A saved session whose draft made an item in Homebox: (photo id, draft id, item id)."""
+    _, _, pid, did = await saved_session(hb)
+    db = hb.app.state.db
+    client = await hb.app.state.memberships.client(hb.user, hb.collection)
+    place = hb.fake.place("Shed")
+    hb.fake.trees[hb.collection].append(place)
+    item_id = await client.create_item(NewItem("Hammer", "", 1, place["id"], "", "", []))
+    now = utcnow()
+    await db.execute(
+        "UPDATE drafts SET homebox_id = ?, saved_item = ?, saved_at = ? WHERE id = ?",
+        (item_id, json.dumps(snapshot(await client.item(item_id))), now, did),
+    )
+    await db.execute(
+        "INSERT INTO save_steps (draft_id, step, outcome, finished_at) "
+        "VALUES (?, 'create', 'done', ?)",
+        (did, now),
+    )
+    return pid, did, item_id
+
+
+async def take_back(hb, did, *, anyway=False):
+    row = await find_draft(hb.app.state.db, did)
+    return await undo(hb.app.state.db, hb.app.state.memberships, row, row.revision, anyway, hb.user)
+
+
+async def test_cleanup_during_undo_keeps_photos(hb, monkeypatch):
+    pid, did, _ = await undoable(hb)
+    real = HomeboxClient.delete_item
+    swept = []
+
+    async def sweeping(self, item_id):
+        swept.append(await cleaner(hb, 31).sweep())
+        return await real(self, item_id)
+
+    monkeypatch.setattr(HomeboxClient, "delete_item", sweeping)
+    out = await take_back(hb, did)
+    assert swept == [0] and out.state == "ready"
+    assert len(on_disk(hb, pid)) == 3 and not await purged(hb, pid)
+    row = await hb.app.state.db.fetchone("SELECT undoing_at FROM drafts WHERE id = ?", (did,))
+    assert row["undoing_at"] is None
+
+
+async def test_undo_after_purge_claim_is_refused_and_item_kept(hb):
+    _, did, item_id = await undoable(hb)
+    assert await cleaner(hb, 31).sweep() == 1
+    hb.fake.calls.clear()
+    with pytest.raises(ApiError) as e:
+        await take_back(hb, did)
+    assert (e.value.status, e.value.code) == (422, "cannot_undo")
+    assert [c for c in hb.fake.calls if c[0] == "DELETE"] == []
+    assert item_id in hb.fake.items[hb.collection]
+
+
+async def test_purge_skips_guarded_rows_files_stay(hb):
+    pid, did, _ = await undoable(hb)
+    db = hb.app.state.db
+    store = hb.app.state.photos
+    guard = GUARD
+    row = await find_photo(db, pid)
+    await db.execute("UPDATE drafts SET undoing_at = ? WHERE id = ?", (utcnow(), did))
+    await store.purge([row], guard=guard)
+    assert not await purged(hb, pid) and len(on_disk(hb, pid)) == 3
+    await db.execute("UPDATE drafts SET undoing_at = NULL WHERE id = ?", (did,))
+    await store.purge([row], guard=guard)
+    assert await purged(hb, pid) and on_disk(hb, pid) == []
+
+
+async def test_failed_undo_releases_claim(hb):
+    pid, did, item_id = await undoable(hb)
+    hb.fake.items[hb.collection][item_id]["name"] = "Mallet"
+    with pytest.raises(ApiError) as e:
+        await take_back(hb, did)
+    assert (e.value.status, e.value.code) == (409, "item_changed")
+    row = await hb.app.state.db.fetchone("SELECT undoing_at FROM drafts WHERE id = ?", (did,))
+    assert row["undoing_at"] is None
+    assert await cleaner(hb, 31).sweep() == 1 and await purged(hb, pid)
+
+
+async def test_sweep_between_precheck_and_claim_refuses_undo(hb, monkeypatch):
+    pid, did, item_id = await undoable(hb)
+    db = hb.app.state.db
+    real = type(db).fetchone
+    swept = []
+
+    async def racing(self, sql, params=()):
+        if sql.startswith("UPDATE drafts AS d SET undoing_at") and not swept:
+            swept.append(await cleaner(hb, 31).sweep())
+        return await real(self, sql, params)
+
+    monkeypatch.setattr(type(db), "fetchone", racing)
+    with pytest.raises(ApiError) as e:
+        await take_back(hb, did)
+    assert swept == [1] and (e.value.status, e.value.code) == (422, "cannot_undo")
+    assert [c for c in hb.fake.calls if c[0] == "DELETE"] == []
+    assert item_id in hb.fake.items[hb.collection]
+
+
+async def test_two_undos_at_once_one_wins(hb, monkeypatch):
+    _, did, _ = await undoable(hb)
+    real = HomeboxClient.delete_item
+    second = []
+
+    async def second_one(self, item_id):
+        with pytest.raises(ApiError) as e:
+            await take_back(hb, did)
+        second.append(e.value)
+        return await real(self, item_id)
+
+    monkeypatch.setattr(HomeboxClient, "delete_item", second_one)
+    hb.fake.calls.clear()
+    await take_back(hb, did)
+    assert len([c for c in hb.fake.calls if c[0] == "DELETE"]) == 1
+    assert (second[0].status, second[0].code) == (409, "undo_running")
+    assert "being taken back" in second[0].message
+
+
+async def test_lost_final_update_keeps_the_claim_so_photos_stay(hb, monkeypatch):
+    pid, did, _ = await undoable(hb)
+    real = HomeboxClient.delete_item
+
+    async def then_moved(self, item_id):
+        await real(self, item_id)
+        await hb.app.state.db.execute("UPDATE drafts SET state = 'skipped' WHERE id = ?", (did,))
+
+    monkeypatch.setattr(HomeboxClient, "delete_item", then_moved)
+    with pytest.raises(ApiError) as e:
+        await take_back(hb, did)
+    assert e.value.code == "undo_incomplete"
+    assert await cleaner(hb, 31).sweep() == 0 and not await purged(hb, pid)
+
+
+async def test_unfinished_undo_keeps_its_claim_across_a_restart(hb, make_client):
+    pid, did, _ = await undoable(hb)
+    db = hb.app.state.db
+    await db.execute(
+        "UPDATE drafts SET state = 'skipped', undoing_at = ? WHERE id = ?", (utcnow(), did)
+    )
+    app, _ = await make_client()  # a restart
+    row = await app.state.db.fetchone("SELECT undoing_at FROM drafts WHERE id = ?", (did,))
+    assert row["undoing_at"] is not None
+    assert (
+        await Cleaner(app.state, clock=lambda: datetime.now(UTC) + timedelta(days=31)).sweep() == 0
+    )
+    assert len(on_disk(hb, pid)) == 3
+
+
+LONG_AGO = "2020-01-01T00:00:00.000000Z"
+
+
+async def claimed_long_ago(hb):
+    """A crash after the delete: the item is gone, the draft is still saved and claimed."""
+    pid, did, item_id = await undoable(hb)
+    await hb.app.state.db.execute("UPDATE drafts SET undoing_at = ? WHERE id = ?", (LONG_AGO, did))
+    return pid, did, item_id
+
+
+async def test_crash_after_delete_then_restart_keeps_photos_and_retry_finishes(hb, make_client):
+    pid, did, item_id = await claimed_long_ago(hb)
+    del hb.fake.items[hb.collection][item_id]
+    app, _ = await make_client()  # a restart
+    row = await app.state.db.fetchone("SELECT undoing_at FROM drafts WHERE id = ?", (did,))
+    assert row["undoing_at"] == LONG_AGO
+    later = datetime.now(UTC) + timedelta(days=400)
+    assert await Cleaner(app.state, clock=lambda: later).sweep() == 0
+    assert len(on_disk(hb, pid)) == 3 and not await purged(hb, pid)
+    with pytest.raises(ApiError) as e:
+        await take_back(hb, did)
+    assert (e.value.code, e.value.message) == (
+        "undo_incomplete",
+        "Taken out of Homebox. Its photos are kept here.",
+    )
+    row = await app.state.db.fetchone("SELECT state, undoing_at FROM drafts WHERE id = ?", (did,))
+    assert (row["state"], row["undoing_at"]) == ("ready", None)
+    assert not await purged(hb, pid)
+
+
+async def test_takeover_undoes_normally_when_the_item_exists(hb):
+    _, did, item_id = await claimed_long_ago(hb)
+    hb.fake.calls.clear()
+    out = await take_back(hb, did)
+    assert out.state == "ready"
+    assert len([c for c in hb.fake.calls if c[0] == "DELETE"]) == 1
+    assert item_id not in hb.fake.items[hb.collection]
+
+
+async def test_fresh_claim_is_not_taken_over(hb):
+    _, did, item_id = await undoable(hb)
+    await hb.app.state.db.execute("UPDATE drafts SET undoing_at = ?", (utcnow(),))
+    hb.fake.calls.clear()
+    with pytest.raises(ApiError) as e:
+        await take_back(hb, did)
+    assert (e.value.status, e.value.code) == (409, "undo_running")
+    assert [c for c in hb.fake.calls if c[0] == "DELETE"] == []
+    assert item_id in hb.fake.items[hb.collection]
+
+
+async def test_takeover_that_cannot_read_homebox_keeps_the_claim(hb, monkeypatch):
+    pid, did, _ = await claimed_long_ago(hb)
+
+    async def down(self, item_id):
+        raise HomeboxUnavailable("down")
+
+    monkeypatch.setattr(HomeboxClient, "item", down)
+    with pytest.raises(ApiError) as e:
+        await take_back(hb, did)
+    assert e.value.status == 503
+    row = await hb.app.state.db.fetchone("SELECT undoing_at FROM drafts WHERE id = ?", (did,))
+    assert row["undoing_at"] is not None
+    assert await cleaner(hb, 400).sweep() == 0
+
+
+async def test_takeover_that_finds_the_item_changed_gives_back_its_claim(hb):
+    _, did, item_id = await claimed_long_ago(hb)
+    hb.fake.items[hb.collection][item_id]["name"] = "Mallet"
+    with pytest.raises(ApiError) as e:
+        await take_back(hb, did)
+    assert (e.value.status, e.value.code) == (409, "item_changed")
+    row = await hb.app.state.db.fetchone("SELECT undoing_at FROM drafts WHERE id = ?", (did,))
+    assert row["undoing_at"] is None
+
+
+async def test_delete_that_timed_out_after_it_went_through_keeps_its_claim(hb, monkeypatch):
+    from whatsit.homebox_client import HomeboxUnavailable
+
+    pid, did, item_id = await undoable(hb)
+    real = HomeboxClient.delete_item
+
+    async def lost_answer(self, item):
+        await real(self, item)
+        raise HomeboxUnavailable("timeout", maybe_done=True)
+
+    monkeypatch.setattr(HomeboxClient, "delete_item", lost_answer)
+    with pytest.raises(ApiError):
+        await take_back(hb, did)
+    row = await hb.app.state.db.fetchone(
+        "SELECT state, undoing_at FROM drafts WHERE id = ?", (did,)
+    )
+    assert row["state"] == "saved" and row["undoing_at"] is not None
+    assert await cleaner(hb, 31).sweep() == 0 and not await purged(hb, pid)
+
+
+async def test_final_undo_statements_land_together_or_not_at_all(hb):
+    _, did, _ = await undoable(hb)
+    db = hb.app.state.db
+    await db.execute(
+        "INSERT INTO labels (id, draft_id, session_id, state, created_at) "
+        "SELECT 'l1', id, session_id, 'ready', 'now' FROM drafts WHERE id = ?",
+        (did,),
+    )
+    await db.execute(
+        "CREATE TRIGGER nope BEFORE DELETE ON labels BEGIN SELECT RAISE(ABORT, 'no'); END"
+    )
+    with pytest.raises(Exception):  # noqa: B017
+        await take_back(hb, did)
+    row = await db.fetchone("SELECT state FROM drafts WHERE id = ?", (did,))
+    assert row["state"] == "saved"
+    assert await db.fetchone("SELECT 1 FROM save_steps WHERE draft_id = ?", (did,)) is not None

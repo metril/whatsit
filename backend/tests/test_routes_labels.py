@@ -316,3 +316,53 @@ async def test_new_labelmaker_address_never_gets_the_saved_key(hb):
     assert (r.status_code, r.json()["error"]["code"]) == (422, "labelmaker_off")
     assert seen == []
     await admin.aclose()
+
+
+async def old_item(hb, sid):
+    """A saved draft aimed at an item Homebox already has, with no asset id noted: (draft, item)."""
+    from whatsit.homebox_client import NewItem
+
+    did = await saved_item(hb, sid, target=new_id())
+    client = await hb.app.state.memberships.client(hb.user, hb.collection)
+    place = hb.fake.place("Shed")
+    hb.fake.trees[hb.collection].append(place)
+    item_id = await client.create_item(NewItem("Old", "", 1, place["id"], "", "", []))
+    await hb.app.state.db.execute(
+        "UPDATE drafts SET homebox_id = ?, asset_id = NULL WHERE id = ?", (item_id, did)
+    )
+    return did, item_id
+
+
+def item_reads(hb, item_id):
+    return [c for c in hb.fake.calls if c[0] == "GET" and item_id in c[1]]
+
+
+async def noted(hb, did):
+    row = await hb.app.state.db.fetchone("SELECT asset_id FROM drafts WHERE id = ?", (did,))
+    return row["asset_id"]
+
+
+async def test_opening_labels_reads_an_old_items_asset_id_once(hb):
+    await connect_labelmaker(hb)
+    await own_jobs(hb)
+    sid = await start(hb.client, hb.collection)
+    did, item_id = await old_item(hb, sid)
+    await make(hb, sid)
+    assert await noted(hb, did) not in (None, "") and len(item_reads(hb, item_id)) == 1
+    await make(hb, sid)
+    assert len(item_reads(hb, item_id)) == 1
+
+
+async def test_ticking_a_waiting_label_reads_its_asset_id(hb):
+    await connect_labelmaker(hb)
+    await own_jobs(hb)
+    sid = await start(hb.client, hb.collection)
+    did, item_id = await old_item(hb, sid)
+    (label,) = (await make(hb, sid))["labels"]
+    await hb.app.state.db.execute("UPDATE drafts SET asset_id = NULL WHERE id = ?", (did,))
+    hb.fake.calls.clear()
+    r = await hb.client.put(
+        f"/api/v1/labels/{label['id']}/pick", json={"revision": label["revision"], "on": True}
+    )
+    assert r.status_code == 200, r.text
+    assert await noted(hb, did) not in (None, "") and len(item_reads(hb, item_id)) == 1

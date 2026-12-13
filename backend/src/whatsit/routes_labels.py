@@ -15,6 +15,7 @@ from whatsit.crops import crop_of
 from whatsit.errors import ApiError
 from whatsit.labelmaker_client import LabelMaker, LabelMakerError
 from whatsit.labels import design
+from whatsit.labels.assets import fill_asset_ids
 from whatsit.labels.design import LabelRow, find_label, session_labels, want_labels
 from whatsit.labels.printing import as_print, print_labels, refresh
 from whatsit.schemas import (
@@ -160,6 +161,7 @@ async def make_labels(sid: UUID, request: Request, user: CurrentUser) -> LabelsO
     session = await require_session(request, sid, user)
     _needs_labelmaker(request)
     state = request.app.state
+    await fill_asset_ids(state, user, session.id)
     await want_labels(state.db, state.jobs, session.id, user, state=state)
     return await _all(request, session)
 
@@ -199,6 +201,8 @@ async def pick_label(lid: UUID, body: PickIn, request: Request, user: CurrentUse
     if body.on and label.state == "waiting":
         _needs_labelmaker(request)
     state = request.app.state
+    if body.on and label.state == "waiting":
+        await fill_asset_ids(state, user, label.session_id, [label.draft_id])
     row = await design.pick(state.db, state.jobs, label, body.revision, body.on, user)
     return await _view_one(request, row)
 

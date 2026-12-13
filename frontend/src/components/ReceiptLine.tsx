@@ -1,13 +1,12 @@
 import { useId, useRef, useState } from "react";
 import { api } from "../api/client.ts";
-import type { DocField, DocLine, DocProposal } from "../api/types.ts";
-import { FIELD_NAMES } from "../lib/docFields.ts";
+import type { DocField, DocLine } from "../api/types.ts";
+import { FIELD_NAMES, shownValue } from "../lib/docFields.ts";
 import { dollars } from "../lib/money.ts";
 import { Button } from "./Button.tsx";
 import { ItemPicker } from "./ItemPicker.tsx";
 
 
-const shown = (p: DocProposal) => (p.field === "purchase_price" && Number.isFinite(Number(p.value)) ? dollars(Number(p.value)) : p.value);
 
 /** One line of a receipt: what it says, the item it was matched to, and what would be filled in. */
 export function ReceiptLine({
@@ -76,10 +75,10 @@ export function ReceiptLine({
         <ul className="rline-fill" aria-label="What would be filled in">
           {line.proposals.map((p, i) => (
             <li key={p.field}>
-              <span>{FIELD_NAMES[p.field]}: {shown(p)}</span>
+              <span>{FIELD_NAMES[p.field]}: {shownValue(p.field, p.value)}</span>
               {p.current !== null && (
                 <span className="rline-now">
-                  <span className="muted">Now: {p.current} · </span>
+                  <span className="muted">Now: {shownValue(p.field, p.current)} · </span>
                   {editable ? (
                     <span className="check">
                       <input

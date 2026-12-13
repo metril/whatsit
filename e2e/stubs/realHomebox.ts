@@ -30,6 +30,8 @@ export interface RealHomebox {
   newKey: (who: RealPerson) => Promise<RealPerson>;
   /** Deletes a person's key, as they would in Homebox. */
   deleteKey: (who: RealPerson) => Promise<void>;
+  /** What the Homebox container has logged, for a test report. */
+  logs: () => Promise<string>;
   stop: () => Promise<void>;
 }
 
@@ -113,6 +115,10 @@ export async function startRealHomebox(): Promise<RealHomebox> {
       deleteKey: async (who) => {
         const r = await fetch(`${url}/api/v1/users/self/api-keys/${who.keyId}`, { method: "DELETE", headers: { authorization: who.bearer } });
         if (!r.ok) throw new Error(`Homebox did not delete the key: ${r.status}`);
+      },
+      logs: async () => {
+        const out = await docker("logs", name);
+        return out.stdout + out.stderr;
       },
       stop,
     };

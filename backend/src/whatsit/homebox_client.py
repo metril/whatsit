@@ -6,6 +6,7 @@ lives in services.send; this adds Homebox's rules: bearer key, `X-Tenant`, and e
 
 import asyncio
 import logging
+import weakref
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -24,6 +25,12 @@ MAX_PHOTO_BYTES = 30_000_000
 TREE_LEVELS = 11  # Homebox's tree stops here, so nothing below can be seen
 _NO_TENANT = ("/v1/groups/all", "/v1/users/self")
 _WRITES = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def asset_of(item: dict) -> str | None:
+    """The asset id Homebox gave an item; none when it has none yet (`""`, `000-000`)."""
+    asset = item.get("assetId")
+    return asset if isinstance(asset, str) and asset not in ("", "000-000") else None
 
 
 class HomeboxError(Exception):
@@ -141,6 +148,21 @@ def _is_image(data: bytes) -> bool:
         or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
         or head[4:8] == b"ftyp"
     )
+
+
+_UPLOAD_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _upload_lock() -> asyncio.Lock:
+    """Homebox 0.27.1 answers 201 and keeps nothing for about half of the attachments that
+    overlap, so this process sends them one at a time."""
+    loop = asyncio.get_running_loop()
+    lock = _UPLOAD_LOCKS.get(loop)
+    if lock is None:
+        lock = _UPLOAD_LOCKS[loop] = asyncio.Lock()
+    return lock
 
 
 def attachment_names(item: dict) -> set[str]:
@@ -561,25 +583,27 @@ class HomeboxClient:
             ) from None
 
     async def attach_photo(self, item_id: str, name: str, jpeg: bytes, *, primary: bool) -> None:
-        await self.request(
-            "POST",
-            f"/v1/entities/{uuid_text(item_id)}/attachments",
-            files={"file": (name, jpeg, "image/jpeg")},
-            data={"name": name, "type": "photo", "primary": "true" if primary else "false"},
-            timeout=60.0,
-        )
+        async with _upload_lock():
+            await self.request(
+                "POST",
+                f"/v1/entities/{uuid_text(item_id)}/attachments",
+                files={"file": (name, jpeg, "image/jpeg")},
+                data={"name": name, "type": "photo", "primary": "true" if primary else "false"},
+                timeout=60.0,
+            )
 
     async def attach_link(self, item_id: str, title: str, url: str, kind: str) -> None:
         """A link to a web page on the item (0.27.1 `/attachments/external`). `kind` is one of
         receipt, warranty, manual or attachment. A lost answer
         is maybe_done: read the item before trying again."""
-        await self.request(
-            "POST",
-            f"/v1/entities/{uuid_text(item_id)}/attachments/external",
-            json={
-                "source_type": "link",
-                "external_id": url,
-                "title": title,
-                "attachment_type": kind,
-            },
-        )
+        async with _upload_lock():
+            await self.request(
+                "POST",
+                f"/v1/entities/{uuid_text(item_id)}/attachments/external",
+                json={
+                    "source_type": "link",
+                    "external_id": url,
+                    "title": title,
+                    "attachment_type": kind,
+                },
+            )

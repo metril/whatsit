@@ -36,8 +36,8 @@ WAITS = ("auth", "credit", "rate_limit", "connection", "unsupported")
 
 
 # What a try says to the round: carry on, leave this person for the rest of the round (they
-# could not be reached, and no attempt was counted), or stop (AI is paused).
-DONE, PERSON_WAITS, AI_PAUSED = "done", "person", "paused"
+# could not be reached, and no attempt was counted), or stop (AI is paused, or can't be asked).
+DONE, PERSON_WAITS, AI_PAUSED, AI_WAITS = "done", "person", "paused", "ai-waits"
 
 
 async def match_receipt(
@@ -87,7 +87,9 @@ async def _match(state: Any, rid: str, user_id: int, collection: str, doc_id: in
         doc = await Paperless(url, state.box.decrypt(row["token"])).document(doc_id)
     except PaperlessRefused:
         await db.execute(
-            "UPDATE document_choices SET problem = ? WHERE user_id = ?", (REFUSED, user_id)
+            "UPDATE document_choices SET problem = ? WHERE user_id = ? AND EXISTS "
+            "(SELECT 1 FROM users WHERE id = ? AND paperless_token = ?)",
+            (REFUSED, user_id, user_id, row["token"]),
         )
         return await _wait(db, rid)
     except PaperlessGone:
@@ -121,8 +123,8 @@ async def _match(state: Any, rid: str, user_id: int, collection: str, doc_id: in
     except AiError as exc:
         if exc.kind in WAITS:
             await _release(db, rid)
-        else:
-            await _release(db, rid, attempt=True, now=exc.kind == "invalid_response")
+            return AI_WAITS  # the AI can't be asked now: the rest would only meet the same answer
+        await _release(db, rid, attempt=True, now=exc.kind == "invalid_response")
         return DONE
     await _store(db, rid, got.value, candidates)
     return DONE

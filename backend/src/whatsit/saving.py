@@ -32,6 +32,7 @@ from whatsit.homebox_client import (
     HomeboxUnavailable,
     NewItem,
     UploadTooLarge,
+    asset_of,
     attachment_names,
 )
 from whatsit.schemas import User
@@ -66,10 +67,16 @@ ITEM_GONE = "This item isn't in Homebox any more. Try again to save it as new."
 TOO_BIG = "This photo is too big for Homebox's upload limit."
 BUG = "Something went wrong saving this. Try again."
 RECONNECT = "Waiting for {name} to reconnect Homebox."
+PHOTO_NOT_KEPT = "Homebox didn't keep {n} photo(s). Try again."
+PHOTO_RECHECK_S = 5  # before a photo Homebox answered but did not list is sent again
+PHOTO_RECHECKS = 2  # sends again before the draft fails
 STILL_PREPARING = "{n} photo was still being prepared and wasn't sent."
 STILL_PREPARING_MANY = "{n} photos were still being prepared and weren't sent."
 TARGET_GONE = "That item isn't in Homebox any more. Choose again or save as new."
 BULK = "sure"  # `approved_how` of a draft approved with "approve every sure draft"
+CHECK_HOMEBOX = (
+    "Check Homebox for {name}: it may already be there. Reopen it and approve again to look for it."
+)
 AUTO = "auto"  # `approved_how` of a draft that auto-save approved
 NOT_SURE = "This is no longer sure. Look at it again."
 QUANTITY_MOVED = "Its quantity was changed in Homebox, so none was added. Check it there."
@@ -180,12 +187,6 @@ def _moment(text: str) -> float:
     return datetime.fromisoformat(text).timestamp()
 
 
-def asset_of(item: dict) -> str | None:
-    """The asset id Homebox gave an item; none when it has none yet (`""`, `000-000`)."""
-    asset = item.get("assetId")
-    return asset if isinstance(asset, str) and asset not in ("", "000-000") else None
-
-
 MAX_NEW_FIELDS = 10  # custom fields added to one item in one save
 MAX_FIELD_VALUE = 255  # Homebox text fields hold this much
 
@@ -224,7 +225,8 @@ class Saver:
         """Claim every approved and every failed draft of the session. A claimed draft is
         `saving`; its photo must still be there. Returns how many were claimed."""
         await self._db.execute(  # counts of an earlier run of trouble must not carry over
-            "DELETE FROM save_steps WHERE step IN ('trouble', 'bug', 'wait') AND draft_id IN "
+            "DELETE FROM save_steps WHERE step IN ('trouble', 'bug', 'wait', 'photo-check') "
+            "AND draft_id IN "
             "(SELECT id FROM drafts WHERE session_id = ? AND state IN ('approved', 'save_failed'))",
             (session_id,),
         )
@@ -506,13 +508,13 @@ class Saver:
         rows = await self._db.fetchall("SELECT * FROM save_steps WHERE draft_id = ?", (did,))
         return {r["step"]: r for r in rows}
 
-    async def _done(self, did: str, step: str) -> None:
+    async def _done(self, did: str, step: str, outcome: str = "done") -> None:
         """The step is finished: recorded, and any trouble before it is behind us."""
         await self._db.execute(
             "INSERT INTO save_steps (draft_id, step, outcome, finished_at) "
-            "VALUES (?, ?, 'done', ?) ON CONFLICT (draft_id, step) DO UPDATE SET "
-            "outcome = 'done', finished_at = excluded.finished_at",
-            (did, step, utcnow()),
+            "VALUES (?, ?, ?, ?) ON CONFLICT (draft_id, step) DO UPDATE SET "
+            "outcome = excluded.outcome, finished_at = excluded.finished_at",
+            (did, step, outcome, utcnow()),
         )
         await self._progress(did)
 
@@ -550,8 +552,8 @@ class Saver:
             await self._wait_for_photos(did)  # raises _Later until they are ready or time is up
         for step, photo_id, kind in plan:
             if step not in (await self._steps(did)):
-                await self._photo(did, item_id, photo_id, kind, step == plan[0][0])
-                await self._done(did, step)
+                sent = await self._photo(did, item_id, photo_id, kind, step == plan[0][0])
+                await self._done(did, step, "done" if sent else "skipped")
         await self._placed(did, item_id)  # the group may have moved meanwhile
         await self._finish(did, item_id, waiting)
 
@@ -569,8 +571,8 @@ class Saver:
             await self._wait_for_photos(did)
         for step, photo_id, kind in plan:
             if step not in (await self._steps(did)):
-                await self._photo(did, item_id, photo_id, kind, False)
-                await self._done(did, step)
+                sent = await self._photo(did, item_id, photo_id, kind, False)
+                await self._done(did, step, "done" if sent else "skipped")
         await self._finish(did, item_id, waiting)
 
     async def _add_quantity(self, did: str, job: Job, item_id: str) -> None:
@@ -764,7 +766,10 @@ class Saver:
                 await self._made(did, found)
                 return found
             if job.approved_how == AUTO and not await self._gate_open(did):
-                await self._release(did, unsent=True)  # not there, and nobody wants it now
+                # Not found, and nobody wants it now. The create may still be in Homebox, so the
+                # step stays: a later approval searches for the marker again before a second try.
+                name = item_name(str(job.value.get("name", "")), str(job.value.get("size", "")))
+                raise _Failed(CHECK_HOMEBOX.format(name=name))
             # Not there: one saver takes the second try (the row must still be as it was read).
             took = await self._db.fetchone(
                 "UPDATE save_steps SET started_at = ? WHERE draft_id = ? AND step = 'create' "
@@ -925,24 +930,25 @@ class Saver:
         plan += [(f"photo:{p}", p, "full") for p in keep]
         return plan, waiting["n"]
 
-    async def _photo(self, did: str, item_id: str, photo_id: str, kind: str, first: bool) -> None:
+    async def _photo(self, did: str, item_id: str, photo_id: str, kind: str, first: bool) -> bool:
+        """True when the photo is on the item, False when it was left out on purpose."""
         job = await self._load(did)
         client = await self._client(job)
         name = f"{photo_id}-crop.jpg" if kind == "crop" else f"{photo_id}.jpg"
         current = await client.item(item_id)
         names = attachment_names(current)
         if name in names:
-            return
+            return True
         data = await self._state.photos.read_picture(Ref(photo_id, job.session_id), "view")
         if data is None:
             if photo_id == job.photo_id:
                 raise _Failed(PHOTO_GONE)
-            return  # another photo of the group, purged or still being made: skip it
+            return False  # another photo of the group, purged or still being made: skip it
         if kind == "crop":
             box = crop_of(job.box, job.crop)
             data = await asyncio.to_thread(cut, data, box) if box else None
             if data is None:
-                return  # too small to be worth sending: the whole photo is the main picture
+                return False  # too small to be worth sending: the whole photo is the main picture
             primary = True
         elif job.photo_id is None:  # made by hand: the first photo is the main one
             primary = first
@@ -953,7 +959,7 @@ class Saver:
         for shrinks in range(MAX_SHRINKS + 1):
             try:
                 await client.attach_photo(item_id, name, data, primary=primary)
-                return
+                return True
             except UploadTooLarge:
                 if shrinks == MAX_SHRINKS:
                     raise _Failed(TOO_BIG) from None
@@ -962,11 +968,48 @@ class Saver:
                 except TooSmall:
                     raise _Failed(TOO_BIG) from None
 
+    async def _all_kept(self, did: str, item: dict) -> None:
+        """Every photo sent is on the item. Homebox 0.27.1 can answer 201 and keep nothing, so
+        the missing ones lose their steps and are sent again after a pause, a few times."""
+        have = attachment_names(item)
+        lost = []
+        for step, row in (await self._steps(did)).items():
+            if step.startswith("photo:") and row["outcome"] == "done":
+                _, photo_id, *crop = step.split(":")
+                name = f"{photo_id}-crop.jpg" if crop else f"{photo_id}.jpg"
+                if name not in have:
+                    lost.append((step, name))
+        if not lost:
+            return
+        for step, _ in lost:  # a failed draft keeps nothing marked sent that Homebox lost
+            await self._db.execute(
+                "DELETE FROM save_steps WHERE draft_id = ? AND step = ?", (did, step)
+            )
+        row = await self._db.fetchone(
+            "SELECT attempts FROM save_steps WHERE draft_id = ? AND step = 'photo-check'", (did,)
+        )
+        tried = row["attempts"] if row else 0
+        if tried >= PHOTO_RECHECKS:
+            raise _Failed(PHOTO_NOT_KEPT.format(n=len(lost)))
+        log.warning(
+            "Homebox did not keep %d photo(s) it answered for: %s",
+            len(lost),
+            ", ".join(n for _, n in lost),
+        )
+        await self._db.execute(
+            "INSERT INTO save_steps (draft_id, step, outcome, attempts, started_at) "
+            "VALUES (?, 'photo-check', 'started', 1, ?) ON CONFLICT (draft_id, step) DO UPDATE "
+            "SET attempts = attempts + 1",
+            (did, _stamp(self._clock())),
+        )
+        raise _Later(self._clock() + PHOTO_RECHECK_S)
+
     async def _finish(self, did: str, item_id: str, left_out: int = 0) -> None:
         job = await self._load(did)
         kept = asset = None
+        made = await (await self._client(job)).item(item_id)
+        await self._all_kept(did, made)  # raises _Later or _Failed for photos Homebox lost
         if job.target_id is None:  # an item whatsit made: remember how it looks, for undo
-            made = await (await self._client(job)).item(item_id)
             kept = json.dumps(snapshot(made))
             asset = asset_of(made)
         note = None

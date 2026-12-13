@@ -119,7 +119,7 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox; realLa
     expect(violations, "Content Security Policy violations").toEqual([]);
   },
 
-  env: async ({}, use) => {
+  env: async ({}, use, testInfo) => {
     const id = randomBytes(5).toString("hex");
     const name = `whatsit-e2e-${id}`;
     const volume = `whatsit-e2e-${id}`;
@@ -188,6 +188,7 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox; realLa
         },
       };
       await use(env);
+      if (testInfo.status !== testInfo.expectedStatus) await testInfo.attach("whatsit-log", { body: await logs(), contentType: "text/plain" }).catch(() => {});
       if (!saves) expect(homebox.unapproved(), "whatsit wrote to Homebox without being asked to make a place").toEqual([]);
       if (!prints) expect(labelmaker.prints, "whatsit printed without a test allowing it").toEqual([]);
     } finally {

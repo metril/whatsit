@@ -1,12 +1,16 @@
 """Printing the labels a person chose, in the order the items were shot, 100 at a time.
 
 `_send` is the only call to the label maker's `print`. It is reached from `print_labels` (the first
-batch) and `refresh` (the next ones), and those only from the print routes, so nothing prints until
-someone presses Print. A batch is claimed in the database before it is sent, so two pollers never
-send it twice, and a send that may have reached the label maker is never repeated.
+batch) and `refresh` (the next ones). Printing still starts only on Print: `print_labels` is called
+only from the print route. `PrintMover` only carries on prints that already exist, by calling
+`refresh` for each, so a long print goes on without anyone watching the page. A batch is
+claimed in the database before it is sent, so two pollers never send it twice, and a send that
+may have reached the label maker is never repeated.
 """
 
+import asyncio
 import json
+import logging
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -17,6 +21,8 @@ from whatsit.errors import ApiError
 from whatsit.labelmaker_client import MAX_LABELS, LabelMaker, LabelMakerError, Rejected
 from whatsit.labels.design import SAVED, LabelRow, _row, session_labels
 from whatsit.schemas import Print, Tape, User
+
+log = logging.getLogger(__name__)
 
 LIVE = ("sending", "printing")
 BUSY = ApiError(409, "printing", "Wait for the printing that is running to finish.")
@@ -278,3 +284,40 @@ async def refresh(state, print_id: str) -> Print:
         if await _send(state, print_id, row["next_chunk"]):
             break  # sent: give it time
     return await _print(db, print_id)  # type: ignore[return-value]
+
+
+class PrintMover:
+    """Carries on the prints that are running, so a long one does not wait for the page to poll."""
+
+    def __init__(self, state, *, every_s: float = 5.0) -> None:
+        self._state = state
+        self._every_s = every_s
+        self._loop: asyncio.Task[None] | None = None
+
+    async def start(self) -> None:
+        self._loop = asyncio.create_task(self._forever())
+
+    async def stop(self) -> None:
+        task, self._loop = self._loop, None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def _forever(self) -> None:
+        while True:
+            await asyncio.sleep(self._every_s)
+            try:
+                await self.tick()
+            except Exception:
+                log.exception("moving prints on failed; it will try again")
+
+    async def tick(self) -> None:
+        marks = ",".join("?" * len(LIVE))
+        rows = await self._state.db.fetchall(
+            f"SELECT id FROM prints WHERE state IN ({marks}) ORDER BY created_at", LIVE
+        )
+        for row in rows:
+            try:
+                await refresh(self._state, row["id"])
+            except Exception:
+                log.exception("could not move a print on")

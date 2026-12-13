@@ -102,6 +102,7 @@ async def test_nothing_prints_without_the_route(hb):
     assert lm.prints == []
     calls = {}
     importers = set()
+    from_printing: dict[str, set[str]] = {}
     for file in SRC.rglob("*.py"):
         tree = ast.parse(file.read_text())
         for node in ast.walk(tree):
@@ -117,9 +118,25 @@ async def test_nothing_prints_without_the_route(hb):
                 names = [node.module, *(f"{node.module}.{a.name}" for a in node.names)]
                 if "whatsit.labels.printing" in names:
                     importers.add(file.name)
+                if node.module == "whatsit.labels.printing":
+                    from_printing.setdefault(file.name, set()).update(a.name for a in node.names)
     calls.pop("labelmaker_client.py", None)  # the client's own method is not a call
     assert calls == {"printing.py": {"_send"}}
-    assert importers == {"routes_labels.py"}
+    # main.py only starts the mover; the mover only calls `refresh` (never print_labels or _send)
+    assert importers == {"routes_labels.py", "main.py"}
+    assert from_printing["main.py"] == {"PrintMover"}
+    mover = next(
+        n
+        for n in ast.walk(ast.parse((SRC / "labels" / "printing.py").read_text()))
+        if isinstance(n, ast.ClassDef) and n.name == "PrintMover"
+    )
+    called = {
+        c.func.id
+        for c in ast.walk(mover)
+        if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
+    }
+    assert not called & {"print_labels", "_send", "_start", "_claim"}
+    assert "refresh" in called
 
 
 async def test_same_request_id_prints_once(hb):
@@ -354,3 +371,60 @@ async def test_later_chunk_sends_the_design_pressed(hb):
     )
     await poll(hb, r.json()["id"])
     assert sent(lm)[1] == ["n100"]
+
+
+async def test_long_print_moves_on_without_polling(hb):
+    from whatsit.labels.printing import PrintMover
+
+    lm = await connect_labelmaker(hb)
+    sid = await start(hb.client, hb.collection)
+    await many(hb, sid, 150)
+    lm.states[:] = ["done"]
+    r = await press(hb, sid)
+    mover = PrintMover(hb.app.state, every_s=60)
+    await mover.tick()
+    assert [len(c) for c in sent(lm)] == [100, 50]
+    await mover.tick()
+    row = await hb.app.state.db.fetchone("SELECT state FROM prints WHERE id = ?", (r.json()["id"],))
+    assert row["state"] == "done"
+    await mover.tick()
+    assert [len(c) for c in sent(lm)] == [100, 50]
+
+
+async def test_mover_and_poll_send_next_batch_once(hb):
+    import asyncio
+
+    from whatsit.labels.printing import PrintMover, refresh
+
+    lm = await connect_labelmaker(hb)
+    sid = await start(hb.client, hb.collection)
+    await many(hb, sid, 150)
+    lm.states[:] = ["done"]
+    r = await press(hb, sid)
+    mover = PrintMover(hb.app.state, every_s=60)
+    await asyncio.gather(mover.tick(), refresh(hb.app.state, r.json()["id"]))
+    assert [len(c) for c in sent(lm)] == [100, 50]
+
+
+async def test_app_startup_runs_the_print_mover(hb, make_client):
+    import asyncio
+
+    lm = await connect_labelmaker(hb)
+    sid = await start(hb.client, hb.collection)
+    await many(hb, sid, 150)
+    lm.states[:] = ["done"]
+    r = await press(hb, sid)
+    assert [len(c) for c in sent(lm)] == [100]
+    app, _ = await make_client(print_mover_s=0.05)  # a restart, with the mover on
+    for _ in range(100):
+        row = await app.state.db.fetchone(
+            "SELECT state FROM prints WHERE id = ?", (r.json()["id"],)
+        )
+        if row["state"] == "done":
+            break
+        await asyncio.sleep(0.05)
+    assert row["state"] == "done" and [len(c) for c in sent(lm)] == [100, 50]
+
+
+async def test_test_apps_run_no_print_mover(hb):
+    assert hb.app.state.print_mover._loop is None
