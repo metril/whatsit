@@ -84,7 +84,8 @@ async def set_choices(state: Any, user: User, body: ChoicesIn) -> Choices:
     await state.db.execute_atomic(
         [
             (  # waiting documents were queued under the old choices: the new look finds them again
-                "DELETE FROM receipts WHERE user_id = ? AND state IN ('queued', 'failed')",
+                "DELETE FROM receipts WHERE user_id = ? AND (state = 'queued' "
+                "OR (state = 'failed' AND approved_at IS NULL))",
                 (user.id,),
             ),
             (

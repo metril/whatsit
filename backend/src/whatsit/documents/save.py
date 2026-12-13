@@ -29,6 +29,9 @@ log = logging.getLogger(__name__)
 
 ITEM_GONE = "This item is no longer in Homebox."
 NO_ACCESS = "You no longer have access to this collection. Reconnect Homebox and try again."
+WAITING = "Homebox couldn't be reached. Trying again by itself."
+GAVE_UP = "Homebox didn't answer. Try again."
+SAVE_TRIES = 3
 SOME_FAILED = "Some items couldn't be updated. Try again."
 KIND = {
     "receipt": "receipt",
@@ -80,8 +83,8 @@ async def approve(
             raise ApiError(422, "nothing_matched", "Choose an item for at least one line first.")
         got = await state.db.fetchall(
             "UPDATE receipts SET state = 'saving', revision = revision + 1, request_id = ?, "
-            "approved_at = ?, problem = NULL WHERE id = ? AND revision = ? AND state = 'ready' "
-            "RETURNING id",
+            "approved_at = ?, problem = NULL, attempts = 0 "
+            "WHERE id = ? AND revision = ? AND state = 'ready' RETURNING id",
             (request_id, utcnow(), receipt_id, revision),
         )
         if not got:
@@ -94,16 +97,16 @@ async def retry_save(state: Any, user: User, receipt_id: str) -> Receipt:
     """A receipt that failed at saving (or is still saving) goes on from where it stopped."""
     row = await own_receipt(state.db, user, receipt_id)
     await state.memberships.require(user, row["collection_id"])
-    await state.db.execute(
-        "UPDATE receipts SET state = 'saving', problem = NULL, revision = revision + 1 "
-        "WHERE id = ? AND state = 'failed' AND approved_at IS NOT NULL",
+    moved = await state.db.fetchall(
+        "UPDATE receipts SET state = 'saving', problem = NULL, attempts = 0, "
+        "revision = revision + 1 WHERE id = ? AND state = 'failed' AND approved_at IS NOT NULL "
+        "RETURNING id",
         (receipt_id,),
     )
-    await state.db.execute(
-        "UPDATE receipt_lines SET problem = NULL WHERE receipt_id = ? "
-        "AND EXISTS (SELECT 1 FROM receipts WHERE id = ? AND state = 'saving')",
-        (receipt_id, receipt_id),
-    )
+    if moved:  # only a receipt that was failed: a save running now keeps the problems it wrote
+        await state.db.execute(
+            "UPDATE receipt_lines SET problem = NULL WHERE receipt_id = ?", (receipt_id,)
+        )
     await save_receipt(state, receipt_id)
     return await receipt_view(state, user, receipt_id, fresh=False)
 
@@ -130,7 +133,7 @@ async def save_receipt(state: Any, receipt_id: str) -> None:
             client = await state.memberships.client(user, collection)
         except ApiError as exc:
             if exc.status >= 500:
-                return  # Homebox could not be asked: the next round tries again
+                return await _stalled(db, receipt_id)  # Homebox could not be asked
             return await _end(db, receipt_id, NO_ACCESS)
         result = MatchResult.model_validate_json(row["result"])
         url = detail_link(state.settings.get().paperless_url or "", row["doc_id"])
@@ -169,7 +172,7 @@ async def save_receipt(state: Any, receipt_id: str) -> None:
             except HomeboxNotFound:
                 problem = ITEM_GONE
             except HomeboxUnavailable:
-                return  # still `saving`: the next round goes on from here
+                return await _stalled(db, receipt_id)
             except HomeboxError as exc:
                 problem = (await state.memberships.translate(user, collection, exc)).message
             handled[item_id] = problem
@@ -201,4 +204,16 @@ async def _end(db: Any, receipt_id: str, problem: str | None) -> None:
         "UPDATE receipts SET state = ?, problem = ?, saved_at = ? "
         "WHERE id = ? AND state = 'saving'",
         ("failed" if problem else "saved", problem, None if problem else utcnow(), receipt_id),
+    )
+
+
+async def _stalled(db: Any, receipt_id: str) -> None:
+    """Homebox did not answer: say so, stay `saving` for the next round, and after the third
+    try fail the receipt so that Retry and Dismiss work on it."""
+    await db.execute(
+        "UPDATE receipts SET attempts = attempts + 1, "
+        "state = CASE WHEN attempts + 1 >= ? THEN 'failed' ELSE state END, "
+        "problem = CASE WHEN attempts + 1 >= ? THEN ? ELSE ? END "
+        "WHERE id = ? AND state = 'saving'",
+        (SAVE_TRIES, SAVE_TRIES, GAVE_UP, WAITING, receipt_id),
     )

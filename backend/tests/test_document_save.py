@@ -1,6 +1,7 @@
 import ast
 from pathlib import Path
 
+import httpx
 from fake_homebox import new_id
 from test_routes_documents import ALEX, World, world  # noqa: F401  (the fixture)
 
@@ -272,3 +273,53 @@ def test_only_save_receipt_writes():
                 ):
                     found.setdefault((file.name, fn.name), set()).add(node.func.attr)
     assert found == {("save.py", "save_receipt"): {"update_item", "attach_link"}}
+
+
+# -- one save at a time, and a stuck one says why --------------------------------------------------
+
+
+async def test_a_save_never_runs_twice_at_once(world):  # noqa: F811
+    import asyncio
+
+    drill = world.item("Drill", attachments=[])
+    rid, _ = await world.receipt(world.alex, lines=[("Drill", drill, 5)])
+    held, release = asyncio.Event(), asyncio.Event()
+
+    async def hold():
+        held.set()
+        await release.wait()
+
+    world.hb.after_write = hold  # the first write is kept, then waits
+    first = asyncio.create_task(approve(world, rid))
+    await asyncio.wait_for(held.wait(), 10)
+    world.hb.after_write = None
+    await world.app.state.documents.drain()  # the checker's round resumes `saving`
+    again = await world.alex_client.post(f"/api/v1/documents/{rid}/retry")
+    assert again.status_code == 202
+    release.set()
+    assert (await first).json()["state"] == "saved"
+    assert len(world.hb.links) == 1 and len(world.hb.puts) == 1
+
+
+async def test_a_stuck_save_says_why_and_then_fails(world):  # noqa: F811
+    drill = world.item("Drill", attachments=[])
+    rid, _ = await world.receipt(world.alex, lines=[("Drill", drill, 5)])
+    answer = world.hb._answer
+
+    def down(request):  # the items are out of reach; the rest answers
+        if "/entities/" in request.url.path:
+            return httpx.Response(503, text="down")
+        return answer(request)
+
+    world.hb.override = down
+    r = await approve(world, rid)
+    assert r.json()["state"] == "saving" and "trying again" in r.json()["problem"].lower()
+    await world.app.state.documents.drain()
+    assert (await world.row(rid))["state"] == "saving"
+    await world.app.state.documents.drain()
+    body = (await world.alex_client.get(f"/api/v1/documents/{rid}")).json()
+    assert body["state"] == "failed" and body["problem"] == "Homebox didn't answer. Try again."
+    world.hb.override = None
+    r = await world.alex_client.post(f"/api/v1/documents/{rid}/retry")
+    assert r.json()["state"] == "saved" and r.json()["problem"] is None
+    assert len(world.hb.links) == 1
