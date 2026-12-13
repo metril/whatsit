@@ -40,6 +40,16 @@ describe("the contact sheet", () => {
     expect(screen.getByText("5 photos, 3 items")).toBeInTheDocument();
   });
 
+  it("the bottom bars container is empty while both bars are idle, so it can be hidden", async () => {
+    fakeSessions([group(1, [1], ["Garage"])]);
+    const { container } = open();
+    await screen.findByRole("list", { name: /in the order they were shot/ });
+    const bars = container.querySelector(".bottom-bars");
+    expect(bars).not.toBeNull();
+    expect(bars?.childNodes.length).toBe(0);
+    expect(bars).toBeEmptyDOMElement();
+  });
+
   it("says plainly when there are no photos yet", async () => {
     fakeSessions([]);
     open();

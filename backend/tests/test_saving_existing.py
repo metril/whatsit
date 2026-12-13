@@ -14,7 +14,7 @@ from test_saving import BOX, dies, kill_at, save
 
 from whatsit.errors import ApiError
 from whatsit.homebox_client import HomeboxClient, HomeboxNotFound
-from whatsit.saving import NOT_SURE, QUANTITY_MOVED, TARGET_GONE
+from whatsit.saving import NOT_SURE, QUANTITY_MOVED, TARGET_GONE, TARGET_UNSURE
 
 
 @pytest.fixture
@@ -135,7 +135,7 @@ async def test_a_404_after_a_done_step_keeps_the_steps(world, monkeypatch):
     monkeypatch.setattr(HomeboxClient, "attach_photo", refuse)
     await save(w)
     row = await w.draft(did)
-    assert row["state"] == "save_failed" and row["problem"] == TARGET_GONE
+    assert row["state"] == "save_failed" and row["problem"] == TARGET_UNSURE
     assert (await w.steps(did))["quantity"] == "done" and item["quantity"] == 5
     monkeypatch.setattr(HomeboxClient, "attach_photo", real)
     await save(w)

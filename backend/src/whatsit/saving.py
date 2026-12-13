@@ -71,7 +71,8 @@ STILL_PREPARING_MANY = "{n} photos were still being prepared and weren't sent."
 TARGET_GONE = "That item isn't in Homebox any more. Choose again or save as new."
 BULK = "sure"  # `approved_how` of a draft approved with "approve every sure draft"
 NOT_SURE = "This is no longer sure. Look at it again."
-QUANTITY_MOVED = "Its quantity changed in Homebox; not added."
+QUANTITY_MOVED = "Its quantity was changed in Homebox, so none was added. Check it there."
+TARGET_UNSURE = "Homebox couldn't find the item just now. Saving will try again."
 NO_SERVER = "Waiting for an administrator to set the Homebox address."
 
 
@@ -310,7 +311,7 @@ class Saver:
                 return
             except Exception:  # not confirmed gone: the steps done stay
                 pass
-            await self._fail(did, TARGET_GONE)
+            await self._fail(did, TARGET_UNSURE)
             return
         row = await self._db.fetchone(
             "SELECT homebox_id FROM save_steps WHERE draft_id = ? AND step = 'create' "
