@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { subjectPicture } from "./pictures.ts";
 import { json, listen, readBody } from "./listen.ts";
 import type { Stub } from "./listen.ts";
 
@@ -212,11 +213,14 @@ export async function startHomebox(): Promise<HomeboxStub> {
       const size = Math.min(Number(url.searchParams.get("pageSize")) || 100, 100);
       const hit = (i: StubItem) => !q || [i.name, i.description, i.serialNumber, i.modelNumber, i.manufacturer, i.notes].some((f) => f.toLowerCase().includes(q));
       const withArchived = url.searchParams.get("includeArchived") === "true";
-      const rows = [...items].reverse().filter((i) => hit(i) && (withArchived || !i.archived)).map((i) => {
+      // `parentIds` (repeated) matches only the place an item is directly in, as Homebox does.
+      const inPlaces = url.searchParams.getAll("parentIds");
+      const page = Math.max(Number(url.searchParams.get("page")) || 1, 1);
+      const rows = [...items].reverse().filter((i) => hit(i) && (withArchived || !i.archived) && (inPlaces.length === 0 || inPlaces.includes(i.parentId))).map((i) => {
         const { serialNumber: _s, modelNumber: _m, manufacturer: _f, ...row } = shown(i);
         return row;
       });
-      return json(res, 200, { page: 1, pageSize: size, total: rows.length, items: rows.slice(0, size) });
+      return json(res, 200, { page, pageSize: size, total: rows.length, items: rows.slice((page - 1) * size, page * size) });
     }
     if (entityId && !entityId[2] && method === "GET") {
       const item = items.find((i) => i.id === entityId[1]);
@@ -244,6 +248,13 @@ export async function startHomebox(): Promise<HomeboxStub> {
       api.deleted.push(entityId[1]);
       res.statusCode = 204;
       return void res.end();
+    }
+    const download = /^\/api\/v1\/entities\/([0-9a-f-]{36})\/attachments\/([0-9a-f-]{36})$/.exec(url.pathname);
+    if (download && method === "GET") {
+      const file = items.find((i) => i.id === download[1])?.attachments.find((a) => a.id === download[2]);
+      if (!file) return json(res, 404, { error: "Not Found" });
+      res.setHeader("content-type", "image/png");
+      return void res.end(subjectPicture(64));
     }
     const external = /^\/api\/v1\/entities\/([0-9a-f-]{36})\/attachments\/external$/.exec(url.pathname);
     if (external && method === "POST") {

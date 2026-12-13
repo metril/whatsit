@@ -38,6 +38,12 @@ import type {
   Tape,
   TestResult,
   TestService,
+  Tidy,
+  TidyApproveIn,
+  TidyIn,
+  TidyItem,
+  TidyPreview,
+  TidyPreviewIn,
   UndoChange,
   Usage,
 } from "./types.ts";
@@ -224,6 +230,19 @@ export const api = {
   retryReceipt: (id: string) => request<DocReceipt>("POST", `/documents/${enc(id)}/retry`),
   printStatus: (id: string) => request<Print>("GET", `/prints/${enc(id)}`),
   tapes: () => request<Tape[]>("GET", "/labelmaker/tapes"),
+  tidyPreview: (cid: string, body: TidyPreviewIn) => request<TidyPreview>("POST", `/collections/${enc(cid)}/tidy/preview`, body),
+  startTidy: (cid: string, body: TidyIn) => request<Tidy>("POST", `/collections/${enc(cid)}/tidy`, body),
+  tidies: (cid: string) => request<Tidy[]>("GET", `/collections/${enc(cid)}/tidies`),
+  tidy: (id: string) => request<Tidy>("GET", `/tidies/${enc(id)}`),
+  /** Read fresh from Homebox: only this one knows what changed there and where the item is now. */
+  tidyItem: (id: string, iid: string) => request<TidyItem>("GET", `/tidies/${enc(id)}/items/${enc(iid)}`),
+  approveTidyItem: (id: string, iid: string, body: TidyApproveIn) => request<TidyItem>("POST", `/tidies/${enc(id)}/items/${enc(iid)}/approve`, body),
+  /** For later: the server saves what it calls sure on every ready item. No button uses it; the page only ticks. */
+  approveTidySure: (id: string) => request<{ approved: number; left: number }>("POST", `/tidies/${enc(id)}/approve-sure`),
+  undoTidyItem: (id: string, iid: string, revision: number, anyway = false) =>
+    request<TidyItem>("POST", `/tidies/${enc(id)}/items/${enc(iid)}/undo`, anyway ? { revision, anyway } : { revision }),
+  tidyAgain: (id: string, iid: string, revision: number) => request<TidyItem>("POST", `/tidies/${enc(id)}/items/${enc(iid)}/again`, { revision }),
+  dismissTidyItem: (id: string, iid: string, revision: number) => request<TidyItem>("POST", `/tidies/${enc(id)}/items/${enc(iid)}/dismiss`, { revision }),
   handDraft: (gid: string, body: { name: string; quantity: number }) => request<Draft>("POST", `/groups/${enc(gid)}/drafts`, body),
 };
 

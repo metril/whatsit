@@ -690,7 +690,11 @@ def test_only_saving_writes_to_homebox():
                 and node.func.attr in WRITES
             ):
                 called.setdefault(file.relative_to(SRC).as_posix(), set()).add(node.func.attr)
-    assert called == {"saving.py": SAVING, "documents/save.py": {"update_item", "attach_link"}}
+    assert called == {
+        "saving.py": SAVING,
+        "documents/save.py": {"update_item", "attach_link"},
+        "tidy/save.py": {"update_item", "create_tag"},
+    }
 
 
 FORBIDDEN = (
@@ -732,6 +736,25 @@ def test_saves_never_read_ai_state():
     assert "whatsit.crops" in seen
     bad = sorted(m for m in seen if m.startswith(FORBIDDEN))
     assert not bad, f"saving reaches {bad}"
+
+
+def test_tidy_saves_never_read_ai_state():
+    """Saving what a person ticked never reaches the AI, its spending, or the modules that ask it
+    (it reads only the stored suggestion). Its direct imports are checked: the view it shares
+    with the tidy screens reaches shared helpers that do import the AI."""
+    tree = ast.parse((SRC / "tidy" / "save.py").read_text())
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            names |= {node.module, *(f"{node.module}.{a.name}" for a in node.names)}
+        elif isinstance(node, ast.Import):
+            names |= {a.name for a in node.names}
+    assert "whatsit.tidy.view" in names
+    bad = sorted(m for m in names if m.startswith((*FORBIDDEN, *TIDY_ASKS_AI)))
+    assert not bad, f"tidy saves reach {bad}"
+
+
+TIDY_ASKS_AI = ("whatsit.tidy.suggest", "whatsit.tidy.prompt", "whatsit.tidy.pick")
 
 
 SAVE_FORBIDDEN = (

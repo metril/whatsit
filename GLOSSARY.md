@@ -21,5 +21,7 @@
 - **Document**: a Paperless document carrying a tag or type a person chose; only those go to the AI.
 - **Receipt**: one document's matching: its lines, each tied to an item or left unmatched, kept private to the person whose Paperless token found it.
 - **Match**: the AI saying which item a receipt line is. Approving a receipt links the document on each matched item and fills its empty purchase and warranty fields; unmatched lines are ignored.
+- **Tidy**: a round of the AI looking over items already in Homebox and suggesting better names, details, tags and places; nothing changes in Homebox until a person ticks a suggestion and approves it, and a save can be undone while nobody else has changed the item.
+- **Suggestion**: one thing the AI proposes for one item in a tidy (a field, tags or a place). "Tick all sure" ticks only sure suggestions that fill an empty field or add an existing tag.
 
 Avoid: "group" alone, "location", "queue".

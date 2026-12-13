@@ -143,3 +143,20 @@ export const useReceipt = (id: string) =>
     },
     refetchIntervalInBackground: false,
   });
+
+/** How often a tidy is read again while something in it is waiting or being suggested. Tests shorten it. */
+export const tidyPoll = { ms: 5000 };
+const tidyBusy = (state: string) => state === "queued" || state === "suggesting" || state === "saving";
+export const useTidies = (collectionId: string | null) =>
+  useQuery({ queryKey: ["tidies", collectionId], queryFn: () => api.tidies(collectionId!), enabled: !!collectionId });
+export const useTidy = (id: string) =>
+  useQuery({
+    queryKey: ["tidy", id],
+    queryFn: () => api.tidy(id),
+    refetchInterval: (q) => {
+      const e = q.state.error;
+      if (e instanceof ApiError && (e.status === 401 || e.status === 404)) return false;
+      return q.state.data?.items.some((i) => tidyBusy(i.state)) ? tidyPoll.ms : false;
+    },
+    refetchIntervalInBackground: false,
+  });

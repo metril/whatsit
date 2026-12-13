@@ -444,3 +444,78 @@ export interface DocList {
   checking: boolean;
   problem: string | null;
 }
+
+export type TidyField = "name" | "description" | "manufacturer" | "model_number" | "notes" | "tags" | "place";
+export type TidyState = "queued" | "suggesting" | "ready" | "none" | "failed" | "saving" | "saved" | "undone" | "dismissed" | "gone";
+export interface TidyPreviewIn {
+  place_id: string | null;
+  inside: boolean;
+  q: string | null;
+}
+export interface Candidate {
+  id: string;
+  name: string;
+  place: string[];
+  score: number;
+  reasons: string[];
+}
+export interface TidyPreview {
+  items: Candidate[];
+  total: number;
+}
+export interface TidyIn {
+  item_ids: string[];
+  photos: boolean;
+  places: boolean;
+}
+export interface TidySuggestion {
+  field: TidyField;
+  now: string | null;
+  value: string;
+  reason: string;
+  sure: boolean;
+  fills: boolean;
+  changed: boolean;
+}
+export interface TagPick {
+  id: string | null;
+  name: string;
+  new: boolean;
+  sure: boolean;
+}
+export interface TidyPlace {
+  id: string;
+  path: string[];
+  now: string[];
+  reason: string;
+  changed: boolean;
+}
+export interface TidyItem {
+  id: string;
+  item_id: string;
+  name: string;
+  url: string | null;
+  revision: number;
+  state: TidyState;
+  suggestions: TidySuggestion[];
+  tags: TagPick[];
+  place: TidyPlace | null;
+  applied: TidyField[];
+  problem: string | null;
+  saved_at: string | null;
+}
+export interface Tidy {
+  id: string;
+  collection_id: string;
+  photos: boolean;
+  places: boolean;
+  created_at: string;
+  items: TidyItem[];
+}
+export interface TidyApproveIn {
+  revision: number;
+  request_id: string;
+  fields: Exclude<TidyField, "tags" | "place">[];
+  tags: string[];
+  place: boolean;
+}

@@ -52,19 +52,31 @@ def pick(item="s1", reason="same maker and model", likely=True) -> dict:
     return dict(item=item, reason=reason, likely=likely)
 
 
-# The first words of each Find prompt say which task a call is.
-FIND_TASKS = {"You look at": "find_look", "You rank": "find_rank"}
+def said(value="Cordless drill", reason="printed on the box", sure=True) -> dict:
+    return dict(value=value, reason=reason, sure=sure)
+
+
+def tidy_reply(**over) -> dict:
+    """A `TidyResult` as the AI would answer it: nothing to say unless a field is given."""
+    base = dict(name=None, description=None, manufacturer=None, model_number=None, notes=None,
+                tags=[], tags_sure=False, new_tags=[], place=None, place_reason="")  # fmt: skip
+    return {**base, **over}
+
+
+# The first words of each Find or Tidy prompt say which task a call is.
+FIND_TASKS = {"You look at": "find_look", "You rank": "find_rank", "You tidy": "tidy"}
 
 
 class FindFake(Fake):
     """The AI for Find: each task has its own queued replies (the last repeats), told apart by the
     first words of the prompt. A reply is a dict or an exception to raise."""
 
-    def __init__(self, look=None, rank=None) -> None:
+    def __init__(self, look=None, rank=None, tidy=None) -> None:
         super().__init__()
         self.replies = {
             "find_look": list(look if look is not None else [look_reply()]),
             "find_rank": list(rank if rank is not None else [rank_reply(pick())]),
+            "tidy": list(tidy if tidy is not None else [tidy_reply()]),
         }
         self.sent: list[tuple[str, Any, list]] = []  # task, prompt, images
 

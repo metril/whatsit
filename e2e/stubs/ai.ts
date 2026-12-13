@@ -106,6 +106,37 @@ function rankAnswer(body: unknown): Record<string, unknown> {
   return { picks };
 }
 
+/**
+ * The answer to a request to tidy one item: an `IMG_` name becomes "Cordless drill" (not sure), an empty
+ * description is filled (sure), the tag "Fasteners" is added if the item lacks it (sure), a new tag
+ * "Hardware" is offered for the renamed item, and a place named "Shelf A" is suggested when places are offered.
+ */
+function tidyAnswer(body: unknown): Record<string, unknown> {
+  const messages = (body as { messages?: { content: string | { type: string; text?: string }[] }[] }).messages ?? [];
+  const last = messages.at(-1)?.content;
+  const text = typeof last === "string" ? last : (last ?? []).map((p) => p.text ?? "").join("");
+  const item = JSON.parse(/The item, as quoted data: (.*)/.exec(text)![1]) as { name: string; description: string; tags: string[] };
+  const tagList = /Tags, as JSON: (.*)/.exec(text)?.[1];
+  const listed = tagList ? (JSON.parse(tagList) as Record<string, string>) : {};
+  const places = /Places, as JSON: (.*)/.exec(text)?.[1];
+  const shelf = places ? Object.entries(JSON.parse(places) as Record<string, string>).find(([, p]) => p.endsWith("Shelf A"))?.[0] : undefined;
+  const renamed = /^IMG_\d+/.test(item.name);
+  const said = (value: string, sure: boolean) => ({ value, reason: "Looks like it from the record.", sure });
+  const fasteners = Object.entries(listed).find(([, n]) => n === "Fasteners")?.[0];
+  return {
+    name: renamed ? said("Cordless drill", false) : null,
+    description: item.description ? null : said(`${renamed ? "Cordless drill" : item.name}, kept in the garage.`, true),
+    manufacturer: null,
+    model_number: null,
+    notes: null,
+    tags: fasteners && !item.tags.includes("Fasteners") ? [fasteners] : [],
+    tags_sure: true,
+    new_tags: renamed && tagList ? ["Hardware"] : [],
+    place: shelf ?? null,
+    place_reason: shelf ? "Tools live on the shelf." : "",
+  };
+}
+
 /** The shape of one thing found, as the app asks for it. A box is in pixels of the picture. */
 const found = (name: string, over: Record<string, unknown> = {}) => ({
   name,
@@ -146,6 +177,7 @@ export async function startAi(): Promise<AiStub> {
   let calls = 0;
   let size: [number, number] | null = null; // the first picture of the request being answered, in pixels
   const box = (): number[] => (api.boxShare && size ? [api.boxShare[0] * size[0], api.boxShare[1] * size[1], api.boxShare[2] * size[0], api.boxShare[3] * size[1]].map(Math.round) : [6, 5, 60, 50]);
+  const tidies = new WeakMap<ServerResponse, unknown>(); // requests to tidy an item, by the body asked
   const labels = new WeakMap<ServerResponse, string>(); // requests to design a label, by the text asked
   const answer = (res: ServerResponse, mode: AiMode, n: number, pictures = 1, words: string | null = null) => {
     const label = labels.get(res);
@@ -204,6 +236,10 @@ export async function startAi(): Promise<AiStub> {
       const look = api.looks[jpegWidth(text) ?? -1];
       return json(res, 200, chat(JSON.stringify({ ...{ name: "", maker: "", model: "", text: [], words: [] }, nothing: !look, ...look })));
     }
+    if (text.includes("You tidy one item of a home inventory")) {
+      if (api.mode === "answer") return json(res, 200, chat(JSON.stringify(tidyAnswer(body))));
+      tidies.set(res, body); // a held request is answered as a tidy when the mode goes back
+    }
     if (text.includes("You rank which items of a home inventory") && api.mode === "answer") return json(res, 200, chat(JSON.stringify(rankAnswer(body))));
     if (text.includes("You design one small label")) labels.set(res, text);
     if (api.mode === "hang") {
@@ -228,7 +264,9 @@ export async function startAi(): Promise<AiStub> {
       api.mode = mode;
       if (mode === "hang") return;
       for (const res of waiting.splice(0)) {
-        if (!res.writableEnded && !res.destroyed) answer(res, mode, ++calls, 1);
+        if (res.writableEnded || res.destroyed) continue;
+        if (tidies.has(res) && mode === "answer") json(res, 200, chat(JSON.stringify(tidyAnswer(tidies.get(res)))));
+        else answer(res, mode, ++calls, 1);
       }
     },
   };

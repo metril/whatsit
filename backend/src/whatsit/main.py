@@ -24,6 +24,7 @@ from whatsit import (
     routes_scan,
     routes_sessions,
     routes_settings,
+    routes_tidy,
 )
 from whatsit.ai.client import Ai
 from whatsit.cleanup import Cleaner
@@ -41,6 +42,7 @@ from whatsit.secretbox import SecretBox
 from whatsit.session import SessionMiddleware
 from whatsit.settings import SettingsStore
 from whatsit.spending import Spending
+from whatsit.tidy.suggest import Tidier
 
 log = logging.getLogger(__name__)
 
@@ -149,6 +151,7 @@ def _include_routers(app: FastAPI, extra: Sequence[APIRouter]) -> None:
     app.include_router(routes_documents.router)
     app.include_router(routes_scan.router)
     app.include_router(routes_find.router)
+    app.include_router(routes_tidy.router)
     for router in extra:
         app.include_router(router)
 
@@ -180,6 +183,7 @@ def create_app(
             app.state.saver = Saver(app.state)
             app.state.save_receipt = save_receipt  # the checker resumes saves through this
             app.state.documents = DocumentChecker(app.state)
+            app.state.tidier = Tidier(app.state)
             app.state.cleaner = Cleaner(app.state)
             app.state.pictures.on_ready.append(app.state.jobs.on_photo_ready)
             await app.state.photos.recover()
@@ -196,11 +200,13 @@ def create_app(
             await app.state.checker.start()
             await app.state.saver.start()
             await app.state.documents.start()
+            await app.state.tidier.start()
             await app.state.cleaner.start()
             try:
                 yield
             finally:
                 await app.state.cleaner.stop()
+                await app.state.tidier.stop()
                 await app.state.documents.stop()
                 await app.state.saver.stop()
                 await app.state.checker.stop()

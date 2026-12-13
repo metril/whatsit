@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { api, ApiError } from "../api/client.ts";
-import { useReceipts } from "../api/query.ts";
+import { useReceipts, useTidies } from "../api/query.ts";
 import type { User } from "../api/types.ts";
 import { person } from "../capture/person.ts";
 import { uploader } from "../capture/uploader.ts";
@@ -12,6 +12,7 @@ import { Dialog } from "./Dialog.tsx";
 import { OutboxBar } from "./OutboxBar.tsx";
 import { Notice } from "./Notice.tsx";
 import { Wordmark } from "./Film.tsx";
+import { TIDY_KEY, useChosenCollection } from "../lib/useChosenCollection.ts";
 
 const icon = {
   home: <path d="M4 11.5 12 5l8 6.5V20h-5v-5H9v5H4z" />,
@@ -22,6 +23,7 @@ const icon = {
     </>
   ),
   doc: <path d="M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5" />,
+  broom: <path d="M14 3l-3 7M8.500 10h8l2 4H6.500zM6.500 14 5 21h14l-.5-7M10 14l-.5 7M14 14l.5 7" />,
   link: <path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.700l1-1" />,
   gear: (
     <>
@@ -31,11 +33,19 @@ const icon = {
   ),
 };
 
-function Item({ to, label, glyph, count }: { to: string; label: string; glyph: keyof typeof icon; count?: number }) {
+function Item({ to, label, short, glyph, count }: { to: string; label: string; short?: string; glyph: keyof typeof icon; count?: number }) {
   return (
     <NavLink to={to} end={to === "/"}>
       <svg viewBox="0 0 24 24" aria-hidden="true">{icon[glyph]}</svg>
-      {label}
+      {short ? (
+        <>
+          {/* On a phone the short word is shown; the full name stays for everyone who listens. */}
+          <span className="nav-full">{label}</span>
+          <span className="nav-short" aria-hidden="true">{short}</span>
+        </>
+      ) : (
+        label
+      )}
       {!!count && (
         <span className="nav-count">
           <span aria-hidden="true">{count}</span>
@@ -52,6 +62,8 @@ export function Shell({ user }: { user: User }) {
   const [busy, setBusy] = useState(false);
   const [warn, setWarn] = useState(false);
   const ready = useReceipts().data?.receipts.filter((r) => r.state === "ready").length;
+  const tidyFor = useChosenCollection(TIDY_KEY).chosen?.id ?? null;
+  const tidyReady = useTidies(tidyFor).data?.reduce((n, t) => n + t.items.filter((i) => i.state === "ready").length, 0);
   const { count, unreadable } = useOutbox(user.id);
   useEffect(() => {
     person.remember(user);
@@ -86,8 +98,9 @@ export function Shell({ user }: { user: User }) {
         <nav className="nav" aria-label="Main">
           <Item to="/" label="Home" glyph="home" />
           <Item to="/find" label="Find" glyph="search" />
-          <Item to="/documents" label="Documents" glyph="doc" count={ready} />
-          <Item to="/connections" label="Connections" glyph="link" />
+          <Item to="/documents" label="Documents" short="Docs" glyph="doc" count={ready} />
+          <Item to="/tidy" label="Tidy" glyph="broom" count={tidyReady} />
+          <Item to="/connections" label="Connections" short="Links" glyph="link" />
           {user.is_admin && <Item to="/settings" label="Settings" glyph="gear" />}
         </nav>
         <div className="acct">

@@ -54,8 +54,10 @@ class FakeHomebox:
         self.puts: list[dict] = []
         self.products: dict[str, list[dict]] = {}  # barcode -> what the product lookup finds
         self.barcode_queries: list[str] = []
+        self.list_queries: list[list[tuple[str, str]]] = []  # each list read, as sent
         self.barcode_down = False  # the product lookup answers 503
         self.uploads: list[dict] = []
+        self.files: dict[str, bytes] = {}  # attachment id -> what a download answers with
         self.links: list[dict] = []  # bodies of POST .../attachments/external
         self.state_file = state_file  # when set, rewritten after every write (see load_state)
         self.after_write: Callable[[], Awaitable[None]] | None = None  # runs once a write is kept
@@ -208,6 +210,19 @@ class FakeHomebox:
                 if "tagIds" in sent:
                     item["tags"] = [{"id": t, "name": t} for t in sent["tagIds"]]
                 return await self._after_write(httpx.Response(200, json=item))
+            if len(rest) == 3 and rest[1] == "attachments" and request.method == "GET":
+                # like 0.27.1: GET /v1/entities/{id}/attachments/{attachment_id} is the file itself
+                # like 0.27.1: a link answers with a redirect, and a missing attachment or file
+                # answers 500 (never 404)
+                found = next((a for a in item.get("attachments") or [] if a["id"] == rest[2]), None)
+                if found is not None and found.get("mimeType") == "link/url":
+                    return httpx.Response(302, headers={"location": found.get("path", "/")})
+                if found is None or rest[2] not in self.files:
+                    return httpx.Response(500, json={"error": "internal"})
+                return httpx.Response(
+                    200, content=self.files[rest[2]],
+                    headers={"content-type": "application/octet-stream"},
+                )  # fmt: skip
             if rest[1:] == ["attachments", "external"] and request.method == "POST":
                 body = json.loads(request.content)
                 self.links.append({"item": rest[0], **body})
@@ -281,8 +296,13 @@ class FakeHomebox:
                                            for f in fields)]  # fmt: skip
         # Like Homebox's list, rows do not carry these: `GET /v1/entities/{id}` has them.
         rows = [{k: v for k, v in r.items() if k not in OPENED_ONLY} for r in rows]
+        if parents := q.get_list("parentIds"):  # like 0.27.1: the place an item is in, not below
+            rows = [r for r in rows if (r.get("location") or r.get("parent") or {}).get("id")
+                    in parents]  # fmt: skip
+        self.list_queries.append(list(q.multi_items()))
         size = int(q.get("pageSize", "100"))
-        return httpx.Response(200, json={"items": rows[:size], "total": len(rows)})
+        start = (int(q.get("page", "1")) - 1) * size
+        return httpx.Response(200, json={"items": rows[start : start + size], "total": len(rows)})
 
     async def _attach(self, item: dict, request: httpx.Request) -> httpx.Response:
         raw = request.content
