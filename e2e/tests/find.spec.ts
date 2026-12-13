@@ -5,7 +5,7 @@ import { subjectPicture } from "../stubs/pictures.ts";
 import { dockerAvailable } from "../stubs/realHomebox.ts";
 import { expect, test } from "./fixtures.ts";
 import type { Env } from "./fixtures.ts";
-import { quickStart, seedSession, signInAs, priceAi, useAi } from "./journey.ts";
+import { quickStart, signInAs, priceAi, useAi } from "./journey.ts";
 import { homebox } from "./real.ts";
 
 const haveDocker = await dockerAvailable();
@@ -47,14 +47,8 @@ async function ready(page: Page, env: Env) {
   return found;
 }
 
-/** A shot that reaches the limit closes the AI gate: from then on Find says so before a photo is taken. */
-async function holdLimit(page: Page, env: Env) {
-  await seedSession(page, env, [1]);
-  await expect.poll(async () => ((await (await page.request.get(`${env.url}/api/v1/ai/status`)).json()) as { paused: { reason: string } | null }).paused?.reason, { timeout: 30_000 }).toBe("limit");
-}
-
 const pick = (page: Page, width: number) => page.getByTestId("find-pick").setInputFiles(photo(width));
-const reads = (env: Env) => env.homebox.seen.filter((s) => s.method !== "GET" && s.method !== "HEAD");
+const writes = (env: Env) => env.homebox.seen.filter((s) => s.method !== "GET" && s.method !== "HEAD");
 
 test("pick a photo, see where it is", async ({ page, env }) => {
   const { drill } = await ready(page, env);
@@ -68,7 +62,7 @@ test("pick a photo, see where it is", async ({ page, env }) => {
   await expect(page.getByRole("heading", { name: "Where it is" })).toBeFocused();
   expect(env.ai.chats()).toHaveLength(2); // one look, one rank
   expect(env.homebox.seen.filter((s) => s.path.startsWith("/api/v1/entities")).length).toBeGreaterThan(0);
-  expect(reads(env), "Find only reads").toEqual([]); // no allowSaves(): the teardown fails on any write too
+  expect(writes(env), "Find only reads").toEqual([]); // no allowSaves(): the teardown fails on any write too
 });
 
 test("nested and not found", async ({ page, env }) => {
@@ -85,7 +79,7 @@ test("nested and not found", async ({ page, env }) => {
   await expect(page.getByText("Looked for: Teapot")).toBeVisible();
   await expect(page.getByRole("list", { name: "Matches" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Not found" })).toBeFocused();
-  expect(reads(env)).toEqual([]);
+  expect(writes(env)).toEqual([]);
 });
 
 test("a photo of nothing says so", async ({ page, env }) => {
@@ -104,8 +98,7 @@ test("paused and offline", async ({ page, env, context }) => {
   await pick(page, DRILL); // the limit is learned from the first refusal, which asks no AI
   await expect(page.getByText(/AI limit is reached/).first()).toBeVisible();
   await expect(page.getByRole("list", { name: "Matches" })).toHaveCount(0);
-  await holdLimit(page, env);
-  await page.getByRole("button", { name: "Find another" }).click();
+  await page.getByRole("button", { name: "Find another" }).click(); // Find's own refusal closed the gate
   await expect(page.getByText(/AI limit is reached/)).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Take photo" })).toHaveAttribute("aria-disabled", "true");
   await expect(page.getByRole("button", { name: "Pick a photo" })).toHaveAttribute("aria-disabled", "true");
@@ -174,8 +167,10 @@ test("find screens", async ({ page, env, context }, info) => {
 
   await priceAi(page, env, 10);
   await useAi(page, env, { monthly_limit_usd: 0.000001 });
-  await holdLimit(page, env);
   await page.reload();
+  await pick(page, DRILL); // Find's own refusal closes the gate
+  await expect(page.getByText(/AI limit is reached/).first()).toBeVisible();
+  await page.getByRole("button", { name: "Find another" }).click();
   await expect(page.getByText(/AI limit is reached/)).toHaveCount(1);
   await snap(page, info, "find-paused");
 });

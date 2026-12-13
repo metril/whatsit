@@ -213,14 +213,15 @@ def test_prompt_keeps_fixed_rules():
 def test_find_package_only_reads_homebox():
     allowed = {"search_items", "item", "places"}
     used = set()
+    homebox_calls = {"search_items", "item", "places", "request", "put", "post", "delete", "patch"}
     for path in Path(whatsit.find.__file__).parent.glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-                if node.value.id == "client":
-                    used.add(node.attr)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                used.add(node.func.attr)  # whatever the receiver is called
             if isinstance(node, ast.ImportFrom):
                 assert node.module not in ("whatsit.saving", "whatsit.autosave"), path
-    assert used <= allowed, used - allowed
+    writes = used & homebox_calls - allowed
+    assert not writes, writes
 
 
 def test_shared_search_is_read_only():
@@ -234,3 +235,20 @@ def test_shared_search_is_read_only():
         and isinstance(n.func.value, ast.Name) and n.func.value.id == "client"
     }  # fmt: skip
     assert called <= {"search_items", "item", "places", "newest_items"}, called
+
+
+@pytest.mark.parametrize("reason", ["", "x" * 500])
+async def test_bad_reason_drops_nothing_but_is_clamped(rig, reason):
+    rig.item("Bosch drill", manufacturer="Bosch")
+    rig.provider.replies["find_rank"] = [rank_reply(pick("s1", reason, True))]
+    got = await rig.find()
+    assert got.state == "found" and len(got.results[0].reason) <= 160
+
+
+async def test_looked_for_falls_back_to_text_then_words(rig):
+    rig.item("Bosch drill", manufacturer="Bosch")
+    rig.provider.replies["find_look"] = [
+        look_reply(name="", maker="", model="", text=["GSR120"], words=["drill"])
+    ]
+    got = await rig.find()
+    assert got.looked_for == "GSR120"

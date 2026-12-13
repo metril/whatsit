@@ -270,3 +270,27 @@ async def test_busy_check_comes_before_the_body_is_read(hb):
     assert read == []
     first.cancel()
     await asyncio.gather(first, return_exceptions=True)
+
+
+async def test_find_hitting_the_limit_closes_the_gate(hb):
+    await ready(hb, monthly_limit_usd=0.000001)
+    jobs = hb.app.state.jobs
+    assert jobs.gate() is None
+    r = await hb.client.post(url(hb.collection), content=jpeg())
+    assert r.status_code == 409
+    assert jobs.gate() is not None and jobs.gate().reason == "limit"
+    status = (await hb.client.get("/api/v1/ai/status")).json()
+    assert status["paused"]["reason"] == "limit"
+    jobs.answered()  # money is free again once a call settles
+    assert jobs.gate() is None
+
+
+async def test_paused_outside_closes_no_price_until_something_changes(hb):
+    await ready(hb)
+    jobs = hb.app.state.jobs
+    jobs.paused_outside("no_price")
+    assert jobs.gate().reason == "no_price"
+    jobs.wake()  # settings changed
+    assert jobs.gate() is None
+    jobs.paused_outside("ai_off")  # needs no gate: read from the settings
+    assert jobs.gate() is None

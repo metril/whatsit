@@ -28,7 +28,8 @@ async def find(state: Any, user: User, client: HomeboxClient, data: bytes) -> Fo
         "find", [image], look_prompt(), Look, person_id=user.id, group_id=None, provider=provider
     )
     look = looked.value
-    seen = clean_text(look.name or f"{look.maker} {look.model}", 80)
+    named = look.name or f"{look.maker} {look.model}".strip()
+    seen = clean_text(named or (look.text or look.words or [""])[0], 80)
     tokens = find_tokens(look.name, look.maker, look.model, look.text, look.words)
     if look.nothing or not tokens:
         return Found(state="nothing", looked_for="", results=[])

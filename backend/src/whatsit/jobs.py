@@ -288,6 +288,18 @@ class Jobs:
         """A call outside the queue got through: trouble reaching or paying the service is over."""
         if self._gate is not None:
             self._contact(rejected=False)
+            if self._gate and self._gate.reason == "limit":
+                self._gate = None  # a call settled: money may be free again
+
+    def paused_outside(self, reason: str) -> None:
+        """A call outside the queue found the spending limit or a missing price: close the gate as
+        a job would, so the page and the queue agree."""
+        now = self._clock()
+        if reason == "limit":
+            end = datetime(now.year + now.month // 12, now.month % 12 + 1, 1, tzinfo=UTC)
+            self._close("limit", end, self._fp())
+        elif reason == "no_price":
+            self._close("no_price", None, self._fp())
 
     def message(self, reason: str, values=None) -> str:
         values = values or self._state.settings.get()

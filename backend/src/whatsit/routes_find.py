@@ -25,7 +25,7 @@ MAX_FIND_BYTES = 20 * 1024 * 1024
 FIND_SECONDS = 90
 
 LIMIT = "This month's AI limit is reached, so Find is paused until it's raised or the month ends."
-NOT_READ = "The AI couldn't look at that photo."
+NOT_READ = "AI couldn't look at this photo. Try again."
 AI_OFF = "AI isn't set up, so Find can't look at photos."
 
 
@@ -40,12 +40,12 @@ def paused(reason: str, message: str) -> ApiError:
 async def _body(request: Request) -> bytes:
     declared = request.headers.get("content-length")
     if declared and declared.isascii() and declared.isdigit() and int(declared) > MAX_FIND_BYTES:
-        raise ApiError(413, "picture_too_large", "That picture is over 20 MB.")
+        raise ApiError(413, "picture_too_large", "That photo is over 20 MB.")
     data = bytearray()
     async for chunk in request.stream():
         data += chunk
         if len(data) > MAX_FIND_BYTES:
-            raise ApiError(413, "picture_too_large", "That picture is over 20 MB.")
+            raise ApiError(413, "picture_too_large", "That photo is over 20 MB.")
     return bytes(data)
 
 
@@ -71,9 +71,12 @@ async def find_route(cid: Annotated[UUID, Path()], request: Request, user: Curre
         except TimeoutError:
             raise ApiError(504, "find_slow", "That took too long. Try again.") from None
         except Paused as stop:
+            state.jobs.paused_outside(stop.reason)
             raise paused(stop.reason, state.jobs.message(stop.reason)) from None
         except NotAPhoto:
-            raise ApiError(422, "not_a_photo", "That isn't a photo whatsit can open.") from None
+            raise ApiError(
+                422, "not_a_photo", "That file isn't a photo whatsit can open."
+            ) from None
         except AiError as exc:
             reached = "AI couldn't be reached. Try again in a moment."
             text = reached if exc.kind in ("connection", "rate_limit") else NOT_READ
