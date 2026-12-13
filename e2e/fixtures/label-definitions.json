@@ -1,0 +1,44 @@
+{
+  "id_tag": {
+    "type": "homebox_asset",
+    "tape": {
+      "width_mm": 12.0,
+      "family": "tze"
+    },
+    "params": {
+      "asset_id": "000-042",
+      "name": "Wood screws",
+      "location": "M3x8 · Garage › Shelf B",
+      "qr_data": "https://homebox.example.com/a/000-042",
+      "show_qr": true
+    }
+  },
+  "name_qr": {
+    "type": "homebox_location",
+    "tape": {
+      "width_mm": 12.0,
+      "family": "tze"
+    },
+    "params": {
+      "name": "Wood screws",
+      "path": "M3x8 · Garage › Shelf B",
+      "qr_data": "https://homebox.example.com/item/11111111-2222-3333-4444-555555555555",
+      "show_qr": true
+    }
+  },
+  "text": {
+    "type": "text",
+    "tape": {
+      "width_mm": 12.0,
+      "family": "tze"
+    },
+    "params": {
+      "lines": [
+        "Wood screws",
+        "M3x8",
+        "Garage › Shelf B"
+      ],
+      "bold": false
+    }
+  }
+}

@@ -170,6 +170,11 @@ class OidcIn(BaseModel):
         return check_url(value, plain=False) or value
 
 
+class Tape(BaseModel):
+    width_mm: float
+    family: Literal["tze", "hse_2_1", "hse_3_1"] = "tze"
+
+
 class TestResult(BaseModel):
     __test__ = False  # not a pytest class, despite the name
 
