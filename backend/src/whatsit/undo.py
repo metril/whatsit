@@ -6,19 +6,25 @@ is done, the draft has no target). It uses the key of the person who pressed und
 Before any Homebox call the draft is claimed (`undoing_at`) in one statement that also checks it
 can still be undone. Clean-up never purges the photos of a claimed draft, and an undo whose claim
 fails (the photos are already purged) deletes nothing. Every way out gives the claim back; the
-start-up clears one that a crash left behind (the next undo then finds the item gone).
+claim stays when the item is gone but the draft could not be updated. Nothing clears a claim at
+start-up: a claim only ever keeps photos longer. One older than `UNDO_STALE` (an undo that was
+cut off) is taken over by the next undo of that draft, which reads the item first: gone, it
+finishes the undo and keeps the photos; there, it undoes as usual; unreadable, it refuses and
+keeps the claim.
 """
 
 import json
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from whatsit.db import Database, utcnow
 from whatsit.drafts import CAN_UNDO_WHERE, CHANGED, _fresh
 from whatsit.errors import ApiError
-from whatsit.homebox_client import HomeboxNotFound
+from whatsit.homebox_client import HomeboxNotFound, HomeboxUnavailable
 from whatsit.saving import snapshot
 from whatsit.schemas import Draft, User
 from whatsit.sessions import DraftRow
+from whatsit.spending import stamp
 
 WORDS = {
     "name": "name",
@@ -36,6 +42,7 @@ WORDS = {
     "fields": "custom fields",
 }
 CANNOT = ApiError(422, "cannot_undo", "This item cannot be taken back.")
+UNDO_STALE = timedelta(minutes=10)
 RUNNING = ApiError(409, "undo_running", "This item is being taken back right now.")
 INCOMPLETE = ApiError(409, "undo_incomplete", "Taken out of Homebox. Its photos are kept here.")
 PURGED = ApiError(422, "cannot_undo", "Its photos are only in Homebox now.")
@@ -64,10 +71,13 @@ async def undo(
         raise CHANGED
     if draft.homebox_id is None:
         raise CANNOT
+    before = await db.fetchone("SELECT undoing_at FROM drafts WHERE id = ?", (draft.id,))
+    took_over = before is not None and before["undoing_at"] is not None  # (if the claim wins)
     claimed = await db.fetchone(  # one statement: still undoable, and nobody else has it
         "UPDATE drafts AS d SET undoing_at = ? WHERE d.id = ? AND d.revision = ? "
-        f"AND d.undoing_at IS NULL AND {CAN_UNDO_WHERE} RETURNING saved_item",
-        (utcnow(), draft.id, revision),
+        f"AND (d.undoing_at IS NULL OR d.undoing_at < ?) AND {CAN_UNDO_WHERE} "
+        "RETURNING saved_item",
+        (utcnow(), draft.id, revision, stamp(datetime.now(UTC) - UNDO_STALE)),
     )
     if claimed is None:
         why = await db.fetchone(
@@ -78,13 +88,19 @@ async def undo(
         if why is not None and why["undoing_at"] is not None:
             raise RUNNING
         raise PURGED if why is not None and why["purged"] and draft.state == "saved" else CANNOT
-    complete = deleted = False
+    complete = False
+    deleted = took_over  # a cut-off undo may have deleted: the claim stays until the item is read
     try:
         client = await memberships.client(user, draft.collection_id)
         try:
             now = snapshot(await client.item(draft.homebox_id))
+            deleted = False
         except HomeboxNotFound:
             now = None  # it is gone already
+        except HomeboxUnavailable:
+            raise ApiError(
+                503, "homebox_unavailable", "Homebox did not answer. Try again."
+            ) from None
         if now is not None:
             seen = changes(json.loads(claimed["saved_item"]), now)
             if seen and not anyway:
@@ -120,4 +136,6 @@ async def undo(
         "WHERE kind = 'label' AND draft_id = ? AND state = 'queued'",
         (when, draft.id),
     )
+    if took_over and now is None:  # a cut-off undo, finished: say where the photos stand
+        raise INCOMPLETE
     return await _fresh(db, draft.id, homebox_url)

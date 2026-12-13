@@ -11,7 +11,7 @@ from shoot import add_draft, make_group, pictures_done, put_photo, shoot_one
 from whatsit.cleanup import GUARD, Cleaner
 from whatsit.db import utcnow
 from whatsit.errors import ApiError
-from whatsit.homebox_client import HomeboxClient, NewItem
+from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable, NewItem
 from whatsit.saving import snapshot
 from whatsit.sessions import find_draft, find_photo
 from whatsit.undo import undo
@@ -349,14 +349,6 @@ async def test_failed_undo_releases_claim(hb):
     assert await cleaner(hb, 31).sweep() == 1 and await purged(hb, pid)
 
 
-async def test_stale_undo_claim_cleared_at_start(hb, make_client, data_dir):
-    _, did, _ = await undoable(hb)
-    await hb.app.state.db.execute("UPDATE drafts SET undoing_at = ?", (utcnow(),))
-    app, _ = await make_client()
-    row = await app.state.db.fetchone("SELECT undoing_at FROM drafts WHERE id = ?", (did,))
-    assert row["undoing_at"] is None
-
-
 async def test_sweep_between_precheck_and_claim_refuses_undo(hb, monkeypatch):
     pid, did, item_id = await undoable(hb)
     db = hb.app.state.db
@@ -423,3 +415,68 @@ async def test_unfinished_undo_keeps_its_claim_across_a_restart(hb, make_client)
         await Cleaner(app.state, clock=lambda: datetime.now(UTC) + timedelta(days=31)).sweep() == 0
     )
     assert len(on_disk(hb, pid)) == 3
+
+
+LONG_AGO = "2020-01-01T00:00:00.000000Z"
+
+
+async def claimed_long_ago(hb):
+    """A crash after the delete: the item is gone, the draft is still saved and claimed."""
+    pid, did, item_id = await undoable(hb)
+    await hb.app.state.db.execute("UPDATE drafts SET undoing_at = ? WHERE id = ?", (LONG_AGO, did))
+    return pid, did, item_id
+
+
+async def test_crash_after_delete_then_restart_keeps_photos_and_retry_finishes(hb, make_client):
+    pid, did, item_id = await claimed_long_ago(hb)
+    del hb.fake.items[hb.collection][item_id]
+    app, _ = await make_client()  # a restart
+    row = await app.state.db.fetchone("SELECT undoing_at FROM drafts WHERE id = ?", (did,))
+    assert row["undoing_at"] == LONG_AGO
+    later = datetime.now(UTC) + timedelta(days=400)
+    assert await Cleaner(app.state, clock=lambda: later).sweep() == 0
+    assert len(on_disk(hb, pid)) == 3 and not await purged(hb, pid)
+    with pytest.raises(ApiError) as e:
+        await take_back(hb, did)
+    assert (e.value.code, e.value.message) == (
+        "undo_incomplete",
+        "Taken out of Homebox. Its photos are kept here.",
+    )
+    row = await app.state.db.fetchone("SELECT state, undoing_at FROM drafts WHERE id = ?", (did,))
+    assert (row["state"], row["undoing_at"]) == ("ready", None)
+    assert not await purged(hb, pid)
+
+
+async def test_takeover_undoes_normally_when_the_item_exists(hb):
+    _, did, item_id = await claimed_long_ago(hb)
+    hb.fake.calls.clear()
+    out = await take_back(hb, did)
+    assert out.state == "ready"
+    assert len([c for c in hb.fake.calls if c[0] == "DELETE"]) == 1
+    assert item_id not in hb.fake.items[hb.collection]
+
+
+async def test_fresh_claim_is_not_taken_over(hb):
+    _, did, item_id = await undoable(hb)
+    await hb.app.state.db.execute("UPDATE drafts SET undoing_at = ?", (utcnow(),))
+    hb.fake.calls.clear()
+    with pytest.raises(ApiError) as e:
+        await take_back(hb, did)
+    assert (e.value.status, e.value.code) == (409, "undo_running")
+    assert [c for c in hb.fake.calls if c[0] == "DELETE"] == []
+    assert item_id in hb.fake.items[hb.collection]
+
+
+async def test_takeover_that_cannot_read_homebox_keeps_the_claim(hb, monkeypatch):
+    pid, did, _ = await claimed_long_ago(hb)
+
+    async def down(self, item_id):
+        raise HomeboxUnavailable("down")
+
+    monkeypatch.setattr(HomeboxClient, "item", down)
+    with pytest.raises(ApiError) as e:
+        await take_back(hb, did)
+    assert e.value.status == 503
+    row = await hb.app.state.db.fetchone("SELECT undoing_at FROM drafts WHERE id = ?", (did,))
+    assert row["undoing_at"] is not None
+    assert await cleaner(hb, 400).sweep() == 0
