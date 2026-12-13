@@ -13,7 +13,7 @@ import json
 from typing import Any
 
 from whatsit.db import Database, utcnow
-from whatsit.drafts import CAN_UNDO, CAN_UNDO_WHERE, CHANGED, _fresh
+from whatsit.drafts import CAN_UNDO_WHERE, CHANGED, _fresh
 from whatsit.errors import ApiError
 from whatsit.homebox_client import HomeboxNotFound
 from whatsit.saving import snapshot
@@ -36,6 +36,10 @@ WORDS = {
     "fields": "custom fields",
 }
 CANNOT = ApiError(422, "cannot_undo", "This item cannot be taken back.")
+RUNNING = ApiError(409, "undo_running", "This item is being taken back right now.")
+INCOMPLETE = ApiError(
+    409, "undo_incomplete", "The item was taken out of Homebox but this entry could not be updated."
+)
 PURGED = ApiError(422, "cannot_undo", "Its photos are only in Homebox now.")
 
 
@@ -60,24 +64,23 @@ async def undo(
 ) -> Draft:
     if draft.revision != revision:
         raise CHANGED
-    row = await db.fetchone(
-        f"SELECT d.saved_item, {CAN_UNDO}, EXISTS (SELECT 1 FROM photos p "
-        "WHERE p.group_id = d.group_id AND p.purged_at IS NOT NULL) AS purged "
-        "FROM drafts d WHERE d.id = ?",
-        (draft.id,),
-    )
-    if row is None or not row["can_undo"] or draft.homebox_id is None:
-        raise PURGED if row is not None and row["purged"] and draft.state == "saved" else CANNOT
+    if draft.homebox_id is None:
+        raise CANNOT
     claimed = await db.fetchone(  # one statement: still undoable, and nobody else has it
         "UPDATE drafts AS d SET undoing_at = ? WHERE d.id = ? AND d.revision = ? "
-        f"AND d.undoing_at IS NULL AND {CAN_UNDO_WHERE} RETURNING id",
+        f"AND d.undoing_at IS NULL AND {CAN_UNDO_WHERE} RETURNING saved_item",
         (utcnow(), draft.id, revision),
     )
     if claimed is None:
-        purged = await db.fetchone(
-            "SELECT 1 FROM photos WHERE group_id = ? AND purged_at IS NOT NULL", (draft.group_id,)
+        why = await db.fetchone(
+            "SELECT d.undoing_at, EXISTS (SELECT 1 FROM photos p WHERE p.group_id = d.group_id "
+            "AND p.purged_at IS NOT NULL) AS purged FROM drafts d WHERE d.id = ?",
+            (draft.id,),
         )
-        raise PURGED if purged is not None and draft.state == "saved" else CANNOT
+        if why is not None and why["undoing_at"] is not None:
+            raise RUNNING
+        raise PURGED if why is not None and why["purged"] and draft.state == "saved" else CANNOT
+    complete = deleted = False
     try:
         client = await memberships.client(user, draft.collection_id)
         try:
@@ -85,7 +88,7 @@ async def undo(
         except HomeboxNotFound:
             now = None  # it is gone already
         if now is not None:
-            seen = changes(json.loads(row["saved_item"]), now)
+            seen = changes(json.loads(claimed["saved_item"]), now)
             if seen and not anyway:
                 raise ApiError(
                     409,
@@ -97,18 +100,21 @@ async def undo(
                 await client.delete_item(draft.homebox_id)
             except HomeboxNotFound:
                 pass
+        deleted = True  # from here the claim stays if the draft cannot be updated
         when = utcnow()
         done = await db.fetchone(
             "UPDATE drafts SET state = 'ready', homebox_id = NULL, saved_item = NULL, "
             "approved_by = NULL, approved_at = NULL, approved_how = NULL, undone_at = ?, "
             "touched_at = ?, revision = revision + 1, undoing_at = NULL WHERE id = ? "
-            "AND revision = ? AND state = 'saved' RETURNING id",
-            (when, when, draft.id, revision),
+            "AND state = 'saved' RETURNING id",  # the claim already pins the draft
+            (when, when, draft.id),
         )
+        complete = done is not None
     finally:
-        await db.execute("UPDATE drafts SET undoing_at = NULL WHERE id = ?", (draft.id,))
-    if done is None:
-        raise CHANGED
+        if complete or not deleted:
+            await db.execute("UPDATE drafts SET undoing_at = NULL WHERE id = ?", (draft.id,))
+    if done is None:  # the item is gone: the claim stays, so no sweep purges its photos
+        raise INCOMPLETE
     await db.execute("DELETE FROM save_steps WHERE draft_id = ?", (draft.id,))
     await db.execute("DELETE FROM labels WHERE draft_id = ?", (draft.id,))
     await db.execute(  # a design waiting for the old row must not meet the next one

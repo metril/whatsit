@@ -70,7 +70,9 @@ STILL_PREPARING = "{n} photo was still being prepared and wasn't sent."
 STILL_PREPARING_MANY = "{n} photos were still being prepared and weren't sent."
 TARGET_GONE = "That item isn't in Homebox any more. Choose again or save as new."
 BULK = "sure"  # `approved_how` of a draft approved with "approve every sure draft"
-CHECK_HOMEBOX = "Check Homebox for {name}: it may already be there. Approve again to look for it."
+CHECK_HOMEBOX = (
+    "Check Homebox for {name}: it may already be there. Reopen it and approve again to look for it."
+)
 AUTO = "auto"  # `approved_how` of a draft that auto-save approved
 NOT_SURE = "This is no longer sure. Look at it again."
 QUANTITY_MOVED = "Its quantity was changed in Homebox, so none was added. Check it there."

@@ -355,3 +355,56 @@ async def test_stale_undo_claim_cleared_at_start(hb, make_client, data_dir):
     app, _ = await make_client()
     row = await app.state.db.fetchone("SELECT undoing_at FROM drafts WHERE id = ?", (did,))
     assert row["undoing_at"] is None
+
+
+async def test_sweep_between_precheck_and_claim_refuses_undo(hb, monkeypatch):
+    pid, did, item_id = await undoable(hb)
+    db = hb.app.state.db
+    real = type(db).fetchone
+    swept = []
+
+    async def racing(self, sql, params=()):
+        if sql.startswith("UPDATE drafts AS d SET undoing_at") and not swept:
+            swept.append(await cleaner(hb, 31).sweep())
+        return await real(self, sql, params)
+
+    monkeypatch.setattr(type(db), "fetchone", racing)
+    with pytest.raises(ApiError) as e:
+        await take_back(hb, did)
+    assert swept == [1] and (e.value.status, e.value.code) == (422, "cannot_undo")
+    assert [c for c in hb.fake.calls if c[0] == "DELETE"] == []
+    assert item_id in hb.fake.items[hb.collection]
+
+
+async def test_two_undos_at_once_one_wins(hb, monkeypatch):
+    _, did, _ = await undoable(hb)
+    real = HomeboxClient.delete_item
+    second = []
+
+    async def second_one(self, item_id):
+        with pytest.raises(ApiError) as e:
+            await take_back(hb, did)
+        second.append(e.value)
+        return await real(self, item_id)
+
+    monkeypatch.setattr(HomeboxClient, "delete_item", second_one)
+    hb.fake.calls.clear()
+    await take_back(hb, did)
+    assert len([c for c in hb.fake.calls if c[0] == "DELETE"]) == 1
+    assert (second[0].status, second[0].code) == (409, "undo_running")
+    assert "being taken back" in second[0].message
+
+
+async def test_lost_final_update_keeps_the_claim_so_photos_stay(hb, monkeypatch):
+    pid, did, _ = await undoable(hb)
+    real = HomeboxClient.delete_item
+
+    async def then_moved(self, item_id):
+        await real(self, item_id)
+        await hb.app.state.db.execute("UPDATE drafts SET state = 'skipped' WHERE id = ?", (did,))
+
+    monkeypatch.setattr(HomeboxClient, "delete_item", then_moved)
+    with pytest.raises(ApiError) as e:
+        await take_back(hb, did)
+    assert e.value.code == "undo_incomplete"
+    assert await cleaner(hb, 31).sweep() == 0 and not await purged(hb, pid)
