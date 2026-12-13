@@ -389,3 +389,23 @@ async def test_try_all_failing_does_not_clear_a_pause(world):
     jobs.answered = lambda: pytest.fail("answered() after only failures")
     r = await run(world, "find_look")
     assert r.status_code == 200 and r.json()["current"]["error"]
+
+
+async def test_try_trickled_body_gives_up_400(world, monkeypatch):
+    from whatsit import routes_prompts
+
+    monkeypatch.setattr(routes_prompts, "IDLE_S", 0.3)
+    monkeypatch.setattr(routes_prompts, "TRY_SECONDS", 0.5)
+
+    async def trickle():  # a byte every 0.2 s: never idle for long, never finished
+        for _ in range(50):
+            yield b" "
+            await asyncio.sleep(0.2)
+
+    r = await world.client.post(
+        f"{BASE}/chat/try", content=trickle(), headers={"content-type": "application/json"}
+    )
+    assert code(r) == (400, "upload_incomplete")
+    assert world.app.state.trying == set()
+    monkeypatch.undo()
+    assert (await run(world, "find_look")).status_code == 200  # not locked out

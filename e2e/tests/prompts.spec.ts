@@ -162,6 +162,7 @@ test("custom field round trip", async ({ page, env }) => {
   const put = env.homebox.seen.filter((s) => s.method === "PUT").at(-1)!.body as Record<string, any>;
   expect(put.fields.map((f: any) => [f.name, f.type, f.textValue])).toEqual([["Voltage", "text", "230 V"]]);
   expect(put.parentId, "the place is sent back").toBe(env.homebox.garage);
+  expect(put.locationId ?? put.parentId, "locationId/parent survive the round trip").toBe(env.homebox.garage);
   expect(put.fields[0].id, "a new field has no id").toBeUndefined();
 });
 
@@ -415,9 +416,10 @@ test("Homebox custom fields @contract", async ({ page, env, realHomebox: hb }) =
     const voltage = made.fields[0].id;
 
     // A later save from Tidy keeps the fields, with their ids and values.
+    const tag = (await call("POST", "/tags", { name: "Kept" })).json;
     for (const id of [lost.id, second]) {
       const item = (await call("GET", `/entities/${id}`)).json;
-      expect((await call("PUT", `/entities/${id}`, putBody(item, { description: "" }))).status).toBe(200);
+      expect((await call("PUT", `/entities/${id}`, putBody(item, { description: "", tagIds: [tag.id] }))).status).toBe(200);
     }
     await page.goto(`${env.url}/tidy`);
     await page.getByRole("button", { name: "Show items" }).click();
@@ -440,6 +442,8 @@ test("Homebox custom fields @contract", async ({ page, env, realHomebox: hb }) =
     expect(tidied2.description).toContain("kept in the garage");
     expect(tidied2.fields.map((f: any) => [f.id, f.name, f.textValue])).toEqual([[voltage, "Voltage", "12 V"]]);
     expect(tidied2.attachments).toHaveLength(2);
+    expect(tidied.tags.map((t: any) => t.id), "Tidy keeps the tags").toContain(tag.id);
+    expect(tidied2.tags.map((t: any) => t.id), "Tidy keeps the tags").toContain(tag.id);
     expect(tidied2.parent.id, "the place is kept").toBe(place.id);
   } finally {
     await proxy.close();

@@ -24,6 +24,8 @@ const docker = (...args: string[]) => run("docker", args, { maxBuffer: 16 * 1024
 
 // Which image is under test. Not an app setting: it only tells this harness what to run.
 const IMAGE = process.env.E2E_IMAGE ?? "whatsit:e2e";
+// E2E_SHOTS (read in prompts.spec.ts) is likewise test-only: a folder outside the repo where the
+// screenshots are copied too. They are always attached to the report as well.
 
 export interface Env {
   url: string;

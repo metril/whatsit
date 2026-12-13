@@ -143,7 +143,11 @@ async def try_route(name: str, user: AdminUser, request: Request) -> TryOut:
         raise ApiError(409, "trying", "Already trying a prompt.")
     state.trying.add(user.id)
     try:
-        body = await _json(request)
+        try:
+            async with asyncio.timeout(TRY_SECONDS):  # a slow trickle can't hold the slot
+                body = await _json(request)
+        except TimeoutError:
+            raise ApiError(400, "upload_incomplete", "The photo did not arrive in full.") from None
         if body.photo is not None and len(body.photo) > MAX_PHOTO:
             raise ApiError(413, "picture_too_large", "That photo is over 20 MB.")
         inp = TryInput(
