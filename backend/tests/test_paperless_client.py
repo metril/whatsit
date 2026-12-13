@@ -174,3 +174,44 @@ async def test_runaway_ties_raise_instead_of_skipping(fake, monkeypatch):
     monkeypatch.setattr(paperless_client, "MAX_TIED", 250)
     with pytest.raises(PaperlessError, match="same moment"):
         await client().changed("2026-01-01T00:00:00+00:00", [5], [])
+
+
+async def test_order_ignored_raises_instead_of_losing_rows(fake, monkeypatch):
+    for i in range(250, 0, -1):  # newest first, as Paperless sorts when `ordering` is dropped
+        fake.doc(i, f"2026-03-01T10:{i // 60:02d}:{i % 60:02d}+00:00", tags=[5])
+    fake.ignore_ordering = True
+    monkeypatch.setattr(paperless_client, "MAX_DOCS", 120)
+    with pytest.raises(PaperlessError):
+        await client().changed("2026-01-01T00:00:00+00:00", [5], [])
+
+
+async def test_repeated_tied_row_raises(fake, monkeypatch):
+    for i in range(1, 251):
+        fake.doc(i, "2026-03-01T10:00:00+00:00", tags=[5])
+    fake.repeat_tie = True
+    monkeypatch.setattr(paperless_client, "MAX_DOCS", 120)
+    with pytest.raises(PaperlessError):
+        await client().changed("2026-01-01T00:00:00+00:00", [5], [])
+
+
+async def test_edit_during_a_read_restarts_it_and_loses_nothing(fake):
+    for i in range(1, 251):
+        fake.doc(i, f"2026-03-01T10:{i // 60:02d}:{i % 60:02d}+00:00", tags=[5])
+    fake.after_first_page = lambda: fake.docs.pop(0)  # document 1 is deleted mid-read
+    found = await client().changed("2026-01-01T00:00:00+00:00", [5], [])
+    assert [d.id for d in found] == list(range(2, 251))
+
+
+async def test_a_read_that_keeps_changing_gives_up(fake):
+    for i in range(1, 251):
+        fake.doc(i, f"2026-03-01T10:{i // 60:02d}:{i % 60:02d}+00:00", tags=[5])
+    original = fake._page
+
+    def always_shifting(request, rows):
+        if request.url.params.get("page") == "2" and fake.docs:
+            fake.docs.pop(0)
+        return original(request, rows)
+
+    fake._page = always_shifting
+    with pytest.raises(PaperlessError):
+        await client().changed("2026-01-01T00:00:00+00:00", [5], [])

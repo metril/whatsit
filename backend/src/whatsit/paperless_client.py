@@ -18,6 +18,7 @@ NAME = "Paperless"
 VERSION_HEADER = "application/json; version=10"
 TIMEOUT_S = 15.0
 PAGE_SIZE = 100
+RESTARTS = 3  # a read that Paperless changes under us starts over this many times
 MAX_TIED = 5000  # most documents sharing one change time that are read before giving up
 MAX_DOCS = 1000  # of one filter, per round; the oldest come first and the rest wait a round
 MAX_THUMB = 2_000_000
@@ -32,6 +33,10 @@ class PaperlessError(Exception):
 
 
 class PaperlessRefused(PaperlessError):  # 401 or 403
+    pass
+
+
+class _Unsteady(PaperlessError):  # the list changed or came in the wrong order mid-read
     pass
 
 
@@ -134,11 +139,27 @@ class Paperless:
     ) -> tuple[list[dict], bool]:
         """(rows, cut): every page by number, and whether the cap stopped it with more left.
 
-        With `ties`, rows sharing the change time of the last row under the cap are read too: the
-        next round asks for documents after that time, so none of them may be left behind."""
+        With `ties`, the rows must come strictly in (modified, id) order and `count` must stay the
+        same; otherwise the whole read starts over, and after `RESTARTS` tries it fails. Rows
+        sharing the change time of the last row under the cap are read too: the next round asks
+        for documents after that time, so none of them may be left behind."""
+        for attempt in range(RESTARTS + 1):
+            try:
+                return await self._read_once(path, params, cap, listing=listing, ties=ties)
+            except _Unsteady:
+                if attempt == RESTARTS:
+                    raise PaperlessError(
+                        "Paperless kept changing while its documents were read. Try again."
+                    ) from None
+        raise AssertionError("unreachable")
+
+    async def _read_once(
+        self, path: str, params: dict[str, str], cap: int, *, listing: bool, ties: bool
+    ) -> tuple[list[dict], bool]:
         rows: list[dict] = []
         number = 1
         more = False
+        count = None
         while True:
             page = await self._get(
                 path,
@@ -148,6 +169,16 @@ class Paperless:
             results = page.get("results") if isinstance(page, dict) else None
             if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
                 raise PaperlessError(ODD)
+            if ties:
+                if count is None:
+                    count = page.get("count")
+                elif page.get("count") != count:
+                    raise _Unsteady(ODD)
+                after = _order(rows[-1]) if rows else None
+                for row in results:
+                    if after is not None and _order(row) <= after:
+                        raise _Unsteady(ODD)
+                    after = _order(row)
             rows += results
             more = page.get("next") is not None and bool(results)
             if not more:
@@ -205,6 +236,13 @@ class Paperless:
         if status >= 300:
             raise PaperlessError("Paperless redirected the request. Use the final address.")
         return status, headers, body
+
+
+def _order(row: dict) -> tuple[datetime, int]:
+    try:
+        return _moment(_text(row, "modified")), _int(row.get("id"))
+    except ValueError:
+        raise PaperlessError(ODD) from None
 
 
 def _int(value: Any) -> int:

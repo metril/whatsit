@@ -25,6 +25,9 @@ class FakePaperless:
         self.page_size_cap = 100
         self.forced: httpx.Response | Exception | None = None  # answers everything
         self.deny: dict[str, int] = {}  # path (after /api) -> status, for a missing permission
+        self.ignore_ordering = False  # lists come in stored order, whatever was asked
+        self.repeat_tie = False  # each later page starts with the last row of the page before
+        self.after_first_page = None  # a function run once, after the first page of documents
         self.thumb_type = "image/webp"
         self.thumb_body = PNG
         mock.route(host="paperless.example.com").mock(side_effect=self._handle)
@@ -79,7 +82,11 @@ class FakePaperless:
             ]
             return self._page(request, rows)
         if path == "/documents/":
-            return self._page(request, self._filtered(account, q))
+            answer = self._page(request, self._filtered(account, q))
+            if self.after_first_page is not None and q.get("page", "1") == "1":
+                edit, self.after_first_page = self.after_first_page, None
+                edit()
+            return answer
         parts = path.strip("/").split("/")
         if parts[0] == "documents" and len(parts) in (2, 3) and parts[1].isdigit():
             doc = next((d for d in self.visible(account) if d["id"] == int(parts[1])), None)
@@ -106,7 +113,7 @@ class FakePaperless:
         if "modified__gt" in q:
             floor = when(q["modified__gt"])
             rows = [d for d in rows if when(d["modified"]) > floor]
-        if q.get("ordering") == "modified,id":
+        if q.get("ordering") == "modified,id" and not self.ignore_ordering:
             rows = sorted(rows, key=lambda d: (when(d["modified"]), d["id"]))
         fields = q.get("fields")
         if fields:
@@ -119,6 +126,8 @@ class FakePaperless:
         size = min(int(q.get("page_size", 25)), self.page_size_cap)
         number = int(q.get("page", 1))
         chunk = rows[(number - 1) * size : number * size]
+        if self.repeat_tie and number > 1:
+            chunk = [rows[(number - 1) * size - 1], *chunk[:-1]]
         more = number * size < len(rows)
         # Paperless builds `next` from the host it believes it has: never to be followed.
         following = f"{WRONG_HOST}{request.url.path}?page={number + 1}" if more else None
