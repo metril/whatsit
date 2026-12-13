@@ -32,6 +32,7 @@ from whatsit.homebox_client import (
     HomeboxUnavailable,
     NewItem,
     UploadTooLarge,
+    asset_of,
     attachment_names,
 )
 from whatsit.schemas import User
@@ -184,12 +185,6 @@ def _stamp(moment: float) -> str:
 
 def _moment(text: str) -> float:
     return datetime.fromisoformat(text).timestamp()
-
-
-def asset_of(item: dict) -> str | None:
-    """The asset id Homebox gave an item; none when it has none yet (`""`, `000-000`)."""
-    asset = item.get("assetId")
-    return asset if isinstance(asset, str) and asset not in ("", "000-000") else None
 
 
 MAX_NEW_FIELDS = 10  # custom fields added to one item in one save

@@ -57,6 +57,20 @@ def changes(saved: dict, now: dict) -> list[dict[str, Any]]:
     ]
 
 
+def _after(draft_id: str, when: str) -> list[tuple[str, tuple]]:
+    """What goes with an undone draft, in the same transaction as the undo itself."""
+    done = "EXISTS (SELECT 1 FROM drafts WHERE id = ? AND state = 'ready' AND undone_at = ?)"
+    return [
+        (f"DELETE FROM save_steps WHERE draft_id = ? AND {done}", (draft_id, draft_id, when)),
+        (f"DELETE FROM labels WHERE draft_id = ? AND {done}", (draft_id, draft_id, when)),
+        (  # a design waiting for the old row must not meet the next one
+            "UPDATE jobs SET state = 'superseded', finished_at = ? "
+            f"WHERE kind = 'label' AND draft_id = ? AND state = 'queued' AND {done}",
+            (when, draft_id, draft_id, when),
+        ),
+    ]
+
+
 async def undo(
     db: Database,
     memberships,
@@ -110,32 +124,36 @@ async def undo(
                     "Changed in Homebox since saving: " + ", ".join(c["field"] for c in seen) + ".",
                     {"changes": seen},
                 )
+            deleted = True  # an answer that never came may still mean it went: the claim stays
             try:
                 await client.delete_item(draft.homebox_id)
             except HomeboxNotFound:
                 pass
+            except HomeboxUnavailable:
+                raise ApiError(
+                    503, "homebox_unavailable", "Homebox did not answer. Check before trying again."
+                ) from None
         deleted = True  # from here the claim stays if the draft cannot be updated
         when = utcnow()
-        done = await db.fetchone(
-            "UPDATE drafts SET state = 'ready', homebox_id = NULL, saved_item = NULL, "
-            "approved_by = NULL, approved_at = NULL, approved_how = NULL, undone_at = ?, "
-            "touched_at = ?, revision = revision + 1, undoing_at = NULL WHERE id = ? "
-            "AND state = 'saved' RETURNING id",  # the claim already pins the draft
-            (when, when, draft.id),
+        done_rows, *_ = await db.fetch_atomic(
+            [
+                (
+                    "UPDATE drafts SET state = 'ready', homebox_id = NULL, saved_item = NULL, "
+                    "approved_by = NULL, approved_at = NULL, approved_how = NULL, undone_at = ?, "
+                    "touched_at = ?, revision = revision + 1, undoing_at = NULL WHERE id = ? "
+                    "AND state = 'saved' RETURNING id",  # the claim already pins the draft
+                    (when, when, draft.id),
+                ),
+                *_after(draft.id, when),
+            ]
         )
+        done = done_rows[0] if done_rows else None
         complete = done is not None
     finally:
         if complete or not deleted:
             await db.execute("UPDATE drafts SET undoing_at = NULL WHERE id = ?", (draft.id,))
     if done is None:  # the item is gone: the claim stays, so no sweep purges its photos
         raise INCOMPLETE
-    await db.execute("DELETE FROM save_steps WHERE draft_id = ?", (draft.id,))
-    await db.execute("DELETE FROM labels WHERE draft_id = ?", (draft.id,))
-    await db.execute(  # a design waiting for the old row must not meet the next one
-        "UPDATE jobs SET state = 'superseded', finished_at = ? "
-        "WHERE kind = 'label' AND draft_id = ? AND state = 'queued'",
-        (when, draft.id),
-    )
     if took_over and now is None:  # a cut-off undo, finished: say where the photos stand
         raise INCOMPLETE
     return await _fresh(db, draft.id, homebox_url)

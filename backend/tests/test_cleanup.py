@@ -480,3 +480,51 @@ async def test_takeover_that_cannot_read_homebox_keeps_the_claim(hb, monkeypatch
     row = await hb.app.state.db.fetchone("SELECT undoing_at FROM drafts WHERE id = ?", (did,))
     assert row["undoing_at"] is not None
     assert await cleaner(hb, 400).sweep() == 0
+
+
+async def test_takeover_that_finds_the_item_changed_gives_back_its_claim(hb):
+    _, did, item_id = await claimed_long_ago(hb)
+    hb.fake.items[hb.collection][item_id]["name"] = "Mallet"
+    with pytest.raises(ApiError) as e:
+        await take_back(hb, did)
+    assert (e.value.status, e.value.code) == (409, "item_changed")
+    row = await hb.app.state.db.fetchone("SELECT undoing_at FROM drafts WHERE id = ?", (did,))
+    assert row["undoing_at"] is None
+
+
+async def test_delete_that_timed_out_after_it_went_through_keeps_its_claim(hb, monkeypatch):
+    from whatsit.homebox_client import HomeboxUnavailable
+
+    pid, did, item_id = await undoable(hb)
+    real = HomeboxClient.delete_item
+
+    async def lost_answer(self, item):
+        await real(self, item)
+        raise HomeboxUnavailable("timeout", maybe_done=True)
+
+    monkeypatch.setattr(HomeboxClient, "delete_item", lost_answer)
+    with pytest.raises(ApiError):
+        await take_back(hb, did)
+    row = await hb.app.state.db.fetchone(
+        "SELECT state, undoing_at FROM drafts WHERE id = ?", (did,)
+    )
+    assert row["state"] == "saved" and row["undoing_at"] is not None
+    assert await cleaner(hb, 31).sweep() == 0 and not await purged(hb, pid)
+
+
+async def test_final_undo_statements_land_together_or_not_at_all(hb):
+    _, did, _ = await undoable(hb)
+    db = hb.app.state.db
+    await db.execute(
+        "INSERT INTO labels (id, draft_id, session_id, state, created_at) "
+        "SELECT 'l1', id, session_id, 'ready', 'now' FROM drafts WHERE id = ?",
+        (did,),
+    )
+    await db.execute(
+        "CREATE TRIGGER nope BEFORE DELETE ON labels BEGIN SELECT RAISE(ABORT, 'no'); END"
+    )
+    with pytest.raises(Exception):  # noqa: B017
+        await take_back(hb, did)
+    row = await db.fetchone("SELECT state FROM drafts WHERE id = ?", (did,))
+    assert row["state"] == "saved"
+    assert await db.fetchone("SELECT 1 FROM save_steps WHERE draft_id = ?", (did,)) is not None

@@ -368,7 +368,7 @@ async def test_targeted_item_keeps_no_asset_id(tmp_path):
 
 @pytest.mark.parametrize("odd", ["", "000-000", 0, None])
 def test_odd_asset_ids_are_stored_as_null(odd):
-    from whatsit.saving import asset_of
+    from whatsit.homebox_client import asset_of
 
     assert asset_of({"assetId": odd}) is None
     assert asset_of({"assetId": "000-004"}) == "000-004"
@@ -601,3 +601,93 @@ async def test_rejection_text_scrubbed_before_ai(make):
     for secret in (item, "000-001", "homebox.example.com", "http", "0b9f2c1e"):
         assert secret not in user
     assert "QR too long" in user and "[removed]" in user
+
+
+async def several(w, items: dict, count=3):
+    """`count` old saved items; their homebox ids map to what the stub reads answer."""
+    dids = []
+    for i in range(count):
+        did = await saved(w, f"o{i}", asset=None, target="x")
+        row = await w.db.fetchone("SELECT homebox_id FROM drafts WHERE id = ?", (did,))
+        items[row["homebox_id"]] = items.get("*")
+        dids.append(did)
+    return dids
+
+
+async def asset_of_draft(w, did):
+    return (await w.db.fetchone("SELECT asset_id FROM drafts WHERE id = ?", (did,)))["asset_id"]
+
+
+class Slow(Reads):
+    async def item(self, item_id):
+        import asyncio
+
+        self.reads.append(item_id)
+        await asyncio.sleep(30)
+
+
+async def test_slow_homebox_never_holds_asset_fill_past_its_budget(make, monkeypatch):
+    import time
+
+    from whatsit.labels import assets
+
+    w = await make()
+    monkeypatch.setattr(assets, "ASSET_BUDGET_S", 0.3)
+    slow = w.state.memberships = Slow({})
+    await several(w, {})
+    began = time.monotonic()
+    await assets.fill_asset_ids(w.state, w.user, SESSION)
+    assert time.monotonic() - began < 1.5 and len(slow.reads) == 1
+
+
+async def test_down_homebox_stops_asset_fill_at_the_first_failure(make):
+    from whatsit.homebox_client import HomeboxUnavailable
+    from whatsit.labels.assets import fill_asset_ids
+
+    w = await make()
+    items = {"*": HomeboxUnavailable("down")}
+    dids = await several(w, items)
+    w.state.memberships = reads = Reads(items)
+    await fill_asset_ids(w.state, w.user, SESSION)
+    assert len(reads.reads) == 1
+    assert [await asset_of_draft(w, d) for d in dids] == [None] * 3
+
+
+async def test_unauthorized_homebox_stops_asset_fill(make):
+    from whatsit.homebox_client import HomeboxUnauthorized
+    from whatsit.labels.assets import fill_asset_ids
+
+    w = await make()
+    items = {"*": HomeboxUnauthorized("no")}
+    await several(w, items)
+    w.state.memberships = reads = Reads(items)
+    await fill_asset_ids(w.state, w.user, SESSION)
+    assert len(reads.reads) == 1
+
+
+async def test_deleted_item_is_noted_as_having_no_asset(make):
+    from whatsit.homebox_client import HomeboxNotFound
+    from whatsit.labels.assets import fill_asset_ids
+
+    w = await make()
+    items = {"*": HomeboxNotFound("gone")}
+    dids = await several(w, items)
+    w.state.memberships = reads = Reads(items)
+    await fill_asset_ids(w.state, w.user, SESSION)
+    await fill_asset_ids(w.state, w.user, SESSION)
+    assert len(reads.reads) == 3  # each once
+    assert [await asset_of_draft(w, d) for d in dids] == [""] * 3
+
+
+async def test_label_designed_before_its_asset_id_is_rebuilt_when_it_arrives(make):
+    from whatsit.labels.assets import fill_asset_ids
+
+    w = await make(label_reply(kind="id_tag"))
+    did = await saved(w, asset=None)
+    await labels(w, did)
+    assert json.loads((await label(w, did))["definition"])["type"] == "homebox_location"
+    row = await w.db.fetchone("SELECT homebox_id FROM drafts WHERE id = ?", (did,))
+    w.state.memberships = Reads({row["homebox_id"]: {"assetId": "000-009"}})
+    await fill_asset_ids(w.state, w.user, SESSION)
+    definition = json.loads((await label(w, did))["definition"])
+    assert definition["type"] == "homebox_asset" and definition["params"]["asset_id"] == "000-009"

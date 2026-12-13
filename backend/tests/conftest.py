@@ -76,8 +76,13 @@ async def make_client(data_dir):
     """Build an app with its lifespan running; raise_app_exceptions=False so 500s are observable."""
     stack = []
 
-    async def make(static_dir=None, routers=()):
-        app = create_app(data_dir=data_dir, static_dir=static_dir, extra_routers=routers)
+    async def make(static_dir=None, routers=(), print_mover_s=None):
+        app = create_app(
+            data_dir=data_dir,
+            static_dir=static_dir,
+            extra_routers=routers,
+            print_mover_s=print_mover_s,
+        )
         ctx = app.router.lifespan_context(app)
         await ctx.__aenter__()
         client = new_client(app)

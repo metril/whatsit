@@ -36,11 +36,11 @@ from whatsit.documents.save import save_receipt
 from whatsit.dupes import Checker
 from whatsit.errors import ApiError, install_error_handlers
 from whatsit.jobs import Jobs
+from whatsit.labels.printing import PrintMover
 from whatsit.memberships import Memberships
 from whatsit.photos import PhotoStore
 from whatsit.pictures import PictureWorker
 from whatsit.prompts import PromptStore
-from whatsit.routes_labels import PrintMover
 from whatsit.saving import Saver
 from whatsit.secretbox import SecretBox
 from whatsit.session import SessionMiddleware
@@ -166,7 +166,8 @@ def create_app(
     data_dir: Path = Path("/data"),
     static_dir: Path | None = DEFAULT_STATIC_DIR,
     extra_routers: Sequence[APIRouter] = (),
-) -> FastAPI:
+    print_mover_s: float | None = 5.0,
+) -> FastAPI:  # None: no mover (tests that do not want one)
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         data_dir.mkdir(parents=True, exist_ok=True)
@@ -193,7 +194,7 @@ def create_app(
             app.state.documents = DocumentChecker(app.state)
             app.state.tidier = Tidier(app.state)
             app.state.cleaner = Cleaner(app.state)
-            app.state.print_mover = PrintMover(app.state)
+            app.state.print_mover = PrintMover(app.state, every_s=print_mover_s or 5.0)
             app.state.pictures.on_ready.append(app.state.jobs.on_photo_ready)
             await app.state.photos.recover()
             await app.state.spending.recover()
@@ -211,7 +212,8 @@ def create_app(
             await app.state.documents.start()
             await app.state.tidier.start()
             await app.state.cleaner.start()
-            await app.state.print_mover.start()
+            if print_mover_s is not None:
+                await app.state.print_mover.start()
             try:
                 yield
             finally:

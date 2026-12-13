@@ -27,6 +27,12 @@ _NO_TENANT = ("/v1/groups/all", "/v1/users/self")
 _WRITES = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
+def asset_of(item: dict) -> str | None:
+    """The asset id Homebox gave an item; none when it has none yet (`""`, `000-000`)."""
+    asset = item.get("assetId")
+    return asset if isinstance(asset, str) and asset not in ("", "000-000") else None
+
+
 class HomeboxError(Exception):
     """A problem to handle; the text is ours, never from Homebox."""
 

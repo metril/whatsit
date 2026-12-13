@@ -17,7 +17,6 @@ from whatsit.labelmaker_client import LabelMaker, LabelMakerError
 from whatsit.labels import design
 from whatsit.labels.assets import fill_asset_ids
 from whatsit.labels.design import LabelRow, find_label, session_labels, want_labels
-from whatsit.labels.printing import PrintMover as PrintMover  # main starts it from here
 from whatsit.labels.printing import as_print, print_labels, refresh
 from whatsit.schemas import (
     AdjustIn,
