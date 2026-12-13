@@ -10,9 +10,10 @@ from fastapi import APIRouter, Path, Request
 from pydantic import BaseModel
 
 from whatsit.auth import CurrentUser
-from whatsit.codes import homebox_link, read_codes
+from whatsit.codes import ID, homebox_link, read_codes
+from whatsit.drafts import item_hit
 from whatsit.errors import ApiError
-from whatsit.homebox_client import HomeboxClient, HomeboxError, HomeboxNotFound, _is_place, find
+from whatsit.homebox_client import HomeboxClient, HomeboxError, HomeboxNotFound, find, is_place
 from whatsit.recognise.rules import clean_text
 from whatsit.schemas import ItemHit, Place
 
@@ -47,28 +48,20 @@ async def _resolve(
         if kind == "asset":
             row = await client.by_asset(ident)
             found = row.get("id") if row else None
-            if not isinstance(found, str):
+            if not isinstance(found, str) or not ID.match(found):
                 return None, None
             ident = found
         tree = await client.places()
         hit = find(tree, ident)
         if hit is not None:
-            return hit[0], None
+            return Place(id=hit[0].id, name=hit[0].name, children=[]), None
         row = await client.item(ident)
     except HomeboxNotFound:
         return None, None
-    name = clean_text(str(row.get("name") or ""), 255)
-    if _is_place(row):
+    if is_place(row):
+        name = clean_text(str(row.get("name") or ""), 255)
         return Place(id=ident, name=name, children=[]), None
-    place = ""
-    for key in ("parent", "location"):
-        near = row.get(key)
-        if isinstance(near, dict) and isinstance(near.get("name"), str):
-            place = clean_text(near["name"], 255)
-            break
-    return None, ItemHit(
-        id=ident, name=name, place=place, url=f"{homebox_url.rstrip('/')}/item/{ident}"
-    )
+    return None, item_hit({**row, "id": ident}, homebox_url)
 
 
 @router.post("/{cid}/scan")

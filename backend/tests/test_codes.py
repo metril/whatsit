@@ -204,3 +204,33 @@ async def test_upload_never_waits_for_codes(hb, monkeypatch):
     assert state["state"] == "stored"  # still being worked on; the person is not waiting
     release.set()
     assert await pictures_done(hb.app, r.pid) == "ready"
+
+
+# -- through the real Homebox client --------------------------------------------------------------
+
+
+async def real_hints(hb, *texts):
+    state = hb.app.state
+    return await hints_for(state, hb.user, hb.collection, [(1, [Code("EAN-13", t) for t in texts])])
+
+
+async def test_lookup_through_the_real_client_found(hb):
+    hb.fake.products[EAN] = cola()
+    assert await real_hints(hb, EAN) == [
+        f"Barcode {EAN} on photo 1: Homebox's product lookup says Cola, Acme, C-1."
+    ]
+    assert hb.fake.barcode_queries == [EAN]
+
+
+async def test_lookup_through_the_real_client_unknown_is_kept_as_none(hb):
+    assert await real_hints(hb, EAN) == []  # 204
+    assert await real_hints(hb, EAN) == []
+    assert hb.fake.barcode_queries == [EAN]  # the empty answer was cached
+    assert len(await hb.app.state.db.fetchall("SELECT code FROM barcodes")) == 1
+
+
+async def test_lookup_through_the_real_client_down_is_not_kept(hb):
+    hb.fake.barcode_down = True
+    assert await real_hints(hb, EAN) == []
+    assert hb.fake.barcode_queries == [EAN]
+    assert await hb.app.state.db.fetchall("SELECT code FROM barcodes") == []

@@ -106,7 +106,7 @@ def _id_of(value: Any) -> Any:
     return value.get("id") if isinstance(value, dict) else None
 
 
-def _is_place(row: dict) -> bool:
+def is_place(row: dict) -> bool:
     kind = row.get("entityType")
     return (
         row.get("isLocation") is True
@@ -468,7 +468,7 @@ class HomeboxClient:
         rows = data.get("items") if isinstance(data, dict) else None
         if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
             raise _odd()
-        return [r for r in rows if not _is_place(r)]
+        return [r for r in rows if not is_place(r)]
 
     async def create_tag(self, name: str) -> Tag:
         """Make a tag. A lost answer is maybe_done: the caller looks at the tags before again."""

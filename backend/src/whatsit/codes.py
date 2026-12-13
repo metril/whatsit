@@ -21,8 +21,7 @@ MAX_TEXT = 200
 MAX_PIXELS = 120_000_000
 READ_PX = 2576  # a bigger picture is decoded smaller (JPEG), as the viewing picture is
 
-_CONTROL = re.compile(r"[^\S ]|[\x00-\x1f\x7f-\x9f  ]")
-_ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _ASSET = re.compile(r"^[0-9]{1,9}(-[0-9]{1,9})*$")
 _PRODUCTS = {
     zxingcpp.BarcodeFormat.EAN13: 13,
@@ -127,7 +126,7 @@ def homebox_link(text: str, homebox_url: str) -> tuple[Literal["entity", "asset"
     if len(parts) != 2:
         return None
     kind, ident = parts
-    if kind in ("location", "item") and _ID.match(ident):
+    if kind in ("location", "item") and ID.match(ident):
         return "entity", ident.lower()
     if kind == "a" and _ASSET.match(ident):
         return "asset", ident

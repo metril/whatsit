@@ -561,29 +561,34 @@ async def set_target(
     raise CHANGED
 
 
+def item_hit(row: dict, homebox_url: str | None) -> ItemHit | None:
+    """An item row from Homebox as a hit; None when it has no id."""
+    item_id = row.get("id")
+    if not isinstance(item_id, str):
+        return None
+    place = ""
+    for key in ("parent", "location"):
+        found = row.get(key)
+        if isinstance(found, dict) and isinstance(found.get("name"), str):
+            place = found["name"]
+            break
+    return ItemHit(
+        id=item_id,
+        name=clean_text(str(row.get("name") or ""), 255),
+        place=clean_text(place, 255),
+        url=f"{homebox_url.rstrip('/')}/item/{item_id}" if homebox_url else None,
+    )
+
+
 async def find_items(
     client: HomeboxClient, q: str, *, homebox_url: str | None = None
 ) -> list[ItemHit]:
     """Items of the collection that match `q`, for choosing the one to add photos to."""
     hits = []
     for row in await client.search_items(q.strip(), 10):
-        item_id = row.get("id")
-        if not isinstance(item_id, str):
-            continue
-        place = ""
-        for key in ("parent", "location"):
-            found = row.get(key)
-            if isinstance(found, dict) and isinstance(found.get("name"), str):
-                place = found["name"]
-                break
-        hits.append(
-            ItemHit(
-                id=item_id,
-                name=clean_text(str(row.get("name") or ""), 255),
-                place=clean_text(place, 255),
-                url=f"{homebox_url.rstrip('/')}/item/{item_id}" if homebox_url else None,
-            )
-        )
+        hit = item_hit(row, homebox_url)
+        if hit is not None:
+            hits.append(hit)
     return hits
 
 
