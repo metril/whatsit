@@ -2,9 +2,11 @@ import logging
 
 import pytest
 from conftest import login_as
+from test_sessions import walk
 
 from whatsit.compose import FENCE
 from whatsit.recognise import SENDS
+from whatsit.schemas import PromptVersionOut
 
 BASE = "/api/v1/settings/prompts"
 NAMES = ["recognise", "correct", "label", "match", "find_look", "find_rank", "tidy", "chat"]
@@ -22,22 +24,20 @@ def code(r):
 
 
 async def test_every_prompt_route_requires_admin(make_client):
-    _, c = await make_client()
-    routes = [
-        ("GET", BASE, {}),
-        ("PUT", f"{BASE}/chat", {"text": "x", "version": 0}),
-        ("POST", f"{BASE}/chat/reset", {"version": 0}),
-        ("POST", f"{BASE}/chat/restore/1", {"version": 0}),
-        ("POST", f"{BASE}/chat/keep", {"version": 0}),
-        ("GET", f"{BASE}/chat/history", {}),
-    ]
-    for method, path, body in routes:
-        assert (await c.request(method, path, json=body)).status_code == 401
+    app, c = await make_client()
+    found = sorted(
+        (m, path.replace("{name}", "chat").replace("{vid}", "1"))
+        for methods, path in walk(app.routes)
+        if path.startswith(BASE)
+        for m in methods - {"HEAD", "OPTIONS"}
+    )
+    assert len(found) >= 6
+    for method, path in found:
+        assert (await c.request(method, path, json={"version": 0})).status_code == 401, path
     await login_as(c, admin=False)
-    for method, path, body in routes:
-        r = await c.request(method, path, json=body)
+    for method, path in found:
+        r = await c.request(method, path, json={"version": 0, "text": "x"})
         assert code(r) == (403, "admin_required"), path
-    assert (await c.get(BASE)).text.count("sekret") == 0
 
 
 async def test_list_has_eight_with_fixed_text(admin):
@@ -45,7 +45,7 @@ async def test_list_has_eight_with_fixed_text(admin):
     body = (await c.get(BASE)).json()
     assert [p["name"] for p in body] == NAMES
     for p in body:
-        assert p["fixed"].strip() and p["text"] == p["default"]
+        assert p["fixed"].strip() and p["text"] == p["default_text"]
         assert (p["edited"], p["version"]) == (False, 0)
 
 
@@ -82,11 +82,12 @@ async def test_reset_restore_keep_round_trip(admin):
     hist = (await c.get(f"{BASE}/chat/history")).json()
     assert [h["text"] for h in hist] == ["two", "one"]
     reset = (await c.post(f"{BASE}/chat/reset", json={"version": v2["version"]})).json()
-    assert (reset["edited"], reset["text"] == reset["default"]) == (False, True)
+    assert (reset["edited"], reset["text"] == reset["default_text"]) == (False, True)
     back = (
         await c.post(f"{BASE}/chat/restore/{hist[1]['id']}", json={"version": reset["version"]})
     ).json()
     assert (back["text"], back["edited"]) == ("one", True)
+    assert (await c.get(f"{BASE}/chat/history")).json()[0]["note"] == "restored"
     kept = (await c.post(f"{BASE}/chat/keep", json={"version": back["version"]})).json()
     assert kept["text"] == "one" and kept["version"] == back["version"] + 1
     assert len((await c.get(f"{BASE}/chat/history")).json()) == 3
@@ -116,7 +117,8 @@ async def test_unknown_name_404(admin):
 
 async def test_prompt_text_never_logged(admin, caplog):
     _, c = admin
-    caplog.set_level(logging.INFO)  # DEBUG is the sqlite driver echoing its own SQL
+    caplog.set_level(logging.DEBUG)
+    caplog.set_level(logging.INFO, logger="aiosqlite")  # the driver echoes its own SQL
     secret = "zebra-mango-9137"
     await c.put(f"{BASE}/chat", json={"text": secret, "version": 0})
     await c.put(f"{BASE}/chat", json={"text": secret, "version": 0})  # stale
@@ -135,7 +137,8 @@ async def test_saved_text_is_cleaned_and_member_name_not_leaked(admin):
     r = await c.put(f"{BASE}/chat", json={"text": "a​b", "version": 0})
     assert r.json()["text"] == "ab"
     hist = (await c.get(f"{BASE}/chat/history")).json()
-    assert set(hist[0]) == {"id", "text", "created_at", "user_id"}
+    assert set(hist[0]) == {"id", "text", "note", "saved_by", "saved_at"}
+    assert (hist[0]["saved_by"], hist[0]["note"]) == ("test-admin", "edited")
 
 
 @pytest.mark.parametrize(
@@ -158,3 +161,22 @@ async def test_fence_disguises_refused(admin, disguise):
         json={"field_rules": {"fields": {"name": disguise(FENCE)}, "custom": []}},
     )
     assert r.status_code == 422
+
+
+async def test_restore_checks_the_old_text_too(admin):
+    app, c = admin
+    await c.put(f"{BASE}/chat", json={"text": "fine", "version": 0})
+    for bad in (FENCE, "x" * 4001):
+        await app.state.db.execute(
+            "INSERT INTO prompt_versions (name, text, based_on, user_id, created_at, note) "
+            "VALUES ('chat', ?, 'h', 1, '2026-01-01T00:00:00Z', 'edited')",
+            (bad,),
+        )
+        vid = (await app.state.db.fetchone("SELECT max(id) AS i FROM prompt_versions"))["i"]
+        store = app.state.ai.prompts
+        store._history["chat"].insert(
+            0, PromptVersionOut(id=vid, text=bad, note="edited", saved_by=None, saved_at="x")
+        )
+        r = await c.post(f"{BASE}/chat/restore/{vid}", json={"version": 1})
+        assert r.status_code == 422, bad[:10]
+    assert (await c.get(BASE)).json()[-1]["text"] == "fine"

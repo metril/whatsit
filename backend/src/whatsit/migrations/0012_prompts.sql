@@ -12,6 +12,7 @@ CREATE TABLE prompt_versions (
     name TEXT NOT NULL,
     text TEXT NOT NULL,
     based_on TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT 'edited' CHECK (note IN ('edited', 'restored')),
     user_id INTEGER REFERENCES users(id),
     created_at TEXT NOT NULL
 );

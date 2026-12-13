@@ -121,13 +121,19 @@ class PromptStore:
             if r["name"] in TASKS:
                 store._rows[r["name"]] = _Row(r["text"], r["version"], r["based_on"])
         rows = await db.fetchall(
-            "SELECT id, name, text, created_at, user_id FROM prompt_versions ORDER BY id DESC"
+            "SELECT v.id, v.name, v.text, v.note, v.created_at, u.name AS who "
+            "FROM prompt_versions v "
+            "LEFT JOIN users u ON u.id = v.user_id ORDER BY v.id DESC"
         )
         for r in rows:
             if r["name"] in TASKS:
                 store._history.setdefault(r["name"], []).append(
                     PromptVersionOut(
-                        id=r["id"], text=r["text"], created_at=r["created_at"], user_id=r["user_id"]
+                        id=r["id"],
+                        text=r["text"],
+                        note=r["note"],
+                        saved_by=r["who"],
+                        saved_at=r["created_at"],
                     )
                 )
         return store
@@ -147,7 +153,7 @@ class PromptStore:
             name=name,
             title=task.title,
             text=self.text(name),
-            default=task.default,
+            default_text=task.default,
             fixed=task.fixed,
             edited=edited,
             version=row.version,
@@ -159,7 +165,9 @@ class PromptStore:
         """Newest first, at most 50."""
         return list(self._history.get(name, []))
 
-    async def save(self, name: PromptName, text: str, version: int, user_id: int | None):
+    @staticmethod
+    def _validate(text: str) -> str:
+        """The one check for text going in, new or restored: cleaned, not blank, no fence, short."""
         text = clean(text)
         if not text:
             raise ApiError(
@@ -175,11 +183,14 @@ class PromptStore:
             raise ApiError(
                 422, "prompt_too_long", f"A prompt can be at most {MAX_PROMPT} characters."
             )
-        await self._write(name, text, version, user_id, record=True)
+        return text
+
+    async def save(self, name: PromptName, text: str, version: int, user_id: int | None):
+        await self._write(name, self._validate(text), version, user_id, note="edited")
         return self.view(name)
 
     async def reset(self, name: PromptName, version: int, user_id: int | None):
-        await self._write(name, None, version, user_id, record=False)
+        await self._write(name, None, version, user_id)
         return self.view(name)
 
     async def restore(self, name: PromptName, vid: int, version: int, user_id: int | None):
@@ -187,16 +198,16 @@ class PromptStore:
         old = next((h for h in self._history.get(name, []) if h.id == vid), None)
         if old is None:
             raise ApiError(404, "prompt_version", "That version is not in the history.")
-        await self._write(name, old.text, version, user_id, record=True)
+        await self._write(name, self._validate(old.text), version, user_id, note="restored")
         return self.view(name)
 
     async def keep(self, name: PromptName, version: int, user_id: int | None):
         """Keep the saved text as it is and stop saying the default has changed."""
         row = self._row(name)
-        await self._write(name, row.text, version, user_id, record=False)
+        await self._write(name, row.text, version, user_id)
         return self.view(name)
 
-    async def _write(self, name, text, version, user_id, *, record: bool) -> None:
+    async def _write(self, name, text, version, user_id, *, note: str | None = None) -> None:
         async with self._lock:
             row = self._row(name)
             if version != row.version:
@@ -210,12 +221,13 @@ class PromptStore:
                     (name, text, new, based_on, user_id, now, text, new, based_on, user_id, now),
                 )
             ]
-            if record and text is not None:
+            if note and text is not None:
                 statements += [
                     (
-                        "INSERT INTO prompt_versions (name, text, based_on, user_id, created_at) "
-                        "VALUES (?, ?, ?, ?, ?)",
-                        (name, text, based_on, user_id, now),
+                        "INSERT INTO prompt_versions "
+                        "(name, text, based_on, note, user_id, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (name, text, based_on, note, user_id, now),
                     ),
                     (
                         "DELETE FROM prompt_versions WHERE name = ? AND id NOT IN "
@@ -225,13 +237,17 @@ class PromptStore:
                 ]
             await self._db.execute_atomic(statements)
             self._rows[name] = _Row(text, new, based_on)
-            if record and text is not None:
+            if note and text is not None:
                 made = await self._db.fetchone(
-                    "SELECT id FROM prompt_versions WHERE name = ? ORDER BY id DESC LIMIT 1",
+                    "SELECT v.id, u.name AS who FROM prompt_versions v "
+                    "LEFT JOIN users u ON u.id = v.user_id "
+                    "WHERE v.name = ? ORDER BY v.id DESC LIMIT 1",
                     (name,),
                 )
                 kept = [
-                    PromptVersionOut(id=made["id"], text=text, created_at=now, user_id=user_id),
+                    PromptVersionOut(
+                        id=made["id"], text=text, note=note, saved_by=made["who"], saved_at=now
+                    ),
                     *self._history.get(name, []),
                 ]
                 self._history[name] = kept[:KEPT]

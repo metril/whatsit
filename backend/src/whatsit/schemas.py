@@ -957,7 +957,7 @@ class PromptView(BaseModel):
     name: PromptName
     title: str
     text: str  # what is sent now: the saved text, or the default
-    default: str
+    default_text: str
     fixed: str  # always sent last; shown, never editable
     edited: bool
     version: int
@@ -968,8 +968,9 @@ class PromptView(BaseModel):
 class PromptVersionOut(BaseModel):
     id: int
     text: str
-    created_at: str
-    user_id: int | None
+    note: Literal["edited", "restored"]
+    saved_by: str | None  # the display name and nothing else
+    saved_at: str
 
 
 class PromptIn(BaseModel):

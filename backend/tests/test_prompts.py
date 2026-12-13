@@ -44,7 +44,7 @@ async def test_unedited_uses_code_default(store):
         assert store.text(name) == TASKS[name].default
         view = store.view(name)
         assert (view.edited, view.default_improved, view.version) == (False, False, 0)
-        assert view.fixed == TASKS[name].fixed and view.default == TASKS[name].default
+        assert view.fixed == TASKS[name].fixed and view.default_text == TASKS[name].default
 
 
 async def test_save_then_text(store):
