@@ -133,6 +133,14 @@ async def test_paperless_ok_sends_token_and_version(mock):
     assert h["accept"] == "application/json; version=10"
 
 
+async def test_paperless_403_says_a_permission_is_missing(mock):
+    pl_route(mock, return_value=httpx.Response(403, json={"detail": "x"}))
+    r = await paperless.check(PL, "tok")
+    assert not r.ok
+    assert r.message == paperless.FORBIDDEN
+    assert "view UI settings" in r.message and "rejected" not in r.message
+
+
 async def test_paperless_bad_token_html_and_redirect(mock):
     pl_route(mock, return_value=httpx.Response(401, json={"detail": "x"}))
     assert "rejected" in (await paperless.check(PL, "t")).message.lower()

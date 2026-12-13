@@ -129,7 +129,7 @@ test("what is sent @phone", async ({ page, env }) => {
   await page.goto(`${env.url}/sessions/${shot.sid}`);
   await expect(page.locator(".ai-line").getByText("2 of 2 read")).toBeVisible({ timeout: 45_000 });
   await page.getByRole("button", { name: "What's sent?" }).click();
-  await expect(page.getByRole("dialog").getByRole("listitem")).toHaveCount(7);
+  await expect(page.getByRole("dialog").getByRole("listitem")).toHaveCount(8);
   await page.keyboard.press("Escape");
 
   const chats = env.ai.chats();

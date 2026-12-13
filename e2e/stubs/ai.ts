@@ -38,6 +38,34 @@ export interface AiStub extends Stub {
   boxShare: [number, number, number, number] | null;
 }
 
+/**
+ * The answer to a request to match a document to items: each line of the document that reads
+ * "2 x Garden hose 12.50" becomes a line, matched to the offered item whose name it contains.
+ */
+function matchAnswer(body: unknown): Record<string, unknown> {
+  const messages = (body as { messages?: { role: string; content: string | { type: string; text?: string }[] }[] }).messages ?? [];
+  const last = messages.at(-1)?.content;
+  const user = typeof last === "string" ? last : (last ?? []).map((p) => p.text ?? "").join("");
+  const [paper, offered] = user.split("\nThe items it might cover, as quoted data: ");
+  const doc = JSON.parse(paper.slice(paper.indexOf("{"))) as { text: string; date: string; sender: string };
+  const items = JSON.parse(offered) as Record<string, { name: string }>;
+  const lines = doc.text.split("\n").flatMap((raw) => {
+    const m = /^(\d+) x (.+?) (\d+(?:\.\d+)?)$/.exec(raw.trim());
+    if (!m) return [];
+    const ref = Object.entries(items).find(([, i]) => m[2].toLowerCase().includes(i.name.toLowerCase()))?.[0] ?? null;
+    return [{ text: m[2], quantity: Number(m[1]), unit_price: Number(m[3]), item: ref, reason: ref ? "The name matches." : "Nothing like it." }];
+  });
+  const months = /Warranty: (\d+) months/.exec(doc.text)?.[1];
+  return {
+    kind: "receipt",
+    vendor: doc.sender || null,
+    purchase_date: /^\d{4}-\d\d-\d\d$/.test(doc.date) ? doc.date : null,
+    warranty_months: months ? Number(months) : null,
+    warranty_details: months ? `${months} months from the shop` : null,
+    lines,
+  };
+}
+
 /** The shape of one thing found, as the app asks for it. A box is in pixels of the picture. */
 const found = (name: string, over: Record<string, unknown> = {}) => ({
   name,
@@ -131,6 +159,7 @@ export async function startAi(): Promise<AiStub> {
     if (url.pathname === "/v1/models") return json(res, 200, { data: [{ id: "stub-vision" }] });
     if (url.pathname !== "/v1/chat/completions") return json(res, 404, { error: { message: "no such route" } });
     const n = ++calls;
+    if (text.includes("You read one document from a home paperwork archive") && api.mode === "answer") return json(res, 200, chat(JSON.stringify(matchAnswer(body))));
     if (text.includes("You design one small label")) labels.set(res, text);
     if (api.mode === "hang") {
       waiting.push(res);

@@ -13,6 +13,7 @@ import type { HomeboxStub } from "../stubs/homebox.ts";
 import type { Stub } from "../stubs/listen.ts";
 import { startOidc } from "../stubs/oidc.ts";
 import { startPaperless } from "../stubs/paperless.ts";
+import type { PaperlessStub } from "../stubs/paperless.ts";
 import { startRealHomebox } from "../stubs/realHomebox.ts";
 import { startRealLabelMaker } from "../stubs/realLabelmaker.ts";
 import type { RealLabelMaker } from "../stubs/realLabelmaker.ts";
@@ -27,7 +28,8 @@ const IMAGE = process.env.E2E_IMAGE ?? "whatsit:e2e";
 export interface Env {
   url: string;
   homebox: HomeboxStub;
-  paperless: Stub;
+  /** Paperless with each person's own documents, and a record of what was asked. */
+  paperless: PaperlessStub;
   /** An OpenAI-compatible server that records everything it is sent. */
   ai: AiStub;
   /** A label maker that records the designs it previews and the labels it is asked to print. */

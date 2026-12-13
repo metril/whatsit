@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { api } from "../api/client.ts";
 import { fakeDrafts } from "../test/drafts.ts";
 import { SID } from "../test/sessions.ts";
 import { ItemPicker } from "./ItemPicker.tsx";
@@ -14,7 +15,7 @@ describe("the item picker", () => {
     s.items = [hit("i1", "Claw hammer", "Garage › Shelf A"), hit("i2", "Club hammer"), hit("i3", "Spirit level")];
     const onPick = vi.fn().mockResolvedValue(undefined);
     const user = userEvent.setup();
-    render(<ItemPicker sessionId={SID} quantity={4} onPick={onPick} onClose={() => {}} />);
+    render(<ItemPicker search={(q, signal) => api.findItems(SID, q, signal)} quantity={4} onPick={onPick} onClose={() => {}} />);
     expect(screen.getByRole("group", { name: "Add to an item in Homebox" })).toBeInTheDocument();
     const box = screen.getByRole("checkbox", { name: "Add 4 to its quantity" });
     expect(box).not.toBeChecked();
@@ -35,7 +36,7 @@ describe("the item picker", () => {
     s.items = [hit("i1", "Claw hammer")];
     const onPick = vi.fn().mockRejectedValue(new Error("Saving this item has started. Finish saving, then change it there."));
     const user = userEvent.setup();
-    render(<ItemPicker sessionId={SID} quantity={1} onPick={onPick} onClose={() => {}} />);
+    render(<ItemPicker search={(q, signal) => api.findItems(SID, q, signal)} quantity={1} onPick={onPick} onClose={() => {}} />);
     await user.type(screen.getByRole("searchbox", { name: "Search Homebox" }), "zzz");
     expect(await screen.findByText("Nothing found")).toBeInTheDocument();
     await user.clear(screen.getByRole("searchbox", { name: "Search Homebox" }));

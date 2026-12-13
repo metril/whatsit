@@ -48,6 +48,8 @@ SENDS = [
     "When you correct an item: your words and the item as it stands now, as text.",
     "When making labels: each saved item's name, description, maker, model, size and quantity, "
     "as text.",
+    "When matching documents you chose: each document's title, date, sender and text, and the "
+    "name, maker, model and serial of the items it might cover.",
     "Nothing else: no place names, collection name, names of people in Whatsit, Homebox ids "
     "or Homebox keys.",
 ]

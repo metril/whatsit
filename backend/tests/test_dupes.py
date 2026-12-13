@@ -18,7 +18,9 @@ from whatsit.schemas import DraftEdit, User
 from whatsit.sessions import find_draft, find_group
 
 SRC = Path(whatsit.__file__).parent
-WRITES = {"create_item", "update_item", "create_tag", "create_place", "attach_photo"}
+WRITES = {
+    "create_item", "update_item", "create_tag", "create_place", "attach_photo", "attach_link",
+}  # fmt: skip
 
 
 @pytest.fixture

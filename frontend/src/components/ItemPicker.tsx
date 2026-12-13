@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import { api } from "../api/client.ts";
 import type { ItemHit } from "../api/types.ts";
 import { Button } from "./Button.tsx";
 import { Field } from "./Field.tsx";
@@ -14,7 +13,7 @@ export const SEARCH_WAIT_MS = 300;
  * phone the editor is already one.
  */
 export function ItemPicker({
-  sessionId,
+  search,
   collectionId,
   takeStill,
   quantity,
@@ -22,11 +21,13 @@ export function ItemPicker({
   onPick,
   onClose,
 }: {
-  sessionId: string;
+  /** Looks items up; the picker does not care whose list it is. */
+  search: (q: string, signal: AbortSignal) => Promise<ItemHit[]>;
   /** Lets the person scan the item's label instead of searching. */
   collectionId?: string;
   takeStill?: () => Promise<Blob>;
-  quantity: number;
+  /** Without one, the quantity box is left out. */
+  quantity?: number;
   /** The match that opened it: listed at once, and its name is the first search. */
   suggested?: ItemHit;
   /** Rejects with what to say if the choice was refused. */
@@ -42,13 +43,15 @@ export function ItemPicker({
   const boxId = useId();
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => input.current?.focus(), []);
+  const lookup = useRef(search);
+  lookup.current = search; // callers pass a new function each render; a search must not restart for that
 
   useEffect(() => {
     const q = query.trim();
     if (!q) return;
     const ctl = new AbortController();
     const timer = setTimeout(() => {
-      api.findItems(sessionId, q, ctl.signal).then(
+      lookup.current(q, ctl.signal).then(
         (hits) => {
           setFound({ q, hits });
           setSearchError(null);
@@ -62,7 +65,7 @@ export function ItemPicker({
       clearTimeout(timer);
       ctl.abort();
     };
-  }, [query, sessionId]);
+  }, [query]);
 
   const q = query.trim();
   const hits = [...(suggested && q === suggested.name.trim() ? [suggested] : []), ...(found?.q === q ? found.hits : [])].filter((h, i, all) => all.findIndex((x) => x.id === h.id) === i);
@@ -72,7 +75,7 @@ export function ItemPicker({
     setBusy(true);
     setProblem(null);
     try {
-      await onPick(item, add);
+      await onPick(item, add && quantity !== undefined);
     } catch (e) {
       setProblem(e instanceof Error ? e.message : "That didn't work. Try again.");
     }
@@ -89,10 +92,12 @@ export function ItemPicker({
   return (
     <div className="item-picker" role="group" aria-label="Add to an item in Homebox" onKeyDown={onKey}>
       <Field ref={input} label="Search Homebox" type="search" value={query} autoComplete="off" maxLength={100} onChange={(e) => setQuery(e.target.value)} />
-      <div className="check">
-        <input id={boxId} type="checkbox" checked={add} onChange={(e) => setAdd(e.target.checked)} />
-        <label htmlFor={boxId}>Add {quantity} to its quantity</label>
-      </div>
+      {quantity !== undefined && (
+        <div className="check">
+          <input id={boxId} type="checkbox" checked={add} onChange={(e) => setAdd(e.target.checked)} />
+          <label htmlFor={boxId}>Add {quantity} to its quantity</label>
+        </div>
+      )}
       {collectionId && (
         <ScanButton
           collectionId={collectionId}
@@ -100,7 +105,7 @@ export function ItemPicker({
           takeStill={takeStill}
           onFound={async (scan) => {
             if (!scan.item) throw new Error("That label is for a place, not an item.");
-            await onPick(scan.item, add);
+            await onPick(scan.item, add && quantity !== undefined);
           }}
         />
       )}

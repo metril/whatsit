@@ -204,6 +204,7 @@ export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "con
       apply(b.settings, calls.at(-1)!.body as SettingsIn);
       return HttpResponse.json(b.settings);
     }),
+    http.get(`${base}/documents`, () => HttpResponse.json({ receipts: [], checking: false, problem: null })),
     http.get(`${base}/ai/status`, () => HttpResponse.json(structuredClone(b.aiStatus))),
     http.get(`${base}/settings/prices`, () => HttpResponse.json(structuredClone(b.prices))),
     http.put(`${base}/settings/prices`, async ({ request }) => {

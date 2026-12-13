@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { api, ApiError } from "../api/client.ts";
+import { useReceipts } from "../api/query.ts";
 import type { User } from "../api/types.ts";
 import { person } from "../capture/person.ts";
 import { uploader } from "../capture/uploader.ts";
@@ -14,6 +15,7 @@ import { Wordmark } from "./Film.tsx";
 
 const icon = {
   home: <path d="M4 11.5 12 5l8 6.5V20h-5v-5H9v5H4z" />,
+  doc: <path d="M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5" />,
   link: <path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.700l1-1" />,
   gear: (
     <>
@@ -23,11 +25,17 @@ const icon = {
   ),
 };
 
-function Item({ to, label, glyph }: { to: string; label: string; glyph: keyof typeof icon }) {
+function Item({ to, label, glyph, count }: { to: string; label: string; glyph: keyof typeof icon; count?: number }) {
   return (
     <NavLink to={to} end={to === "/"}>
       <svg viewBox="0 0 24 24" aria-hidden="true">{icon[glyph]}</svg>
       {label}
+      {!!count && (
+        <span className="nav-count">
+          <span aria-hidden="true">{count}</span>
+          <span className="sr-only">, {count} ready</span>
+        </span>
+      )}
     </NavLink>
   );
 }
@@ -37,6 +45,7 @@ export function Shell({ user }: { user: User }) {
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [warn, setWarn] = useState(false);
+  const ready = useReceipts().data?.receipts.filter((r) => r.state === "ready").length;
   const { count, unreadable } = useOutbox(user.id);
   useEffect(() => {
     person.remember(user);
@@ -70,6 +79,7 @@ export function Shell({ user }: { user: User }) {
         <Wordmark />
         <nav className="nav" aria-label="Main">
           <Item to="/" label="Home" glyph="home" />
+          <Item to="/documents" label="Documents" glyph="doc" count={ready} />
           <Item to="/connections" label="Connections" glyph="link" />
           {user.is_admin && <Item to="/settings" label="Settings" glyph="gear" />}
         </nav>

@@ -676,7 +676,8 @@ async def test_only_approved_drafts_are_claimed(world):
 
 # -- the rules about where writes may come from --------------------------------------------------
 
-WRITES = {"create_item", "update_item", "create_tag", "attach_photo"}
+WRITES = {"create_item", "update_item", "create_tag", "attach_photo", "attach_link"}
+SAVING = {"create_item", "update_item", "create_tag", "attach_photo"}
 
 
 def test_only_saving_writes_to_homebox():
@@ -688,8 +689,8 @@ def test_only_saving_writes_to_homebox():
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr in WRITES
             ):
-                called.setdefault(file.name, set()).add(node.func.attr)
-    assert called == {"saving.py": WRITES}
+                called.setdefault(file.relative_to(SRC).as_posix(), set()).add(node.func.attr)
+    assert called == {"saving.py": SAVING, "documents/save.py": {"update_item", "attach_link"}}
 
 
 FORBIDDEN = (
@@ -700,6 +701,8 @@ FORBIDDEN = (
     "whatsit.drafts",
     "whatsit.labels",
     "whatsit.routes_labels",
+    "whatsit.documents",
+    "whatsit.routes_documents",
     "whatsit.routes_ai",
 )
 
@@ -729,6 +732,30 @@ def test_saves_never_read_ai_state():
     assert "whatsit.crops" in seen
     bad = sorted(m for m in seen if m.startswith(FORBIDDEN))
     assert not bad, f"saving reaches {bad}"
+
+
+SAVE_FORBIDDEN = (
+    "whatsit.ai",
+    "whatsit.jobs",
+    "whatsit.spending",
+    "whatsit.recognise",
+    "whatsit.drafts",
+    "whatsit.labels",
+    "whatsit.routes_labels",
+    "whatsit.routes_ai",
+    "whatsit.routes_documents",
+    "whatsit.documents.check",
+    "whatsit.documents.match",
+    "whatsit.documents.prompt",
+)
+
+
+def test_document_saves_never_read_ai_state():
+    seen: set[str] = set()
+    _imports("whatsit.documents.save", seen)
+    assert "whatsit.documents.proposals" in seen
+    bad = sorted(m for m in seen if m.startswith(SAVE_FORBIDDEN))
+    assert not bad, f"document saves reach {bad}"
 
 
 # -- through the app -----------------------------------------------------------------------------

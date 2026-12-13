@@ -491,3 +491,18 @@ class HomeboxClient:
             data={"name": name, "type": "photo", "primary": "true" if primary else "false"},
             timeout=60.0,
         )
+
+    async def attach_link(self, item_id: str, title: str, url: str, kind: str) -> None:
+        """A link to a web page on the item (0.27.1 `/attachments/external`). `kind` is one of
+        receipt, warranty, manual or attachment. A lost answer
+        is maybe_done: read the item before trying again."""
+        await self.request(
+            "POST",
+            f"/v1/entities/{uuid_text(item_id)}/attachments/external",
+            json={
+                "source_type": "link",
+                "external_id": url,
+                "title": title,
+                "attachment_type": kind,
+            },
+        )

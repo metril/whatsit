@@ -113,3 +113,33 @@ export function useLabels(sessionId: string) {
     refetchIntervalInBackground: false,
   });
 }
+
+/** How often documents are read again while any is being checked, matched or saved. Tests shorten it. */
+export const docPoll = { ms: 5000, idleMs: 60_000 };
+const docBusy = (s: string) => s === "matching" || s === "saving";
+const stopped = (e: unknown) => e instanceof ApiError && (e.status === 401 || e.status === 404);
+export const useDocChoices = (enabled = true) => useQuery({ queryKey: ["doc-choices"], queryFn: api.documentChoices, enabled });
+export const useReceipts = () =>
+  useQuery({
+    queryKey: ["documents"],
+    queryFn: api.receipts,
+    // Queued receipts may wait a long time (AI paused), so they are only looked at now and then.
+    refetchInterval: (q) => {
+      const d = q.state.data;
+      if (stopped(q.state.error) || !d) return false;
+      if (d.checking || d.receipts.some((r) => docBusy(r.state))) return docPoll.ms;
+      return d.receipts.some((r) => r.state === "queued") ? docPoll.idleMs : false;
+    },
+    refetchIntervalInBackground: false,
+  });
+export const useReceipt = (id: string) =>
+  useQuery({
+    queryKey: ["document", id],
+    queryFn: () => api.receipt(id),
+    refetchInterval: (q) => {
+      const st = q.state.data?.state;
+      if (stopped(q.state.error) || !st) return false;
+      return docBusy(st) ? docPoll.ms : st === "queued" ? docPoll.idleMs : false;
+    },
+    refetchIntervalInBackground: false,
+  });

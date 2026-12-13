@@ -56,6 +56,7 @@ class FakeHomebox:
         self.barcode_queries: list[str] = []
         self.barcode_down = False  # the product lookup answers 503
         self.uploads: list[dict] = []
+        self.links: list[dict] = []  # bodies of POST .../attachments/external
         self.state_file = state_file  # when set, rewritten after every write (see load_state)
         self.after_write: Callable[[], Awaitable[None]] | None = None  # runs once a write is kept
         mock.route(host="homebox.example.com").mock(side_effect=self._handle)
@@ -207,6 +208,14 @@ class FakeHomebox:
                 if "tagIds" in sent:
                     item["tags"] = [{"id": t, "name": t} for t in sent["tagIds"]]
                 return await self._after_write(httpx.Response(200, json=item))
+            if rest[1:] == ["attachments", "external"] and request.method == "POST":
+                body = json.loads(request.content)
+                self.links.append({"item": rest[0], **body})
+                item.setdefault("attachments", []).append({
+                    "id": new_id(), "title": body["title"], "path": body["external_id"],
+                    "mimeType": "link/url", "type": body["attachment_type"], "primary": False,
+                })  # fmt: skip
+                return await self._after_write(httpx.Response(201, json=item))
             if rest[1:] == ["attachments"] and request.method == "POST":
                 return await self._attach(item, request)
         if path == "/v1/entities" and request.method == "POST":

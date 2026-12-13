@@ -36,6 +36,7 @@ export async function readyToShoot(page: Page): Promise<string> {
   const sid = UUID.exec(page.url())![1];
   if (page.context().browser()?.browserType().name() === "chromium") {
     const show = page.getByRole("button", { name: "Show camera here" });
+    await expect(page.getByLabel("Camera").or(show)).toBeVisible();
     if (await show.isVisible()) await show.click();
     await expect(page.getByLabel("Camera")).toBeVisible();
   }

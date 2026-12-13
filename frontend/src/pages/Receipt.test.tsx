@@ -1,0 +1,130 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { docPoll } from "../api/query.ts";
+import { fakeBackend } from "../test/backend.ts";
+import { fakeDocs, line, receipt, RID } from "../test/documents.ts";
+import { renderApp } from "../test/utils.tsx";
+
+beforeEach(() => {
+  docPoll.ms = 3_600_000;
+  const b = fakeBackend();
+  b.connections.paperless = { server_configured: true, connected: true, account: "ada", needs_reconnect: false };
+});
+afterEach(() => {
+  docPoll.ms = 5000;
+});
+const open = () => renderApp(`/documents/${RID}`);
+const date = { field: "purchase_date" as const, value: "2026-11-02", current: null, replace: false };
+
+describe("a receipt", () => {
+  it("changing a line item sends revision", async () => {
+    const f = fakeDocs([receipt({ lines: [line(1, { item: null })] })]);
+    f.items = [{ id: "00000000-0000-4000-8000-0000000000aa", name: "Claw hammer", place: "Garage", url: null }];
+    open();
+    const user = userEvent.setup();
+    expect(await screen.findByText("No item")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Choose an item" }));
+    await user.type(screen.getByRole("searchbox", { name: "Search Homebox" }), "claw");
+    await user.click(await screen.findByRole("button", { name: /Claw hammer/ }));
+    expect(await screen.findByText("Claw hammer")).toBeInTheDocument();
+    expect(f.calls.find((c) => c.path === "line l1")?.body).toEqual({ revision: 3, item_id: "00000000-0000-4000-8000-0000000000aa", replace: [] });
+    expect(screen.queryByText("Add 1 to its quantity")).not.toBeInTheDocument();
+  });
+
+  it("replace boxes start unticked", async () => {
+    const f = fakeDocs([receipt({ lines: [line(1, { proposals: [date, { field: "purchase_from", value: "Tool Shop", current: "Old shop", replace: false }] })] })]);
+    open();
+    const user = userEvent.setup();
+    expect(await screen.findByText("Purchase date: 2026-11-02")).toBeInTheDocument();
+    expect(screen.getByText("Purchase from: Tool Shop")).toBeInTheDocument();
+    expect(screen.getByText(/Now: Old shop/)).toBeInTheDocument();
+    const box = screen.getByRole("checkbox", { name: /Replace/ });
+    expect(box).not.toBeChecked();
+    expect(screen.getAllByRole("checkbox")).toHaveLength(1); // an empty field has nothing to replace
+    await user.click(box);
+    await waitFor(() => expect(f.calls.find((c) => c.path === "line l1")?.body).toEqual({ revision: 3, item_id: "i1", replace: ["purchase_from"] }));
+    expect(await screen.findByRole("checkbox", { name: /Replace/ })).toBeChecked();
+  });
+
+  it("approve sends one request id across retries", async () => {
+    const f = fakeDocs([receipt()]);
+    f.approveFails = [{ status: 500, code: "server_error", message: "Try again later." }];
+    open();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Approve receipt" }));
+    expect(await screen.findByText("Try again later.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Approve receipt" }));
+    await waitFor(() => expect(f.calls.filter((c) => c.path === "approve")).toHaveLength(2));
+    const ids = f.calls.filter((c) => c.path === "approve").map((c) => (c.body as { request_id: string }).request_id);
+    expect(ids[0]).toBe(ids[1]);
+    expect(f.calls.filter((c) => c.path === "approve").every((c) => (c.body as { revision: number }).revision === 3)).toBe(true);
+    expect(await screen.findByText("Saved to Homebox.")).toBeInTheDocument();
+  });
+
+  it("shared item is flagged", async () => {
+    fakeDocs([receipt({ lines: [line(1), line(2, { item: { id: "i1", name: "Item 1" }, shared: true })] })]);
+    open();
+    expect(await screen.findByText("This item is also on an earlier line. It is filled once.")).toBeInTheDocument();
+  });
+
+  it("failed line offers try again", async () => {
+    const f = fakeDocs([receipt({ state: "failed", lines: [line(1, { state: "failed", problem: "Homebox didn't answer." }), line(2, { state: "saved" })] })]);
+    open();
+    const user = userEvent.setup();
+    expect(await screen.findByText("Homebox didn't answer.")).toBeInTheDocument();
+    expect(screen.getByText("Saved")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(f.calls.some((c) => c.path === "retry")).toBe(true));
+  });
+
+  it("hostile document text is plain text", async () => {
+    const evil = `<img src=x onerror="window.pwned=1"><b>bold</b>`;
+    fakeDocs([receipt({ title: evil, sender: evil, lines: [line(1, { text: evil, reason: evil, item: { id: "i1", name: evil }, proposals: [{ ...date, value: evil }] })], link: "javascript:alert(1)" })]);
+    const { container } = open();
+    expect((await screen.findAllByText(evil, { exact: false })).length).toBeGreaterThan(3);
+    expect(container.querySelector("main img[src='x']")).toBeNull();
+    expect(container.querySelector("main b")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Open in Paperless" })).not.toBeInTheDocument();
+  });
+
+  it("Not for any item asks first and then leaves", async () => {
+    const f = fakeDocs([receipt()]);
+    open();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Not for any item" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(f.calls.some((c) => c.path === "dismiss")).toBe(false);
+    await user.click(within(dialog).getByRole("button", { name: "Not for any item" }));
+    await waitFor(() => expect(f.calls.find((c) => c.path === "dismiss")?.body).toEqual({ revision: 3 }));
+    expect(await screen.findByRole("heading", { name: "Documents" })).toBeInTheDocument();
+  });
+
+  it("a queued receipt says why when AI is paused", async () => {
+    const b = fakeBackend();
+    b.aiStatus = { ...b.aiStatus, on: false, paused: { reason: "limit", message: "The monthly AI limit is reached." } };
+    fakeDocs([receipt({ state: "queued", lines: [] })]);
+    open();
+    expect(await screen.findByText("The monthly AI limit is reached.")).toBeInTheDocument();
+  });
+
+  it("a stale change shows the refusal and reads the receipt again", async () => {
+    const f = fakeDocs([receipt({ lines: [line(1, { proposals: [{ ...date, current: "2026-01-01" }] })] })]);
+    f.lineFails = { status: 409, code: "stale", message: "This receipt changed. Reload and try again." };
+    open();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("checkbox", { name: /Replace/ }));
+    expect(await screen.findByText("This receipt changed. Reload and try again.")).toBeInTheDocument();
+    f.lineFails = null;
+    expect(screen.getByRole("checkbox", { name: /Replace/ })).not.toBeChecked();
+  });
+
+  it("focus returns to the item button when the picker closes", async () => {
+    fakeDocs([receipt()]);
+    open();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Change item" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Change item" })).toHaveFocus());
+  });
+});

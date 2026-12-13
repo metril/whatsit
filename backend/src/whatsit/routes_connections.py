@@ -3,10 +3,21 @@ from typing import Any
 from fastapi import APIRouter, Request, Response
 
 from whatsit.auth import CurrentUser
+from whatsit.db import Database
+from whatsit.documents.choices import forget_documents
 from whatsit.errors import ApiError
+from whatsit.paperless_client import REFUSED
 from whatsit.schemas import Conn, Connections, TestResult, TokenIn
 from whatsit.services import homebox, paperless
 from whatsit.settings import same_server
+
+
+def refused(row: Any, service: str) -> bool:
+    """The stored key was turned down: Homebox says so on the user, Paperless on its choices."""
+    if service == "homebox":
+        return row["homebox_rejected_at"] is not None
+    return row["paperless_problem"] == REFUSED
+
 
 router = APIRouter(prefix="/api/v1/me/connections")
 
@@ -24,10 +35,17 @@ def _service(name: str) -> tuple[str, Any]:
     return SERVICES[name]
 
 
-def _forget(service: str, user_id: int) -> list[tuple[str, tuple[Any, ...]]]:
-    """What a new key or none at all ends: the old key's refusal and what it vouched for."""
-    if service != "homebox":
-        return []
+async def _forget(
+    db: Database, service: str, user_id: int, *, same_account: bool = False
+) -> list[tuple[str, tuple[Any, ...]]]:
+    """What a new key or none at all ends: the old key's refusal and what it vouched for.
+
+    Paperless: the same account coming back keeps its choices and receipts (a token is only a way
+    in), and only the old refusal is cleared; anything else ends them."""
+    if service == "paperless":
+        if same_account:
+            return [("UPDATE document_choices SET problem = NULL WHERE user_id = ?", (user_id,))]
+        return await forget_documents(db, user_id)
     return [
         ("UPDATE users SET homebox_rejected_at = NULL WHERE id = ?", (user_id,)),
         ("DELETE FROM memberships WHERE user_id = ?", (user_id,)),
@@ -39,7 +57,8 @@ async def list_connections(request: Request, user: CurrentUser) -> Connections:
     values = request.app.state.settings.get()
     row = await request.app.state.db.fetchone(
         "SELECT homebox_token, homebox_account, homebox_rejected_at, "
-        "paperless_token, paperless_account FROM users WHERE id = ?",
+        "paperless_token, paperless_account, (SELECT problem FROM document_choices "
+        "WHERE user_id = users.id) AS paperless_problem FROM users WHERE id = ?",
         (user.id,),
     )
 
@@ -51,10 +70,7 @@ async def list_connections(request: Request, user: CurrentUser) -> Connections:
             server_configured=bool(getattr(values, url_field)),
             connected=token is not None,
             account=row[f"{service}_account"] if token is not None and row else None,
-            # Paperless gets the same in phase 3.
-            needs_reconnect=service == "homebox"
-            and token is not None
-            and row["homebox_rejected_at"] is not None,
+            needs_reconnect=token is not None and row is not None and refused(row, service),
         )
 
     return Connections(homebox=conn("homebox"), paperless=conn("paperless"))
@@ -81,13 +97,18 @@ async def connect(service: str, body: TokenIn, request: Request, user: CurrentUs
         # against a different server, so it must not be saved for this one.
         if not same_server(getattr(store.get(), url_field), url):
             return False
-        await request.app.state.db.execute_atomic(
+        db = request.app.state.db
+        before = await db.fetchone(
+            f"SELECT {service}_account AS a FROM users WHERE id = ?", (user.id,)
+        )
+        same = before is not None and before["a"] is not None and before["a"] == result.account
+        await db.execute_atomic(
             [
                 (
                     f"UPDATE users SET {service}_token = ?, {service}_account = ? WHERE id = ?",
                     (request.app.state.box.encrypt(body.token), result.account, user.id),
                 ),
-                *_forget(service, user.id),
+                *await _forget(db, service, user.id, same_account=same),
             ]
         )
         return True
@@ -96,6 +117,8 @@ async def connect(service: str, body: TokenIn, request: Request, user: CurrentUs
         return TestResult(ok=False, message="The server address changed while checking. Try again.")
     if service == "homebox":
         request.app.state.saver.wake()  # drafts that waited for a working key try again
+    else:
+        request.app.state.documents.wake()  # checks that waited for a working token try again
     return TestResult(ok=True, message=result.message)
 
 
@@ -111,7 +134,7 @@ async def disconnect(service: str, request: Request, user: CurrentUser) -> Respo
                     "WHERE id = ?",
                     (user.id,),
                 ),
-                *_forget(service, user.id),
+                *await _forget(request.app.state.db, service, user.id),
             ]
         )
 

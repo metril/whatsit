@@ -145,6 +145,11 @@ jobs:
           name: ${{ env.IMAGE_ARTIFACT }}
           path: ${{ runner.temp }}
       - run: docker load --input "$RUNNER_TEMP/image.tar"
+      # The real Paperless-ngx 3.6.0 and Redis the contract tests start (digests as in e2e/stubs/realPaperless.ts), pulled once so no test waits on it.
+      - name: Pull Paperless and Redis
+        run: |
+          docker pull ghcr.io/paperless-ngx/paperless-ngx@sha256:1b19c2776eac9188d3ce2dde9795ef97260c190ba8ad5abf77a3f8a74e2125d0
+          docker pull redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
       - run: npm ci
       - run: npm run typecheck
       - run: npx playwright install --with-deps chromium webkit
