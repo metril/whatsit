@@ -28,6 +28,7 @@ from whatsit.saving import (
     NO_ACCESS,
     NO_SERVER,
     PHOTO_GONE,
+    PHOTO_NOT_KEPT,
     PHOTO_WAIT_S,
     RECONNECT,
     REFUSED,
@@ -351,6 +352,48 @@ async def test_retry_skips_photos_already_there(world):
     await w.db.execute("UPDATE drafts SET state = 'saving' WHERE id = ?", (did,))
     await saver.drain()
     assert len(w.fake.uploads) == 2 and (await w.draft(did))["state"] == "saved"
+
+
+async def test_photo_answered_but_not_kept_is_sent_again(world):
+    w = world
+    (did,) = await w.seed(box=BOX)
+    w.fake.drop_next_attachment = True
+    await save(w)
+    assert (await w.draft(did))["state"] == "saving"  # not "saved" with a photo missing
+    w.clock.advance(6)
+    await w.saver().drain()
+    assert (await w.draft(did))["state"] == "saved"
+    assert len(w.fake.uploads) == 3  # the dropped one was sent again, the kept one was not
+    (item,) = w.items()
+    assert sorted(a["title"] for a in item["attachments"]) == ["p1-0-crop.jpg", "p1-0.jpg"]
+
+
+async def test_photo_never_kept_fails_visibly(world):
+    w = world
+    (did,) = await w.seed(box=BOX)
+    w.fake.drop_all_attachments = True
+    saver = w.saver()
+    await save(w, saver)
+    for _ in range(4):
+        w.clock.advance(6)
+        await saver.drain()
+    row = await w.draft(did)
+    assert row["state"] == "save_failed"
+    assert row["problem"] == PHOTO_NOT_KEPT.format(n=2)
+    assert row["saved_at"] is None
+
+
+async def test_skipped_crop_not_rechecked(world):
+    w = world
+    (did,) = await w.seed(box=[0.1, 0.1, 0.001, 0.001])  # a crop too small to send
+    await save(w)
+    assert (await w.draft(did))["state"] == "saved"
+    assert len(w.fake.uploads) == 1
+    steps = await w.db.fetchall("SELECT step, outcome FROM save_steps WHERE step LIKE 'photo:%'")
+    assert {r["step"]: r["outcome"] for r in steps}[
+        f"photo:{(await w.draft(did))['photo_id']}:crop"
+    ] == "skipped"
+    assert not await w.db.fetchall("SELECT 1 FROM save_steps WHERE step = 'photo-check'")
 
 
 async def test_500_after_attach_is_not_a_second_photo(world, monkeypatch):

@@ -7,6 +7,7 @@ import { expect, test } from "./fixtures.ts";
 import { approveAndSave, homebox, readyToSave, rows } from "./real.ts";
 import type { Row } from "./real.ts";
 import type { Env } from "./fixtures.ts";
+import { largePicture, picture } from "../stubs/pictures.ts";
 import { quickStart, resultsOf, seedSession, signInAs, useAi } from "./journey.ts";
 
 const haveDocker = await dockerAvailable();
@@ -395,4 +396,51 @@ test("new tag and photos on an existing item @contract", async ({ page, env, rea
   } finally {
     await proxy.close();
   }
+});
+
+// -- photos that arrive together ----------------------------------------------------------------
+
+// Known issue in Homebox 0.27.1: when uploads overlap, about half are answered 201 and never kept,
+// whatever their bytes and whichever item they are for (one at a time they are always kept).
+// whatsit sends its photos one at a time and sends again any the item does not list (see
+// saving.py); this test keeps the cause on record. When Homebox stops losing them it XPASSes
+// and fails, which is the cue to remove `test.fail`. Upstream issue: not yet filed.
+test("identical photos on two items at once are both kept @contract", async ({ realHomebox: hb }, testInfo) => {
+  test.fail();
+  test.setTimeout(180_000);
+  const who = await hb.newPerson("Twins");
+  const sizes = { crop: picture(0), full: largePicture() };
+  const send = async (itemId: string, name: string, bytes: Buffer) => {
+    const form = new FormData();
+    form.append("file", new Blob([new Uint8Array(bytes)], { type: "image/jpeg" }), name);
+    form.append("name", name);
+    form.append("type", "photo");
+    form.append("primary", "false");
+    const res = await fetch(`${hb.url}/api/v1/entities/${itemId}/attachments`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${who.key}`, "x-tenant": who.collectionId },
+      body: form,
+    });
+    return res.status;
+  };
+  const dropped: string[] = [];
+  for (let round = 0; round < 5; round++) {
+    const items: string[] = [];
+    for (const n of ["A", "B"]) {
+      const made = await homebox(hb, who, "POST", "/entities", { name: `Twin ${round}${n}` });
+      expect(made.status, JSON.stringify(made.json)).toBeLessThan(300);
+      items.push(made.json.id);
+    }
+    for (const [kind, bytes] of Object.entries(sizes)) {
+      const name = `${kind}-${round}.jpg`;
+      const answers = await Promise.all(items.map((id) => send(id, name, bytes)));
+      expect(answers.every((s) => s < 300), `answers ${answers}`).toBe(true);
+      for (const id of items) {
+        const item = (await homebox(hb, who, "GET", `/entities/${id}`)).json;
+        if (!item.attachments.some((a: any) => a.title === name)) dropped.push(`round ${round} ${kind} item ${id}`);
+      }
+    }
+  }
+  if (dropped.length) await testInfo.attach("homebox-log", { body: await hb.logs(), contentType: "text/plain" });
+  expect(dropped, "uploads Homebox answered but did not keep").toEqual([]);
 });
