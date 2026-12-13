@@ -29,6 +29,7 @@ def new_id() -> str:
 
 class FakeHomebox:
     def __init__(self, mock: respx.MockRouter, state_file: Path | None = None) -> None:
+        self.mock = mock  # so a test can add another fake service beside this one
         self.keys: dict[str, list[dict]] = {}  # key -> [{"id", "name"}]
         self.trees: dict[str, list[dict]] = {}  # collection id -> [{"id","name","children"}]
         self.types: dict[str, list[dict]] = {}  # collection id -> entity types

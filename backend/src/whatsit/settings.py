@@ -186,6 +186,8 @@ class SettingsStore:
             merged["ai_send_tags"] = True
         if merged["barcode_lookup"] is None:
             merged["barcode_lookup"] = True
+        if merged["label_tape"] is None:
+            merged["label_tape"] = SettingsValues().label_tape
         if merged["photo_keep_days"] is None:
             merged["photo_keep_days"] = SettingsValues.photo_keep_days
         self._values = SettingsValues(**merged)

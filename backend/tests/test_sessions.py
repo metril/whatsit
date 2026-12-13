@@ -1,5 +1,6 @@
 import pytest
 from conftest import age_memberships, connect_other
+from label_kit import connect_labelmaker, ready_label
 from pictures import jpeg
 from shoot import (
     TAKEN,
@@ -280,8 +281,14 @@ CASES = {
     ),
     ("GET", "/api/v1/sessions/{sid}/items"): lambda i: dict(params={"q": "x"}),
     ("POST", "/api/v1/collections/{cid}/scan"): lambda i: dict(content=jpeg()),
+    ("GET", "/api/v1/sessions/{sid}/labels"): lambda i: {},
+    ("POST", "/api/v1/sessions/{sid}/labels"): lambda i: dict(json={}),
+    ("POST", "/api/v1/labels/{lid}/adjust"): lambda i: dict(json={"revision": 1, "words": "x"}),
+    ("POST", "/api/v1/labels/{lid}/retry"): lambda i: dict(json={"revision": 1}),
+    ("GET", "/api/v1/labels/{lid}/preview"): lambda i: {},
+    ("PUT", "/api/v1/labels/{lid}/pick"): lambda i: dict(json={"revision": 1, "on": True}),
 }
-IDS = ("{sid}", "{gid}", "{pid}", "{cid}", "{did}")
+IDS = ("{sid}", "{gid}", "{pid}", "{cid}", "{did}", "{lid}", "{prid}")
 
 
 def walk(routes, prefix=""):
@@ -305,13 +312,16 @@ def discovered(app):
 async def test_outsider_gets_404_on_every_session_route(hb):
     sid, gid, pid, _ = await shoot_one(hb)
     did = await add_draft(hb.app.state.db, sid, gid, pid)
+    await connect_labelmaker(hb)
+    lid = await ready_label(hb.app.state.db, did, sid)
     found = discovered(hb.app)
     assert found, "no routes found"
     assert found <= set(CASES), f"routes without an outsider check: {sorted(found - set(CASES))}"
     assert set(CASES) <= found, f"checks for routes that are gone: {sorted(set(CASES) - found)}"
     outsider, _ = await connect_other(hb, "bea-key-0002", "Bea")
     real = {
-        "sid": sid, "gid": gid, "pid": pid, "did": did, "cid": hb.collection, "home": hb.collection
+        "sid": sid, "gid": gid, "pid": pid, "did": did, "cid": hb.collection,
+        "home": hb.collection, "lid": lid,
     }  # fmt: skip
     made_up = {
         "did": new_id(),
@@ -319,6 +329,7 @@ async def test_outsider_gets_404_on_every_session_route(hb):
         "gid": new_id(),
         "pid": new_id(),
         "cid": new_id(),
+        "lid": new_id(),
         "home": hb.collection,
     }
     for (method, template), build in CASES.items():

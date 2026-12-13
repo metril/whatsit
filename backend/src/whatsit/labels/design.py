@@ -181,6 +181,65 @@ async def adjust(
     return await find_label(db, label.id) or label
 
 
+async def retry(db: Database, jobs: "Jobs", label: LabelRow, revision: int, user: User) -> LabelRow:
+    """Design a failed label again with the words it had. 409 when it is not failed or changed."""
+    taken = await db.fetchone(
+        "UPDATE labels SET state = 'designing' WHERE id = ? AND revision = ? "
+        "AND state = 'failed' RETURNING id",
+        (label.id, revision),
+    )
+    if taken is None:
+        raise ApiError(409, "busy", "Wait for this label to finish.")
+    await _requeue(db, jobs, label, revision, label.words, user, "failed")
+    return await find_label(db, label.id) or label
+
+
+async def pick(
+    db: Database, jobs: "Jobs", label: LabelRow, revision: int, on: bool, user: User
+) -> LabelRow:
+    """Tick or untick. Ticking a `waiting` label (an item that was there already) designs it."""
+    if on and label.state == "waiting":
+        taken = await db.fetchone(
+            "UPDATE labels SET state = 'designing', picked = 1 WHERE id = ? AND revision = ? "
+            "AND state = 'waiting' RETURNING id",
+            (label.id, revision),
+        )
+        if taken is None:
+            raise ApiError(409, "changed", "This label changed. Look again.")
+        await _requeue(db, jobs, label, revision, None, user, "waiting", picked=False)
+    else:
+        row = await db.fetchone(
+            "UPDATE labels SET picked = ? WHERE id = ? AND revision = ? RETURNING id",
+            (int(on), label.id, revision),
+        )
+        if row is None:
+            raise ApiError(409, "changed", "This label changed. Look again.")
+    return await find_label(db, label.id) or label
+
+
+async def _requeue(db, jobs, label, revision, words, user, back, *, picked=None) -> None:
+    group = await db.fetchone("SELECT group_id FROM drafts WHERE id = ?", (label.draft_id,))
+    try:
+        await jobs.queue_label(label.draft_id, group["group_id"], revision, words, user.id)
+    except BaseException:
+        await db.execute(
+            "UPDATE labels SET state = ?, picked = ? WHERE id = ? AND revision = ?",
+            (back, int(label.picked if picked is None else picked), label.id, revision),
+        )
+        raise
+
+
+async def session_labels(db: Database, session_id: str) -> list[LabelRow]:
+    """The session's labels in the order the items were shot."""
+    rows = await db.fetchall(
+        "SELECT l.* FROM labels l JOIN drafts d ON d.id = l.draft_id "
+        "JOIN photo_groups g ON g.id = d.group_id WHERE l.session_id = ? "
+        "ORDER BY g.created_at, d.position, d.created_at, d.id",
+        (session_id,),
+    )
+    return [_row(r) for r in rows]
+
+
 # -- designing ------------------------------------------------------------------------------------
 
 

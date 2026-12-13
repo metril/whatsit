@@ -2,10 +2,12 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Query, Request
+from pydantic import ValidationError
 
 from whatsit.ai import prices
 from whatsit.auth import AdminUser
 from whatsit.errors import ApiError
+from whatsit.routes_labels import tapes_of
 from whatsit.schemas import (
     AiOut,
     OidcOut,
@@ -14,6 +16,7 @@ from whatsit.schemas import (
     PriceList,
     SecretState,
     Settings,
+    Tape,
     TestResult,
     Usage,
 )
@@ -44,6 +47,7 @@ def present(v: SettingsValues) -> Settings:
         paperless_url=v.paperless_url,
         labelmaker_url=v.labelmaker_url,
         labelmaker_key=_secret(v.labelmaker_key),
+        label_tape=Tape.model_validate(v.label_tape),
         photo_keep_days=v.photo_keep_days,
         ai=AiOut(
             provider=v.ai_provider,
@@ -73,10 +77,21 @@ async def put_settings(
     # update() validates everything before writing anything, and refuses oidc_* and
     # session_secret. Changing a service address also drops what was saved for the old one.
     store = request.app.state.settings
+    await _check_tape(store.get(), changes)
     await store.update(changes)
     request.app.state.jobs.wake()
     request.app.state.saver.wake()  # a new Homebox address may let a waiting save go on
     return present(store.get())
+
+
+async def _check_tape(values: SettingsValues, changes: dict[str, Any]) -> None:
+    """A tape is chosen from the ones the saved label maker offers."""
+    try:
+        tape = Tape.model_validate(changes.get("label_tape"))
+    except ValidationError:
+        return  # null clears it; a malformed one is refused with the rest of the body
+    if tape not in await tapes_of(values):
+        raise ApiError(422, "unknown_tape", "The label maker has no such tape.")
 
 
 def price_list(v: SettingsValues) -> PriceList:
