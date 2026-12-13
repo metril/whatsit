@@ -80,7 +80,6 @@ test("approve sure saves only the sure ones @phone", async ({ page, env }) => {
   await page.getByRole("button", { name: "Save 3 to Homebox" }).click();
   await expect.poll(async () => (await drafts(page, env, shot.sid)).filter((d) => d.state === "saved").length, { timeout: 45_000 }).toBe(3);
   expect(hb.items.filter((i) => i.name !== "Claw hammer").map((i) => i.name).sort()).toEqual([...sure].sort());
-  await expect(page.getByText("3 saved to Homebox")).toBeVisible(); // the page has seen the batch end before the next approval
   expect(hb.tagCreates).toBe(0); // the one with a new tag was not sure, so it was not touched
   expect((await drafts(page, env, shot.sid)).map((d) => d.state).filter((s) => s === "ready")).toHaveLength(3);
 

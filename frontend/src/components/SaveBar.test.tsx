@@ -48,6 +48,18 @@ describe("the save bar", () => {
     expect(screen.getByRole("status")).toHaveTextContent("1 saved to Homebox");
   });
 
+  it("offers Save for a draft approved while a batch was saving", async () => {
+    const user = userEvent.setup();
+    const onSave = async () => {};
+    const { rerender } = render(<SaveBar drafts={many(["approved", "approved", "ready"])} onSave={onSave} />);
+    await user.click(screen.getByRole("button", { name: "Save 2 to Homebox" }));
+    rerender(<SaveBar drafts={many(["saving", "saving", "approved"])} onSave={onSave} />); // the third approved mid-save
+    expect(screen.queryByRole("button", { name: /to Homebox/ })).not.toBeInTheDocument();
+    rerender(<SaveBar drafts={many(["saved", "saved", "approved"])} onSave={onSave} />); // the server took only the first two
+    expect(screen.getByRole("button", { name: "Save 1 to Homebox" })).toBeInTheDocument();
+    expect(screen.queryByText(/^Saving/)).not.toBeInTheDocument();
+  });
+
   it("says why a press did nothing", async () => {
     const user = userEvent.setup();
     render(<SaveBar drafts={many(["approved"])} onSave={() => Promise.reject(new Error("The server can't be reached."))} />);

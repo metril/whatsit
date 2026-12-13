@@ -343,7 +343,7 @@ test("search finds by serial and model @contract", async ({ page, env, realHomeb
   const one = (await call("GET", "/entities?q=Pagesize&page=1&pageSize=1&includeArchived=true")).json;
   expect([one.items.length, one.total]).toEqual([1, 3]);
   const limited = (await call("GET", "/entities?q=Pagesize&page=1&limit=1&includeArchived=true")).json;
-  test.info().annotations.push({ type: "limit=1 (not the parameter)", description: `${limited.items.length} rows` });
+  expect(limited.items, "limit is not the parameter, all rows come back").toHaveLength(3);
 
   // Archived items appear with includeArchived=true, not without.
   const hidden = (await call("POST", "/entities", { name: "Archivedmark thing", parentId: shelf, quantity: 1 })).json.id as string;
@@ -356,9 +356,8 @@ test("search finds by serial and model @contract", async ({ page, env, realHomeb
   await call("POST", "/entities", { name: "Searchmark item", parentId: shelf, quantity: 1 });
   const rows = (await call("GET", "/entities?q=Searchmark&page=1&pageSize=10&includeArchived=true")).json.items as any[];
   const place = rows.find((r) => r.id === shelf);
-  test.info().annotations.push({ type: "places in a search", description: place ? `listed, entityType.isLocation=${place.entityType?.isLocation}` : "not listed" });
   expect(rows.some((r) => r.name === "Searchmark item")).toBe(true);
-  if (place) expect(place.entityType?.isLocation).toBe(true); // whatsit leaves such rows out
+  expect(place, "a shelf named like an item is not in a search").toBeUndefined();
 
   // Through whatsit: the picker's search finds it by serial, leaves places out, and names the item's place.
   await quickStart(page, env, { url: hb.url, key: who.key });
