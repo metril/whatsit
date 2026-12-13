@@ -19,8 +19,8 @@ VERSION_HEADER = "application/json; version=10"
 TIMEOUT_S = 15.0
 PAGE_SIZE = 100
 RESTARTS = 3  # a read that Paperless changes under us starts over this many times
-MAX_TIED = 5000  # most documents sharing one change time that are read before giving up
-MAX_DOCS = 1000  # of one filter, per round; the oldest come first and the rest wait a round
+MAX_ROWS = 20_000  # most rows of one filter read in a round; past it the read fails, never cuts
+TOO_MANY = "Too many changed documents in Paperless at once. Choose fewer tags or types."
 MAX_THUMB = 2_000_000
 THUMB_TYPES = frozenset({"image/webp", "image/png", "image/jpeg"})
 REFUSED = "Paperless turned the token down. Reconnect it under Connections."
@@ -81,7 +81,6 @@ class Paperless:
         if type_ids:
             asked.append({"document_type__id__in": ",".join(str(i) for i in type_ids)})
         found: dict[int, dict] = {}
-        cuts: list[datetime] = []  # where a filter stopped short of what Paperless has
         for choice in asked:
             params = {
                 **choice,
@@ -89,16 +88,9 @@ class Paperless:
                 "ordering": "modified,id",
                 "fields": _LIST_FIELDS,
             }
-            got, cut = await self._read("/documents/", params, MAX_DOCS, listing=False, ties=True)
-            for row in got:
+            for row in await self._read("/documents/", params, listing=False):
                 found.setdefault(_int(row.get("id")), row)
-            if cut:
-                cuts.append(_moment(_text(got[-1], "modified")))
-        rows = sorted(found.values(), key=lambda r: (_moment(_text(r, "modified")), r["id"]))
-        if cuts:
-            # Everything up to the oldest cut was read, ties included; past it, a filter may hold
-            # documents not read yet, and the caller moves its cursor to the newest one returned.
-            rows = [r for r in rows if _moment(_text(r, "modified")) <= min(cuts)]
+        rows = sorted(found.values(), key=_order)
         names = await self._correspondents({r.get("correspondent") for r in rows})
         return [_doc(r, names, "") for r in rows]
 
@@ -130,23 +122,18 @@ class Paperless:
     async def _names(self, path: str, params: dict[str, str]) -> list[dict]:
         """Names of tags, types or correspondents. Without the permission to view them: none."""
         try:
-            return (await self._read(path, params, MAX_DOCS, listing=True))[0]
+            return await self._read(path, params, listing=True)
         except _NoPermission:
             return []
 
-    async def _read(
-        self, path: str, params: dict[str, str], cap: int, *, listing: bool, ties: bool = False
-    ) -> tuple[list[dict], bool]:
-        """(rows, cut): every page by number, and whether the cap stopped it with more left.
-
-        With `ties`, rows must come strictly in (modified, id) order, and the number of documents
-        up to the newest one read must match what was read; otherwise the whole read starts over,
-        and after `RESTARTS` tries it fails. Rows sharing the change time of the last row under
-        the cap are read too: the next round asks for documents after that time, so none of them
-        may be left behind."""
+    async def _read(self, path: str, params: dict[str, str], *, listing: bool) -> list[dict]:
+        """Every page by number. Documents must come strictly in (modified, id) order, and the
+        number of documents up to the newest one read must match what was read; otherwise the
+        whole read starts over, and after `RESTARTS` tries it fails. Never a partial answer: the
+        caller moves its cursor to the newest row, so anything left out would be lost."""
         for attempt in range(RESTARTS + 1):
             try:
-                return await self._read_once(path, params, cap, listing=listing, ties=ties)
+                return await self._read_once(path, params, listing=listing)
             except _Unsteady:
                 if attempt == RESTARTS:
                     raise PaperlessError(
@@ -154,12 +141,9 @@ class Paperless:
                     ) from None
         raise AssertionError("unreachable")
 
-    async def _read_once(
-        self, path: str, params: dict[str, str], cap: int, *, listing: bool, ties: bool
-    ) -> tuple[list[dict], bool]:
+    async def _read_once(self, path: str, params: dict[str, str], *, listing: bool) -> list[dict]:
         rows: list[dict] = []
         number = 1
-        more = False
         count = None
         while True:
             page = await self._get(
@@ -170,7 +154,7 @@ class Paperless:
             results = page.get("results") if isinstance(page, dict) else None
             if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
                 raise PaperlessError(ODD)
-            if ties:
+            if not listing:
                 # A deletion shifts later pages too, and can cancel out in the final tally.
                 if count is None:
                     count = page.get("count")
@@ -182,35 +166,25 @@ class Paperless:
                         raise _Unsteady(ODD)
                     after = _order(row)
             rows += results
-            more = page.get("next") is not None and bool(results)
-            if not more:
+            if len(rows) > MAX_ROWS:
+                if listing:
+                    return rows[:MAX_ROWS]  # names are only for choosing from
+                raise PaperlessError(TOO_MANY)
+            if page.get("next") is None or not results:
                 break
-            if len(rows) >= cap and not ties:
-                break
-            if ties and len(rows) >= cap:
-                if len(rows) > MAX_TIED:
-                    raise PaperlessError(
-                        "Too many Paperless documents changed at the same moment to read safely."
-                    )
-                if _moment(_text(rows[-1], "modified")) > _moment(_text(rows[cap - 1], "modified")):
-                    break
             number += 1
-        if ties and len(rows) > cap:
-            pivot = _moment(_text(rows[cap - 1], "modified"))
-            kept = [r for r in rows if _moment(_text(r, "modified")) <= pivot]
-            await self._steady(path, params, kept, number, ties)
-            return kept, more or len(kept) < len(rows)
-        await self._steady(path, params, rows[:cap], number, ties)
-        return rows[:cap], more or len(rows) > cap
+        if not listing:
+            await self._steady(path, params, rows, number)
+        return rows
 
     async def _steady(
-        self, path: str, params: dict[str, str], read: list[dict], pages: int, ties: bool
+        self, path: str, params: dict[str, str], read: list[dict], pages: int
     ) -> None:
         """An edited document moves to the end and shifts every later page by one, without
         changing a page's count or order. Ask how many documents there are up to the newest one
         read: if that is not the number of different documents read, something moved, and the
         read starts over."""
-        if not ties or pages < 2 or not read:
+        if pages < 2 or not read:
             return
         ask = {
             k: v for k, v in params.items() if k not in ("ordering", "fields", "page", "page_size")
