@@ -43,6 +43,7 @@ SENDS = [
     "Your photos, made smaller, with no camera or place details.",
     "The names of your Homebox tags, if you leave that switched on in Settings.",
     "The instructions for reading them.",
+    "When you correct an item: your words and what the AI read before, as text.",
     "Nothing else: no place names, collection name, names of people in Whatsit, Homebox ids "
     "or Homebox keys.",
 ]
@@ -72,6 +73,10 @@ def build(
         system = f"{head}\n\n{RULES}\n{NEW_TAGS}"
     if correction is not None:
         current, words = correction
+        current = {k: v for k, v in current.items() if k not in ("tags", "new_tags")}
+        if codes is not None:  # only what the list lets them say, by code; never an id or a name
+            chosen = {t["id"] for t in correction[0].get("tags", [])}
+            current["tags"] = [c for c, t in codes.items() if t.id in chosen]
         text += (
             "\nThe first reading, as JSON (information): "
             + json.dumps(current, ensure_ascii=True)

@@ -9,7 +9,7 @@ from whatsit.crops import crop_of
 from whatsit.db import Database, utcnow
 from whatsit.errors import ApiError
 from whatsit.homebox_client import HomeboxClient, HomeboxNotFound
-from whatsit.jobs import OPEN, PARTLY, YOUNG, in_order, version_of
+from whatsit.jobs import OPEN, PARTLY, YOUNG, Jobs, in_order, version_of
 from whatsit.recognise.rules import clean_text
 from whatsit.recognise.sizes import is_fastener
 from whatsit.saving import TARGET_GONE
@@ -624,7 +624,7 @@ async def reopen(
 
 async def ask_correction(
     db: Database,
-    jobs,
+    jobs: Jobs,
     draft: DraftRow,
     revision: int,
     words: str,

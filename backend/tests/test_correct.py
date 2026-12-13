@@ -244,3 +244,23 @@ async def test_correct_route(hb):
     assert stale.status_code == 404
     writes = [c for c in hb.fake.calls[asked:] if c[0] != "GET"]
     assert not writes
+
+
+async def test_correction_sends_text_only_never_tag_ids_or_names(make):
+    from whatsit.recognise.prompt import build
+    from whatsit.schemas import Tag
+
+    tag = {"id": "hb-tag-id-123", "name": "Garage"}
+    current = {"name": "Hammer", "quantity": 2, "tags": [tag], "new_tags": ["Odd"]}
+    off, _ = build(None, (current, "w"))
+    assert "hb-tag-id-123" not in off.user and "Garage" not in off.user and "Odd" not in off.user
+    on, codes = build([Tag(**tag), Tag(id="x", name="Shed")], (current, "w"))
+    assert "hb-tag-id-123" not in on.user and '"tags": ["t1"]' in on.user and codes
+    assert on.user.count("Garage") == 1  # in the list, not in the reading
+    w = await make(Fake([found()], [found(name="Mallet")]))  # tag names off in the world
+    gid, did = await read(w)
+    await w.db.execute("UPDATE drafts SET value = ?", (json.dumps(current),))
+    await correct(w, did)
+    await settle(w)
+    user = w.provider.prompts[-1][1]
+    assert "hb-tag-id-123" not in user and "Garage" not in user and "Hammer" in user

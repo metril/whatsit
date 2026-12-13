@@ -89,6 +89,8 @@ async def apply_correction(
     """One transaction: the first item replaces the draft, the rest follow it as new drafts, all
     touched, none checked. Only if nobody changed the draft since `revision` and a person may
     still change it; otherwise nothing happens and the list is empty. Returns the draft ids."""
+    if not items:
+        return []
     now = now or utcnow()
     first, rest = items[0], items[1:]
     value = value_of(first)
