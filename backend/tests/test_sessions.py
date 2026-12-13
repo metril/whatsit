@@ -292,6 +292,11 @@ CASES = {
     ("GET", "/api/v1/tidies/{tid}/items/{iid}"): lambda i: {},
     ("POST", "/api/v1/tidies/{tid}/items/{iid}/again"): lambda i: dict(json={"revision": 1}),
     ("POST", "/api/v1/tidies/{tid}/items/{iid}/dismiss"): lambda i: dict(json={"revision": 1}),
+    ("POST", "/api/v1/tidies/{tid}/items/{iid}/approve"): lambda i: dict(
+        json={"revision": 1, "request_id": "r", "fields": ["name"]}
+    ),
+    ("POST", "/api/v1/tidies/{tid}/items/{iid}/undo"): lambda i: dict(json={"revision": 1}),
+    ("POST", "/api/v1/tidies/{tid}/approve-sure"): lambda i: {},
     ("GET", "/api/v1/sessions/{sid}/labels"): lambda i: {},
     ("POST", "/api/v1/sessions/{sid}/labels"): lambda i: dict(json={}),
     ("POST", "/api/v1/labels/{lid}/adjust"): lambda i: dict(json={"revision": 1, "words": "x"}),

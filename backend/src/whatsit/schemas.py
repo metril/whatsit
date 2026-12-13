@@ -777,6 +777,15 @@ class TagPick(BaseModel):
     sure: bool
 
 
+class ApproveIn(RevisionIn):
+    request_id: str = Field(min_length=1, max_length=100)  # the same press again writes once
+    fields: list[Literal["name", "description", "manufacturer", "model_number", "notes"]] = Field(
+        default=[], max_length=5
+    )
+    tags: list[str] = Field(default=[], max_length=20)  # by name, from this suggestion
+    place: bool = False
+
+
 class TidyPlace(BaseModel):
     id: str
     path: list[str]

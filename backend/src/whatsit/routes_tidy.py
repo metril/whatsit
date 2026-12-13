@@ -7,8 +7,17 @@ from fastapi import APIRouter, Path, Request
 
 from whatsit.auth import CurrentUser
 from whatsit.homebox_client import HomeboxError
-from whatsit.schemas import RevisionIn, Tidy, TidyIn, TidyItem, TidyPreview, TidyPreviewIn
-from whatsit.tidy import view
+from whatsit.schemas import (
+    ApproveIn,
+    RevisionIn,
+    Tidy,
+    TidyIn,
+    TidyItem,
+    TidyPreview,
+    TidyPreviewIn,
+    UndoIn,
+)
+from whatsit.tidy import save, view
 from whatsit.tidy.pick import preview, start
 
 router = APIRouter(prefix="/api/v1")
@@ -73,3 +82,22 @@ async def dismiss_route(
     tid: Tid, iid: Tid, body: RevisionIn, request: Request, user: CurrentUser
 ) -> TidyItem:
     return await view.dismiss(request.app.state, user, str(tid), str(iid), body.revision)
+
+
+@router.post("/tidies/{tid}/items/{iid}/approve")
+async def approve_route(
+    tid: Tid, iid: Tid, body: ApproveIn, request: Request, user: CurrentUser
+) -> TidyItem:
+    return await save.approve(request.app.state, user, str(tid), str(iid), body)
+
+
+@router.post("/tidies/{tid}/approve-sure")
+async def approve_sure_route(tid: Tid, request: Request, user: CurrentUser) -> dict:
+    return await save.approve_sure(request.app.state, user, str(tid))
+
+
+@router.post("/tidies/{tid}/items/{iid}/undo")
+async def undo_route(
+    tid: Tid, iid: Tid, body: UndoIn, request: Request, user: CurrentUser
+) -> TidyItem:
+    return await save.undo(request.app.state, user, str(tid), str(iid), body.revision, body.anyway)

@@ -431,6 +431,8 @@ async def test_no_homebox_write_without_approval(hb):
 def test_approve_takes_one_draft(hb_app_routes):
     approving = [(m, p) for m, p in hb_app_routes if "approve" in p]
     approving.remove(("POST", "/api/v1/documents/{rid}/approve"))
+    approving.remove(("POST", "/api/v1/tidies/{tid}/items/{iid}/approve"))  # tidy's own
+    approving.remove(("POST", "/api/v1/tidies/{tid}/approve-sure"))
     assert approving == [
         ("POST", "/api/v1/drafts/{did}/approve"),
         ("POST", "/api/v1/sessions/{sid}/approve-sure"),  # only through is_sure
@@ -455,7 +457,9 @@ async def test_approve_body_is_only_a_revision(hb):
     assert not [
         p
         for p in schema["paths"]
-        if p.endswith("/approve") and "{did}" not in p and p != "/api/v1/documents/{rid}/approve"
+        if p.endswith("/approve")
+        and "{did}" not in p
+        and p not in ("/api/v1/documents/{rid}/approve", "/api/v1/tidies/{tid}/items/{iid}/approve")
     ]
 
 

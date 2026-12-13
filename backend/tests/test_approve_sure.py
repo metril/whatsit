@@ -127,7 +127,7 @@ async def test_approve_sure_writes_nothing_to_homebox(hb):
     assert hb.fake.posts == []
 
 
-_SQL_SURE = re.compile(r"approved_how\s*=\s*'sure'", re.IGNORECASE)
+_SQL_SURE = re.compile(r"""approved_how\s*=\s*['"]sure['"]""", re.IGNORECASE)
 
 
 class _Sure(ast.NodeVisitor):
@@ -159,6 +159,11 @@ class _Sure(ast.NodeVisitor):
         if node.attr == "BULK" and self.path.name != "saving.py":
             self._hit()
         self.generic_visit(node)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        # `from whatsit.drafts import _approved as ap` would hide the calls from visit_Call
+        if any(a.name == "_approved" and a.asname for a in node.names):
+            self._hit()
 
     def visit_Call(self, node: ast.Call) -> None:
         func = node.func
