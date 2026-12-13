@@ -175,4 +175,66 @@ describe("Find", () => {
     const names = Array.from(nav.querySelectorAll("a")).map((a) => a.textContent);
     expect(names.slice(0, 2)).toEqual(["Home", "Find"]);
   });
+
+  it("focus follows each step", async () => {
+    fakeBackend();
+    const user = userEvent.setup();
+    let n = 0;
+    server.use(http.post("/api/v1/collections/:cid/find", () =>
+      n++ === 0 ? HttpResponse.json({ error: { code: "ai_failed", message: "AI couldn't look at this photo. Try again." } }, { status: 502 }) : HttpResponse.json(result())));
+    renderApp("/find");
+    await pick(user);
+    await screen.findByRole("heading", { name: "Find didn't work" });
+    expect(screen.getByRole("heading", { name: "Find didn't work" })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { name: "Where it is" })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Find another" }));
+    expect(await screen.findByRole("button", { name: "Take photo" })).toHaveFocus();
+  });
+
+  it("focus goes to cancel while looking, then to take photo", async () => {
+    fakeBackend();
+    const user = userEvent.setup();
+    server.use(http.post("/api/v1/collections/:cid/find", () => new Promise(() => {})));
+    renderApp("/find");
+    await pick(user);
+    const cancel = await screen.findByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
+    await user.click(cancel);
+    expect(await screen.findByRole("button", { name: "Take photo" })).toHaveFocus();
+  });
+
+  it("not found names the collection that was searched", async () => {
+    const b = fakeBackend();
+    b.collections = [{ id: A, name: "Home" }, { id: B, name: "Shed" }];
+    answer(result({ state: "not_found", results: [] }));
+    const user = userEvent.setup();
+    renderApp("/find");
+    await user.selectOptions(await screen.findByLabelText("Collection"), A);
+    await pick(user);
+    await screen.findByText("Not found in Home. It may not be catalogued yet.");
+    expect(screen.getByLabelText("Collection")).toBeDisabled();
+  });
+
+  it("an empty found answer reads as not found", async () => {
+    fakeBackend();
+    answer(result({ results: [] }));
+    const user = userEvent.setup();
+    renderApp("/find");
+    await pick(user);
+    expect(await screen.findByText("Not found in Home. It may not be catalogued yet.")).toBeInTheDocument();
+  });
+
+  it("leaving mid-find aborts and frees the photo", async () => {
+    fakeBackend();
+    const user = userEvent.setup();
+    let aborted = false;
+    server.use(http.post("/api/v1/collections/:cid/find", ({ request }) => new Promise(() => request.signal.addEventListener("abort", () => (aborted = true)))));
+    const view = renderApp("/find");
+    await pick(user);
+    await screen.findByText("Looking…");
+    view.unmount();
+    await waitFor(() => expect(aborted).toBe(true));
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:test");
+  });
 });

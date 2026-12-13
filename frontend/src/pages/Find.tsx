@@ -40,7 +40,7 @@ function useOnline() {
   );
 }
 
-type Phase = { is: "idle" } | { is: "finding" } | { is: "done"; found: Found } | { is: "failed"; message: string };
+type Phase = { is: "idle" } | { is: "finding" } | { is: "done"; found: Found; where: string } | { is: "failed"; message: string };
 
 export function Find({ admin = false }: { admin?: boolean }) {
   const collections = useCollections();
@@ -56,6 +56,11 @@ export function Find({ admin = false }: { admin?: boolean }) {
   const [said, setSaid] = useState("");
   const ctl = useRef<AbortController | null>(null);
   const pick = useRef<HTMLInputElement>(null);
+  const cancelBtn = useRef<HTMLButtonElement>(null);
+  const shutterBtn = useRef<HTMLButtonElement>(null);
+  const answerHead = useRef<HTMLHeadingElement>(null);
+  const failHead = useRef<HTMLHeadingElement>(null);
+  const refocus = useRef(false);
   const phoneCam = useRef<HTMLInputElement>(null);
 
   const [pref, setPref] = useState<Camera>(chosenCamera);
@@ -80,14 +85,14 @@ export function Find({ admin = false }: { admin?: boolean }) {
   const off = held || !online || !chosen;
   const finding = phase.is === "finding";
 
-  async function look(b: Blob, cid: string) {
+  async function look(b: Blob, cid: string, name: string) {
     ctl.current?.abort();
     const mine = new AbortController();
     ctl.current = mine;
     setPhase({ is: "finding" });
     try {
       const found = await api.find(cid, b, mine.signal);
-      if (!mine.signal.aborted) setPhase({ is: "done", found });
+      if (!mine.signal.aborted) setPhase({ is: "done", found, where: name });
     } catch (e) {
       if (mine.signal.aborted) return;
       setPhase({ is: "failed", message: e instanceof Error ? e.message : "That didn't work. Try again." });
@@ -99,9 +104,10 @@ export function Find({ admin = false }: { admin?: boolean }) {
     if (url) URL.revokeObjectURL(url);
     setBlob(b);
     setUrl(URL.createObjectURL(b));
-    void look(b, chosen.id);
+    void look(b, chosen.id, chosen.name);
   }
   function clear() {
+    refocus.current = true;
     ctl.current?.abort();
     if (url) URL.revokeObjectURL(url);
     setBlob(null);
@@ -109,6 +115,20 @@ export function Find({ admin = false }: { admin?: boolean }) {
     setPhase({ is: "idle" });
     setSaid("");
   }
+  // Focus never falls to the page body: it follows the step that just replaced the button pressed.
+  useEffect(() => {
+    // After the file picker has handed focus back, so it isn't taken from here again.
+    const t = setTimeout(() => {
+      if (phase.is === "finding") cancelBtn.current?.focus();
+      else if (phase.is === "done") answerHead.current?.focus();
+      else if (phase.is === "failed") failHead.current?.focus();
+      else if (refocus.current) {
+        refocus.current = false;
+        shutterBtn.current?.focus();
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, [phase]);
   async function shutter() {
     if (off) return;
     setSaid("");
@@ -154,7 +174,7 @@ export function Find({ admin = false }: { admin?: boolean }) {
       {list && list.length > 1 && (
         <div className="field find-collection">
           <label htmlFor="find-collection">Collection</label>
-          <select id="find-collection" value={chosen?.id ?? ""} disabled={finding} onChange={(e) => choose(e.target.value)}>
+          <select id="find-collection" value={chosen?.id ?? ""} disabled={!!blob} onChange={(e) => choose(e.target.value)}>
             {!chosen && <option value="">Choose a collection</option>}
             {list.map((c) => (
               <option key={c.id} value={c.id}>{c.name}</option>
@@ -189,14 +209,15 @@ export function Find({ admin = false }: { admin?: boolean }) {
         {finding && (
           <div className="find-row">
             <p className="state" role="status">Looking…</p>
-            <Button onClick={clear}>Cancel</Button>
+            <Button ref={cancelBtn} onClick={clear}>Cancel</Button>
           </div>
         )}
         {phase.is === "failed" && (
           <div className="find-row">
+            <h2 ref={failHead} tabIndex={-1}>Find didn&apos;t work</h2>
             <Notice tone="error">{phase.message}</Notice>
             <div className="row">
-              <Button variant="primary" unavailable={off} onClick={() => blob && chosen && void look(blob, chosen.id)}>Try again</Button>
+              <Button variant="primary" unavailable={off} onClick={() => blob && chosen && void look(blob, chosen.id, chosen.name)}>Try again</Button>
               <Button onClick={clear}>Find another</Button>
             </div>
           </div>
@@ -206,7 +227,7 @@ export function Find({ admin = false }: { admin?: boolean }) {
         {!photoShown && (
           <div className="find-row">
             <div className="row">
-              <Button variant="primary" unavailable={off} onClick={() => void shutter()}>Take photo</Button>
+              <Button ref={shutterBtn} variant="primary" unavailable={off} onClick={() => void shutter()}>Take photo</Button>
               <Button unavailable={off} onClick={() => pick.current?.click()}>Pick a photo</Button>
               <WhatsSent />
             </div>
@@ -219,10 +240,11 @@ export function Find({ admin = false }: { admin?: boolean }) {
 
       {phase.is === "done" && (
         <section className="find-answer" aria-label="Result">
-          {phase.found.state === "found" && <FoundList results={phase.found.results} />}
-          {phase.found.state === "not_found" && (
+          <h2 ref={answerHead} tabIndex={-1}>{phase.found.state === "found" && phase.found.results.length > 0 ? "Where it is" : phase.found.state === "nothing" ? "Couldn't tell" : "Not found"}</h2>
+          {phase.found.state === "found" && phase.found.results.length > 0 && <FoundList results={phase.found.results} />}
+          {(phase.found.state === "not_found" || (phase.found.state === "found" && phase.found.results.length === 0)) && (
             <>
-              <Notice>Not found in {chosen?.name}. It may not be catalogued yet.</Notice>
+              <Notice>Not found in {phase.where}. It may not be catalogued yet.</Notice>
               <p className="muted">Looked for: {phase.found.looked_for}</p>
             </>
           )}
