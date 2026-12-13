@@ -85,8 +85,10 @@ async def test_changed_follows_pages_and_stops_at_limit(fake, monkeypatch):
         fake.doc(i, f"2026-03-01T10:{i // 60:02d}:{i % 60:02d}+00:00", tags=[5])
     found = await client().changed("2026-01-01T00:00:00+00:00", [5], [])
     assert [d.id for d in found] == list(range(1, 251))
-    pages = [r.url.params["page"] for r in fake.requests]
-    assert pages == ["1", "2", "3"]
+    reads = [r for r in fake.requests if r.url.params["page_size"] == "100"]
+    assert [r.url.params["page"] for r in reads] == ["1", "2", "3"]
+    check = fake.requests[-1].url.params  # one more question: how many are there in all
+    assert check["page_size"] == "1" and "modified__lte" in check
     # Paperless's own `next` points somewhere else: it is never asked.
     assert all(r.url.host == "paperless.example.com" for r in fake.requests)
     assert WRONG_HOST not in str(fake.requests)
@@ -200,6 +202,24 @@ async def test_edit_during_a_read_restarts_it_and_loses_nothing(fake):
     fake.after_first_page = lambda: fake.docs.pop(0)  # document 1 is deleted mid-read
     found = await client().changed("2026-01-01T00:00:00+00:00", [5], [])
     assert [d.id for d in found] == list(range(2, 251))
+
+
+async def test_edit_of_a_row_already_read_cannot_hide_another(fake):
+    for i in range(1, 251):
+        fake.doc(i, f"2026-03-01T10:{i // 60:02d}:{i % 60:02d}+00:00", tags=[5])
+
+    def edit():  # document 1 was read; now it is edited and moves to the end, count unchanged
+        fake.docs[0]["modified"] = "2026-03-02T00:00:00+00:00"
+
+    fake.after_first_page = edit
+    found = await client().changed("2026-01-01T00:00:00+00:00", [5], [])
+    assert sorted(d.id for d in found) == list(range(1, 251))
+    firsts = [
+        r
+        for r in fake.requests
+        if r.url.params.get("page") == "1" and r.url.params["page_size"] == "100"
+    ]
+    assert len(firsts) >= 2  # the first read was thrown away
 
 
 async def test_a_read_that_keeps_changing_gives_up(fake):

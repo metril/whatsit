@@ -139,10 +139,11 @@ class Paperless:
     ) -> tuple[list[dict], bool]:
         """(rows, cut): every page by number, and whether the cap stopped it with more left.
 
-        With `ties`, the rows must come strictly in (modified, id) order and `count` must stay the
-        same; otherwise the whole read starts over, and after `RESTARTS` tries it fails. Rows
-        sharing the change time of the last row under the cap are read too: the next round asks
-        for documents after that time, so none of them may be left behind."""
+        With `ties`, rows must come strictly in (modified, id) order, and the number of documents
+        up to the newest one read must match what was read; otherwise the whole read starts over,
+        and after `RESTARTS` tries it fails. Rows sharing the change time of the last row under
+        the cap are read too: the next round asks for documents after that time, so none of them
+        may be left behind."""
         for attempt in range(RESTARTS + 1):
             try:
                 return await self._read_once(path, params, cap, listing=listing, ties=ties)
@@ -170,6 +171,7 @@ class Paperless:
             if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
                 raise PaperlessError(ODD)
             if ties:
+                # A deletion shifts later pages too, and can cancel out in the final tally.
                 if count is None:
                     count = page.get("count")
                 elif page.get("count") != count:
@@ -196,8 +198,29 @@ class Paperless:
         if ties and len(rows) > cap:
             pivot = _moment(_text(rows[cap - 1], "modified"))
             kept = [r for r in rows if _moment(_text(r, "modified")) <= pivot]
+            await self._steady(path, params, kept, number, ties)
             return kept, more or len(kept) < len(rows)
+        await self._steady(path, params, rows[:cap], number, ties)
         return rows[:cap], more or len(rows) > cap
+
+    async def _steady(
+        self, path: str, params: dict[str, str], read: list[dict], pages: int, ties: bool
+    ) -> None:
+        """An edited document moves to the end and shifts every later page by one, without
+        changing a page's count or order. Ask how many documents there are up to the newest one
+        read: if that is not the number of different documents read, something moved, and the
+        read starts over."""
+        if not ties or pages < 2 or not read:
+            return
+        ask = {
+            k: v for k, v in params.items() if k not in ("ordering", "fields", "page", "page_size")
+        }
+        ask["modified__lte"] = _text(read[-1], "modified")
+        ask["page"] = "1"
+        ask["page_size"] = "1"
+        page = await self._get(path, ask)
+        if not isinstance(page, dict) or page.get("count") != len({r.get("id") for r in read}):
+            raise _Unsteady(ODD)
 
     async def _get(self, path: str, params: dict[str, str], *, listing: bool = False) -> Any:
         _, _, body = await self._call(path, params, MAX_LIST_BYTES, listing=listing)

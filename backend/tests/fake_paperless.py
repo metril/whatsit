@@ -113,6 +113,9 @@ class FakePaperless:
         if "modified__gt" in q:
             floor = when(q["modified__gt"])
             rows = [d for d in rows if when(d["modified"]) > floor]
+        if "modified__lte" in q:
+            ceiling = when(q["modified__lte"])
+            rows = [d for d in rows if when(d["modified"]) <= ceiling]
         if q.get("ordering") == "modified,id" and not self.ignore_ordering:
             rows = sorted(rows, key=lambda d: (when(d["modified"]), d["id"]))
         fields = q.get("fields")
