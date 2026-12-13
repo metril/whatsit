@@ -7,6 +7,7 @@ checked against what this message read, and tidy's own clean-up drops what was n
 import json
 import sqlite3
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 from whatsit.chat.schema import MAX_CHANGES, Change, Ledger, ProposalOut
@@ -41,11 +42,21 @@ def _result(change: Change, reason: str) -> TidyResult:
     )
 
 
-async def propose(
+@dataclass
+class Prepared:
+    """A tidy ready to store: `tid` is None when nothing is left of the changes. `statements` are
+    guarded so they store nothing if the chat is gone; the caller runs them in its own atomic write
+    with the chat message. `skipped`: items left out because they are open in another tidy."""
+
+    tid: str | None
+    statements: list[tuple[str, tuple]]
+    skipped: list[str]
+
+
+async def prepare(
     state: Any, user: User, chat: Any, out: ProposalOut, ledger: Ledger, question: str
-) -> tuple[Proposal | None, list[str]]:
-    """The changes stored as a tidy for this person (None when nothing is left of them), and the
-    names of items left out because they are already open in another tidy."""
+) -> Prepared:
+    """Work out the tidy for these changes. Reads each item once more; writes nothing."""
     cid = chat["collection_id"]
     reason = clean_text(out.reason, REASON_CHARS)
     flats = [Flat(ref, p.id, [p.name]) for ref, p in ledger.places.items()]
@@ -85,47 +96,52 @@ async def propose(
             continue
         rows.append((str(uuid.uuid4()), row["id"], name, result, snapshot(item)))
     if not rows:
-        return None, skipped
+        return Prepared(None, [], skipped)
     tid, now = str(uuid.uuid4()), utcnow()
 
+    statements: list[tuple[str, tuple]] = [
+        (
+            "INSERT INTO tidies (id, user_id, collection_id, photos, places, created_at, "
+            "touched_at, origin, chat_id) SELECT ?, ?, ?, 0, ?, ?, ?, 'chat', ? "
+            "WHERE EXISTS (SELECT 1 FROM chats WHERE id = ?)",
+            (
+                tid,
+                user.id,
+                cid,
+                int(any(r[3]["place"] for r in rows)),
+                now,
+                now,
+                chat["id"],
+                chat["id"],
+            ),
+        ),
+        *(
+            (
+                "INSERT INTO tidy_items (id, tidy_id, user_id, collection_id, item_id, "
+                "name, position, state, result, seen) "
+                "SELECT ?, ?, ?, ?, ?, ?, ?, 'ready', ?, ? "
+                "WHERE EXISTS (SELECT 1 FROM tidies WHERE id = ?)",
+                (rid, tid, user.id, cid, item_id, name, i, json.dumps(res), json.dumps(seen), tid),
+            )
+            for i, (rid, item_id, name, res, seen) in enumerate(rows)
+        ),
+    ]
+    return Prepared(tid, statements, skipped)
+
+
+async def propose(
+    state: Any, user: User, chat: Any, out: ProposalOut, ledger: Ledger, question: str
+) -> tuple[Proposal | None, list[str]]:
+    """`prepare`, then store the tidy on its own: the Proposal (None when nothing is left of the
+    changes or the chat is gone) and the names of items left out."""
+    got = await prepare(state, user, chat, out, ledger, question)
+    if got.tid is None:
+        return None, got.skipped
     try:
-        await state.db.execute_atomic(
-            [
-                (
-                    "INSERT INTO tidies (id, user_id, collection_id, photos, places, created_at, "
-                    "touched_at, origin, chat_id) VALUES (?, ?, ?, 0, ?, ?, ?, 'chat', ?)",
-                    (
-                        tid,
-                        user.id,
-                        cid,
-                        int(any(r[3]["place"] for r in rows)),
-                        now,
-                        now,
-                        chat["id"],
-                    ),
-                ),
-                *(
-                    (
-                        "INSERT INTO tidy_items (id, tidy_id, user_id, collection_id, item_id, "
-                        "name, position, state, result, seen) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?)",
-                        (
-                            rid,
-                            tid,
-                            user.id,
-                            cid,
-                            item_id,
-                            name,
-                            i,
-                            json.dumps(res),
-                            json.dumps(seen),
-                        ),
-                    )
-                    for i, (rid, item_id, name, res, seen) in enumerate(rows)
-                ),
-            ]
-        )
+        await state.db.execute_atomic(got.statements)
     except sqlite3.IntegrityError:  # an item was opened elsewhere meanwhile: nothing is stored
-        return None, skipped
-    shown = await tidy_view(state, user, tid)
-    return Proposal(tidy_id=tid, items=shown.items, skipped=skipped), skipped
+        return None, got.skipped
+    if await state.db.fetchone("SELECT 1 FROM tidies WHERE id = ?", (got.tid,)) is None:
+        return None, got.skipped
+    shown = await tidy_view(state, user, got.tid)
+    return Proposal(tidy_id=got.tid, items=shown.items, skipped=got.skipped), got.skipped

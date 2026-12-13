@@ -325,3 +325,62 @@ async def test_stranger_collection_404_and_signed_out_401(hb):
 async def test_chat_ids_must_be_uuids(hb, path):
     r = await hb.client.get(path) if path.endswith("nope") else await hb.client.post(path, json={})
     assert r.status_code == 422
+
+
+async def test_delete_during_a_question_is_409_chatting(hb):
+    provider = await ready(hb, FindFake(chat=[HANG]))
+    chat_id = await start(hb.client, hb.collection)
+    first = asyncio.create_task(hb.client.post(say(chat_id), json=body()))
+    await provider.until(1)
+    r = await hb.client.delete(f"/api/v1/chats/{chat_id}")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "chatting"
+    first.cancel()
+    await asyncio.gather(first, return_exceptions=True)
+    async with asyncio.timeout(5):
+        while hb.app.state.chatting:
+            await asyncio.sleep(0.01)
+    assert (await hb.client.delete(f"/api/v1/chats/{chat_id}")).status_code == 204
+
+
+async def test_tidy_is_not_stored_when_the_chat_is_gone(hb):
+    from whatsit.chat.propose import prepare
+    from whatsit.chat.schema import Ledger, ProposalOut
+    from whatsit.chat.store import own_chat
+
+    drill = put(hb, "Drill")
+    chat_id = await start(hb.client, hb.collection)
+    state = hb.app.state
+    chat = await own_chat(state.db, hb.user, chat_id, state.memberships)
+    ledger = Ledger(items={"i1": dict(hb.fake.items[hb.collection][drill])})
+    out = ProposalOut(**chat_proposal(chat_change("i1", name="Cordless drill")))
+    made = await prepare(state, hb.user, chat, out, ledger, "rename it")
+    assert made.tid and made.statements
+    await state.db.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
+    await state.db.execute_atomic(made.statements)  # as the send would, after a delete
+    assert await rows(hb, "tidies") == [] and await rows(hb, "tidy_items") == []
+
+
+async def test_tidy_and_message_are_stored_together(hb):
+    await ready(
+        hb,
+        FindFake(
+            chat=looks(chat_reply("Ok.", proposal=chat_proposal(chat_change("i1", name="D"))))
+        ),
+    )
+    put(hb, "Drill")
+    chat_id = await start(hb.client, hb.collection)
+    r = await hb.client.post(say(chat_id), json=body("rename the drill"))
+    tid = r.json()["proposal"]["tidy_id"]
+    stored = await rows(hb, "chat_messages")
+    assert [m["tidy_id"] for m in stored if m["tidy_id"]] == [tid]
+    assert len(await rows(hb, "tidies")) == 1
+
+
+async def test_removed_owner_cannot_list_or_create(hb):
+    await ready(hb)
+    chat_id = await start(hb.client, hb.collection)
+    hb.fake.keys[hb.key] = []
+    await age_memberships(hb.app, 99999)
+    assert (await hb.client.get(chats(hb.collection))).status_code == 404
+    assert (await hb.client.post(chats(hb.collection))).status_code == 404
+    assert len(await rows(hb, "chats")) == 1 and chat_id

@@ -15,7 +15,7 @@ from fastapi import APIRouter, Path, Request, Response
 
 from whatsit.ai.types import AiError
 from whatsit.auth import CurrentUser
-from whatsit.chat.propose import propose
+from whatsit.chat.propose import Prepared, prepare
 from whatsit.chat.reads import Reads
 from whatsit.chat.run import ask, parts
 from whatsit.chat.schema import HISTORY, MAX_MESSAGES
@@ -126,6 +126,8 @@ async def delete_route(chat_id: ChatId, request: Request, user: CurrentUser) -> 
     aside, and what was already saved is left exactly as it is."""
     state = request.app.state
     chat = await own_chat(state.db, user, str(chat_id), state.memberships)
+    if user.id in state.chatting:
+        raise ApiError(409, "chatting", "Wait for the answer before deleting this chat.")
     cid = chat["id"]
     now = utcnow()
     await state.db.execute_atomic(
@@ -196,13 +198,12 @@ async def send(state: Any, user: User, chat_id: str, body: MessageIn) -> ChatMes
                 pieces, cited = parts(
                     answer.text, answer.cites, ledger, tree=tree, homebox_url=homebox_url
                 )
-                proposal, skipped = None, []
+                made = Prepared(None, [], [])
                 if answer.proposal is not None:
-                    proposal, skipped = await propose(
-                        state, user, chat, answer.proposal, ledger, text
-                    )
+                    made = await prepare(state, user, chat, answer.proposal, ledger, text)
+                skipped = made.skipped
                 reply = answer.text
-                if proposal is None and skipped:
+                if made.tid is None and skipped:
                     note = _skip_note(skipped)
                     reply = f"{reply} {note}"
                     pieces.append(Part(text=f" {note}"))
@@ -217,62 +218,77 @@ async def send(state: Any, user: User, chat_id: str, body: MessageIn) -> ChatMes
             raise ApiError(502, "ai_failed", message) from None
         except HomeboxError as exc:
             raise await state.memberships.translate(user, cid, exc) from None
-        out = await _store(
-            state, user, chat, text, body.request_id, reply, pieces, cited, proposal, skipped
-        )
+        out = await _store(state, user, chat, text, body.request_id, reply, pieces, cited, made)
         state.jobs.answered()
         return out
     finally:
         state.chatting.discard(user.id)
 
 
-async def _store(state, user, chat, text, request_id, reply, pieces, cited, proposal, skipped):
+async def _store(state, user, chat, text, request_id, reply, pieces, cited, made):
     """Both messages, the title and the touch in one go: a stop before this leaves nothing."""
     chat_id, now = chat["id"], utcnow()
     first = await state.db.fetchone(
         "SELECT COUNT(*) AS n FROM chat_messages WHERE chat_id = ?", (chat_id,)
     )
     position, answer_id = first["n"], str(uuid.uuid4())
-    try:
-        await state.db.execute_atomic(
-            [
-                (
-                    "INSERT INTO chat_messages (id, chat_id, position, role, text, created_at) "
-                    "VALUES (?, ?, ?, 'person', ?, ?)",
-                    (str(uuid.uuid4()), chat_id, position, text, now),
-                ),
-                (
-                    "INSERT INTO chat_messages (id, chat_id, position, role, text, parts, cited, "
-                    "tidy_id, skipped, request_id, created_at) "
-                    "VALUES (?, ?, ?, 'whatsit', ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        answer_id,
-                        chat_id,
-                        position + 1,
-                        reply,
-                        json.dumps([p.model_dump(exclude_none=True) for p in pieces]),
-                        json.dumps([c.model_dump() for c in cited]),
-                        proposal.tidy_id if proposal else None,
-                        json.dumps(skipped),
-                        request_id,
-                        now,
-                    ),
-                ),
-                (
-                    "UPDATE chats SET touched_at = ?, "
-                    "title = CASE WHEN title = '' THEN ? ELSE title END WHERE id = ?",
-                    (now, clean_text(text, TITLE_CHARS), chat_id),
-                ),
-            ]
-        )
-    except sqlite3.IntegrityError:
-        if await state.db.fetchone("SELECT 1 FROM chats WHERE id = ?", (chat_id,)) is None:
-            raise NOT_FOUND from None  # deleted while it was thinking
-        if (done := await _same_request(state, user, chat_id, request_id)) is not None:
-            return done
-        raise
+    for attempt in (made.statements, []):
+        try:
+            await _write(state, chat_id, now, position, answer_id, text, request_id, reply,
+                         pieces, cited, made, attempt)  # fmt: skip
+            break
+        except sqlite3.IntegrityError:
+            if await state.db.fetchone("SELECT 1 FROM chats WHERE id = ?", (chat_id,)) is None:
+                raise NOT_FOUND from None  # deleted while it was thinking
+            if (done := await _same_request(state, user, chat_id, request_id)) is not None:
+                return done
+            if not attempt:
+                raise  # an item was opened elsewhere meanwhile: retried without the tidy
+            made = Prepared(None, [], made.skipped)
     row = await state.db.fetchone("SELECT * FROM chat_messages WHERE id = ?", (answer_id,))
+    if row is None:
+        raise NOT_FOUND  # the chat was deleted: nothing, tidy included, was stored
     return await _message(state, user, row)
+
+
+async def _write(state, chat_id, now, position, answer_id, text, request_id, reply, pieces, cited,
+                 made, tidy):  # fmt: skip
+    """Both messages, the tidy and the touch in one transaction. Every insert is guarded by the
+    chat still existing, so a chat deleted meanwhile stores nothing."""
+    alive = "WHERE EXISTS (SELECT 1 FROM chats WHERE id = ?)"
+    await state.db.execute_atomic(
+        [
+            *tidy,
+            (
+                "INSERT INTO chat_messages (id, chat_id, position, role, text, created_at) "
+                f"SELECT ?, ?, ?, 'person', ?, ? {alive}",
+                (str(uuid.uuid4()), chat_id, position, text, now, chat_id),
+            ),
+            (
+                "INSERT INTO chat_messages (id, chat_id, position, role, text, parts, cited, "
+                "tidy_id, skipped, request_id, created_at) "
+                f"SELECT ?, ?, ?, 'whatsit', ?, ?, ?, ?, ?, ?, ? {alive}",
+                (
+                    answer_id,
+                    chat_id,
+                    position + 1,
+                    reply,
+                    json.dumps([p.model_dump(exclude_none=True) for p in pieces]),
+                    json.dumps([c.model_dump() for c in cited]),
+                    made.tid if tidy else None,
+                    json.dumps(made.skipped),
+                    request_id,
+                    now,
+                    chat_id,
+                ),
+            ),
+            (
+                "UPDATE chats SET touched_at = ?, "
+                "title = CASE WHEN title = '' THEN ? ELSE title END WHERE id = ?",
+                (now, clean_text(text, TITLE_CHARS), chat_id),
+            ),
+        ]
+    )
 
 
 @router.post("/chats/{chat_id}/messages")
