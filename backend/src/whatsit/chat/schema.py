@@ -28,6 +28,39 @@ class Read(BaseModel):
     arg: str = Field(min_length=1, max_length=100)
 
 
+MAX_CALLS = 3  # AI calls for one message: two may ask for reads, the last must answer
+HISTORY = 6  # earlier messages sent along
+MAX_ANSWER = 1200
+MAX_CITES = 10
+
+
+class ProposalOut(BaseModel):
+    """Items the person asked to have tidied, as refs read in this message. Data only: nothing
+    here changes anything; a later step turns it into a tidy the person approves."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[str] = Field(max_length=MAX_CITES)
+    note: str = Field(max_length=200)
+
+
+class Answer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1, max_length=MAX_ANSWER)
+    cites: list[str] = Field(max_length=MAX_CITES)  # refs i1... of items read in this message
+    proposal: ProposalOut | None
+
+
+class Step(BaseModel):
+    """Either more reads or the answer."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reads: list[Read] = Field(max_length=6)
+    answer: Answer | None
+
+
 @dataclass
 class Ledger:
     """One message's reads: refs to what was read (raw Homebox rows, never shown as they are),

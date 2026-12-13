@@ -64,19 +64,35 @@ def tidy_reply(**over) -> dict:
 
 
 # The first words of each Find or Tidy prompt say which task a call is.
-FIND_TASKS = {"You look at": "find_look", "You rank": "find_rank", "You tidy": "tidy"}
+FIND_TASKS = {
+    "You look at": "find_look", "You rank": "find_rank", "You tidy": "tidy", "You answer": "chat"
+}  # fmt: skip
+
+
+def chat_reply(text="Nothing found.", cites=(), reads=(), proposal=None, answer=True) -> dict:
+    """A chat `Step` as the AI would answer it: reads to make, and an answer unless `answer` is
+    False. A final call (schema `Answer`) takes the answer part of the same reply."""
+    return {
+        "reads": list(reads),
+        "answer": {"text": text, "cites": list(cites), "proposal": proposal} if answer else None,
+    }
+
+
+def chat_read(tool, arg) -> dict:
+    return {"tool": tool, "arg": arg}
 
 
 class FindFake(Fake):
     """The AI for Find: each task has its own queued replies (the last repeats), told apart by the
     first words of the prompt. A reply is a dict or an exception to raise."""
 
-    def __init__(self, look=None, rank=None, tidy=None) -> None:
+    def __init__(self, look=None, rank=None, tidy=None, chat=None) -> None:
         super().__init__()
         self.replies = {
             "find_look": list(look if look is not None else [look_reply()]),
             "find_rank": list(rank if rank is not None else [rank_reply(pick())]),
             "tidy": list(tidy if tidy is not None else [tidy_reply()]),
+            "chat": list(chat if chat is not None else [chat_reply()]),
         }
         self.sent: list[tuple[str, Any, list]] = []  # task, prompt, images
 
@@ -87,7 +103,10 @@ class FindFake(Fake):
         task = next(t for words, t in FIND_TASKS.items() if prompt.system.startswith(words))
         self.sent.append((task, prompt, images))
         queue = self.replies[task]
-        self.plan = [queue.pop(0) if len(queue) > 1 else queue[0]]
+        reply = queue.pop(0) if len(queue) > 1 else queue[0]
+        if task == "chat" and schema.get("title") == "Answer" and isinstance(reply, dict):
+            reply = reply["answer"] or chat_reply()["answer"]  # the final call asks for an Answer
+        self.plan = [reply]
         return await super().call(prompt, images, schema, max_output)
 
 

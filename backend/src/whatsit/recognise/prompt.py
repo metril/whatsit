@@ -55,6 +55,9 @@ SENDS = [
     "When you tidy items: each item's name, description, maker, model, notes and tag names; "
     "your place names only if you ask for places; its main photo, made smaller, only if you ask "
     "for photos.",
+    "When you use Chat: your question and the last few messages; the names, makers, models, "
+    "quantities, tags, places and short descriptions and notes of the items it looks up; your "
+    "place names and tag names.",
     "Nothing else: no place names, collection name, names of people in Whatsit, Homebox ids "
     "or Homebox keys.",
 ]
