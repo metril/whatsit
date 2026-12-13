@@ -132,7 +132,6 @@ test("add photos to an existing item @phone", async ({ page, env }) => {
 });
 
 test("the item search of the stub follows the query and the picker finds by serial @phone", async ({ page, env }) => {
-  env.allowSaves();
   const hb = env.homebox;
   hb.seed({ name: "Claw hammer", parentId: hb.garage, serialNumber: "SN-777" });
   hb.seed({ name: "Garden hose", parentId: hb.garage });

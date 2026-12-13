@@ -385,12 +385,12 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .viewer-count { font-size: .9375rem; }
 .viewer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
-.undo-bar { position: fixed; z-index: 20; left: 12px; right: 12px; bottom: calc(var(--bars-h, 0px) + 12px); display: grid; gap: 6px; max-width: 28rem; }
+.undo-bar { position: fixed; z-index: 20; left: 12px; right: 12px; bottom: calc(max(var(--bars-h, 0px), 64px + env(safe-area-inset-bottom)) + 12px); display: grid; gap: 6px; max-width: 28rem; }
 .undo-bar p { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px 4px 16px; background: var(--film); color: var(--on-film); border-radius: var(--radius); font-weight: 600; }
 .undo-bar .btn-quiet { color: var(--on-film); }
 .undo-bar .btn-quiet:hover:not(:disabled) { background: rgb(255 255 255 / .14); }
 .undo-bar :focus-visible { outline-color: var(--on-film); }
-@media (min-width: 900px) { .undo-bar { left: calc(var(--rail) + 40px); } }
+@media (min-width: 900px) { .undo-bar { left: calc(var(--rail) + 40px); bottom: calc(var(--bars-h, 0px) + 24px); } }
 @media (max-width: 520px) {
   .recent a { grid-template-columns: 4.5rem 1fr; row-gap: 2px; }
   .recent-count { grid-column: 2; text-align: left; }
@@ -539,14 +539,14 @@ button, input, select, textarea { font: inherit; color: inherit; }
 @media (min-width: 900px) { .sheet-layout[data-editing] { grid-template-columns: minmax(0, 1fr) clamp(26rem, 46vw, 56rem); } }
 
 /* Save bar: held at the bottom while anything is approved, saving or didn't save */
-.bottom-bars { position: fixed; z-index: 25; left: 0; right: 0; bottom: 0; display: grid; }
+.bottom-bars { position: fixed; z-index: 25; left: 0; right: 0; bottom: 0; display: grid; padding-bottom: env(safe-area-inset-bottom); background: var(--film); }
 @media (min-width: 900px) { .bottom-bars { left: var(--rail); } }
 .sure-bar { padding: 10px 16px; background: var(--film); color: var(--on-film); display: grid; justify-items: center; gap: 6px; border-bottom: 1px solid var(--on-film); }
 .sure-bar :focus-visible { outline-color: var(--on-film); }
 .sure-bar .field-error { color: #ffb4ad; margin: 0; }
 .sure-bar .btn-primary { min-height: 44px; }
 .sure-said:empty { display: none; }
-.save-bar { padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); background: var(--film); color: var(--on-film); display: grid; justify-items: center; gap: 6px; }
+.save-bar { padding: 10px 16px; background: var(--film); color: var(--on-film); display: grid; justify-items: center; gap: 6px; }
 .save-bar :focus-visible { outline-color: var(--on-film); }
 .save-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 14px; font-weight: 650; }
 .save-line p { margin: 0; }

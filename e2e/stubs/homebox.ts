@@ -111,7 +111,15 @@ export async function startHomebox(): Promise<HomeboxStub> {
     const entry: Seen = { method, path: url.pathname, tenant };
     // A create is told place from item before it is recorded, so that a test that sees it can tell which it is.
     const created = method === "POST" && url.pathname === "/api/v1/entities" ? await readBody(req) : null;
-    if (created !== null) entry.kind = (JSON.parse(created) as { entityTypeId?: string }).entityTypeId === LOCATION_TYPE ? "place" : "item";
+    if (created !== null) {
+      let type: string | undefined; // a body that is not JSON is still a write: it counts as an item
+      try {
+        type = (JSON.parse(created) as { entityTypeId?: string }).entityTypeId;
+      } catch {
+        type = undefined;
+      }
+      entry.kind = type === LOCATION_TYPE ? "place" : "item";
+    }
     seen.push(entry);
     if (api.down) return void req.socket.destroy();
     if (url.pathname === "/api/v1/status") return json(res, 200, { build: { version: "0.27.1" } });
