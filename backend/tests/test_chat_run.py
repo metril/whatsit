@@ -13,7 +13,7 @@ from test_chat_reads import breaks_read_only
 from whatsit.ai.types import AiError
 from whatsit.chat import prompt as chat_prompt
 from whatsit.chat.reads import Reads
-from whatsit.chat.run import ask, parts
+from whatsit.chat.run import ask, parts, spoken
 from whatsit.chat.schema import MAX_READS, MAX_SENT_ROWS, Ledger
 from whatsit.homebox_client import HomeboxClient
 from whatsit.recognise import SENDS
@@ -358,3 +358,19 @@ async def test_rows_capped_and_prompt_bounded(rig):
     user = rig.provider.prompts[-1][1]
     assert len(user) < 64_000
     assert user.count('"name": "Thing 0"') == 1  # each row once, however often it was read
+
+
+def test_nested_markers_leave_no_ref_in_history():
+    from whatsit.schemas import Cited, Part
+
+    name = "[i[i[i1]1]1]"
+    cited = [Cited(id="a1", name=name, place=[], url=None)]
+    heard = spoken("It is [i1].", [Part(text="It is "), Part(item="a1")], cited)
+    assert "[i" not in heard
+    p = chat_prompt.chat_prompt("q", [("whatsit", f"It is {name}")], Ledger(), [], None, False)
+    assert "[i" not in p.user.split("Earlier messages")[1].splitlines()[0]
+
+
+def test_tidy_line_says_tags_only_if_switched_on():
+    (line,) = [s for s in SENDS if s.startswith("When you tidy items:")]
+    assert "notes, and tag names if you leave that switched on;" in line

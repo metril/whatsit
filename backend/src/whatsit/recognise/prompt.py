@@ -52,7 +52,7 @@ SENDS = [
     "name, maker, model and serial of the items it might cover.",
     "When you use Find: that photo, made smaller, and the name, maker, model and description of "
     "the items it might be.",
-    "When you tidy items: each item's name, description, maker, model, notes and tag names; "
+    "When you tidy items: each item's name, description, maker, model, notes, and tag names if you leave that switched on; "
     "your place names only if you ask for places; its main photo, made smaller, only if you ask "
     "for photos.",
     "When you use Chat: your question and the last few messages; the collection's name; your "

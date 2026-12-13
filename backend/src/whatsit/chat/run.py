@@ -8,7 +8,7 @@ asks for a change, and only for items read in this message."""
 import re
 from typing import Any
 
-from whatsit.chat.prompt import chat_prompt
+from whatsit.chat.prompt import chat_prompt, unmarked
 from whatsit.chat.reads import Reads
 from whatsit.chat.schema import (
     MAX_ANSWER,
@@ -76,9 +76,9 @@ def spoken(text: str, pieces: list[Part] | None, cited: list[Cited]) -> str:
     """An earlier answer as it was heard: the cited name where an item chip was, never a ref,
     which means nothing in a later message. Without parts, the text with its markers cut."""
     if pieces is None:
-        return MARK.sub("", text)
+        return unmarked(text)
     names = {c.id: c.name for c in cited}
-    return MARK.sub("", "".join(p.text or names.get(p.item or "", "") for p in pieces))
+    return unmarked("".join(p.text or names.get(p.item or "", "") for p in pieces))
 
 
 def nothing(collection: str) -> str:
