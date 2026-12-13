@@ -40,6 +40,7 @@ from whatsit.memberships import Memberships
 from whatsit.photos import PhotoStore
 from whatsit.pictures import PictureWorker
 from whatsit.prompts import PromptStore
+from whatsit.routes_labels import PrintMover
 from whatsit.saving import Saver
 from whatsit.secretbox import SecretBox
 from whatsit.session import SessionMiddleware
@@ -192,6 +193,7 @@ def create_app(
             app.state.documents = DocumentChecker(app.state)
             app.state.tidier = Tidier(app.state)
             app.state.cleaner = Cleaner(app.state)
+            app.state.print_mover = PrintMover(app.state)
             app.state.pictures.on_ready.append(app.state.jobs.on_photo_ready)
             await app.state.photos.recover()
             await app.state.spending.recover()
@@ -209,9 +211,11 @@ def create_app(
             await app.state.documents.start()
             await app.state.tidier.start()
             await app.state.cleaner.start()
+            await app.state.print_mover.start()
             try:
                 yield
             finally:
+                await app.state.print_mover.stop()
                 await app.state.cleaner.stop()
                 await app.state.tidier.stop()
                 await app.state.documents.stop()

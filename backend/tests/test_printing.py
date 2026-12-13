@@ -354,3 +354,36 @@ async def test_later_chunk_sends_the_design_pressed(hb):
     )
     await poll(hb, r.json()["id"])
     assert sent(lm)[1] == ["n100"]
+
+
+async def test_long_print_moves_on_without_polling(hb):
+    from whatsit.labels.printing import PrintMover
+
+    lm = await connect_labelmaker(hb)
+    sid = await start(hb.client, hb.collection)
+    await many(hb, sid, 150)
+    lm.states[:] = ["done"]
+    r = await press(hb, sid)
+    mover = PrintMover(hb.app.state, every_s=60)
+    await mover.tick()
+    assert [len(c) for c in sent(lm)] == [100, 50]
+    await mover.tick()
+    row = await hb.app.state.db.fetchone("SELECT state FROM prints WHERE id = ?", (r.json()["id"],))
+    assert row["state"] == "done"
+    await mover.tick()
+    assert [len(c) for c in sent(lm)] == [100, 50]
+
+
+async def test_mover_and_poll_send_next_batch_once(hb):
+    import asyncio
+
+    from whatsit.labels.printing import PrintMover, refresh
+
+    lm = await connect_labelmaker(hb)
+    sid = await start(hb.client, hb.collection)
+    await many(hb, sid, 150)
+    lm.states[:] = ["done"]
+    r = await press(hb, sid)
+    mover = PrintMover(hb.app.state, every_s=60)
+    await asyncio.gather(mover.tick(), refresh(hb.app.state, r.json()["id"]))
+    assert [len(c) for c in sent(lm)] == [100, 50]

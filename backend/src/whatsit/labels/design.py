@@ -4,7 +4,10 @@ Runs inside the job queue (`Jobs._work`), so the spending limit and the pause ap
 imports neither `jobs` nor `drafts`: `jobs` imports it. It never calls Homebox.
 """
 
+import asyncio
 import json
+import re
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -33,6 +36,10 @@ NO_KIND = "The label maker has no label type for this."
 CHANGED = "Changed while designing. Try again."
 SAVED = "d.state = 'saved' AND d.undone_at IS NULL"
 WORDS_MAX = 500
+REFIT_BUDGET_S = 8.0
+URL = re.compile(r"https?://\S+")
+UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+REMOVED = "[removed]"
 
 
 @dataclass(frozen=True)
@@ -153,9 +160,12 @@ async def want_labels(
     ]
     if state is not None:
         tape = _tape(state.settings.get()).model_dump()
-        for row in rows:
-            if row.state == "ready" and json.loads(row.definition or "{}").get("tape") != tape:
-                await refit(state, row)
+        stale = [
+            r
+            for r in rows
+            if r.state == "ready" and json.loads(r.definition or "{}").get("tape") != tape
+        ]
+        await refit_stale(state, stale, budget_s=REFIT_BUDGET_S)
         rows = [
             _row(r)
             for r in await db.fetchall(
@@ -277,6 +287,16 @@ def _noted(warnings: list[RenderWarning], tape: Tape) -> list[RenderWarning]:
     return [w.model_copy(update={"message": note}) if w.code == SMALL_QR else w for w in warnings]
 
 
+def scrub(text: str, facts: LabelFacts, homebox_url: str) -> str:
+    """The label maker's words with every link and id taken out, before the AI sees them."""
+    text = URL.sub(REMOVED, text)
+    base = homebox_url.rstrip("/")
+    secrets = [base, base.split("://", 1)[-1], facts.item_id, facts.asset_id or ""]
+    for secret in sorted((x for x in secrets if x), key=len, reverse=True):
+        text = text.replace(secret, REMOVED)
+    return UUID.sub(REMOVED, text)
+
+
 def _couldnt_fit(message: str) -> str:
     why = message.strip().rstrip(".")
     return f"The label maker couldn't fit this label: {why}. Try different words."
@@ -343,10 +363,10 @@ async def design(state, job: Any) -> tuple[str, str | None]:
         return "failed", UNREACHABLE
     if not kinds:
         return "failed", NO_KIND
-    problem = None
+    problem = told = None  # what the label maker said; and what the AI may see of it
     for _ in range(2):
         prompt = label_prompt(
-            facts, kinds, tape, job["words"], problem, text=state.ai.instructions("label")
+            facts, kinds, tape, job["words"], told, text=state.ai.instructions("label")
         )
         got = await state.ai.generate(
             "label", [], prompt, LabelChoice, person_id=job["person_id"], group_id=group_id
@@ -357,6 +377,7 @@ async def design(state, job: Any) -> tuple[str, str | None]:
             preview = await lm.preview(definition)
         except Rejected as exc:
             problem = exc.message
+            told = scrub(problem, facts, url)
             continue
         except LabelMakerError:
             await db.execute(
@@ -366,6 +387,7 @@ async def design(state, job: Any) -> tuple[str, str | None]:
             return "failed", UNREACHABLE
         problem = _bad(preview.warnings)
         if problem is not None:
+            told = scrub(problem, facts, url)
             continue
         kept = await _keep(
             db, label["id"], label["revision"], "designing", choice, definition, preview,
@@ -376,35 +398,67 @@ async def design(state, job: Any) -> tuple[str, str | None]:
     return "failed", _couldnt_fit(problem or "")
 
 
-async def refit(state, label: LabelRow) -> None:
-    """The stored choice on the current tape. No AI."""
+async def refit_stale(state, rows: list[LabelRow], *, budget_s: float = REFIT_BUDGET_S) -> None:
+    """Fit stale labels to the current tape within a time budget: one look at the label types, each
+    call held to the time left, and no more once the label maker fails to answer. Labels not
+    reached stay stale (print refuses them) and the next open goes on."""
+    if not rows:
+        return
+    end = time.monotonic() + budget_s
+    setup = await _setup(state)
+    if isinstance(setup, str):
+        for row in rows:
+            await refit(state, row)
+        return
+    lm = setup[0]
+    try:
+        async with asyncio.timeout(budget_s):
+            offered = await lm.types(timeout=budget_s)
+    except (LabelMakerError, TimeoutError):
+        return
+    for row in rows:
+        left = end - time.monotonic()
+        if left <= 0:
+            return
+        try:
+            async with asyncio.timeout(left):
+                if not await refit(state, row, offered=offered, timeout=left):
+                    return
+        except TimeoutError:
+            return
+
+
+async def refit(
+    state, label: LabelRow, *, offered: set[str] | None = None, timeout: float | None = None
+) -> bool:
+    """The stored choice on the current tape. No AI. False when the label maker did not answer."""
     db = state.db
     found = await _facts(db, label.draft_id)
     if found is None or label.choice is None:
-        return
+        return True
     facts, _ = found
     setup = await _setup(state)
     if isinstance(setup, str):
         await _fail(db, label, setup)
-        return
+        return True
     lm, tape, url = setup
     choice = LabelChoice.model_validate_json(label.choice)
     try:
-        kinds = kinds_for(facts, await lm.types())
+        kinds = kinds_for(facts, await lm.types(timeout=timeout) if offered is None else offered)
         if not kinds:
             await _fail(db, label, NO_KIND)
-            return
+            return True
         definition = _make(choice, facts, kinds, tape, url)
-        preview = await lm.preview(definition)
+        preview = await lm.preview(definition, timeout=timeout)
     except LabelMakerError:
-        return  # stays as it was: stale, and a free refit works again once it answers
+        return False  # stays as it was: stale, and a free refit works again once it answers
     except Rejected as exc:
         await _fail(db, label, _couldnt_fit(exc.message))
-        return
+        return True
     bad = _bad(preview.warnings)
     if bad is not None:
         await _fail(db, label, _couldnt_fit(bad))
-        return
+        return True
     await _keep(
         db,
         label.id,
@@ -415,6 +469,7 @@ async def refit(state, label: LabelRow) -> None:
         preview,
         _noted(preview.warnings, tape),
     )
+    return True
 
 
 async def _fail(db: Database, label: LabelRow, problem: str) -> None:

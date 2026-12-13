@@ -45,8 +45,8 @@ class LabelMaker:
         self._base = f"{url.rstrip('/')}/api/v1"
         self._key = key
 
-    async def types(self) -> set[str]:
-        data = await self._call("GET", "/label-types")
+    async def types(self, timeout: float | None = None) -> set[str]:
+        data = await self._call("GET", "/label-types", timeout=timeout)
         try:
             return {t["type"] for t in data if isinstance(t["type"], str)}
         except (TypeError, KeyError):
@@ -59,8 +59,10 @@ class LabelMaker:
         except (TypeError, KeyError, ValueError):
             raise LabelMakerError(ODD) from None
 
-    async def preview(self, definition: dict) -> Preview:
-        data = await self._call("POST", "/render/preview", {"definition": definition, "scale": 2})
+    async def preview(self, definition: dict, timeout: float | None = None) -> Preview:
+        data = await self._call(
+            "POST", "/render/preview", {"definition": definition, "scale": 2}, timeout=timeout
+        )
         try:
             png = base64.b64decode(data["png_b64"], validate=True)
             warnings = [
@@ -87,7 +89,9 @@ class LabelMaker:
             raise LabelMakerError(ODD)
         return status
 
-    async def _call(self, method: str, path: str, body: Any = None) -> Any:
+    async def _call(
+        self, method: str, path: str, body: Any = None, *, timeout: float | None = None
+    ) -> Any:
         try:
             status, raw = await send(
                 method,
@@ -96,7 +100,7 @@ class LabelMaker:
                 credential="key",
                 headers={"Authorization": f"Bearer {self._key}"},
                 json=body,
-                timeout=TIMEOUT_S,
+                timeout=TIMEOUT_S if timeout is None else min(timeout, TIMEOUT_S),
                 max_bytes=MAX_LIST_BYTES,
             )
         except SendFailed as exc:
