@@ -109,12 +109,14 @@ class DocumentChecker:
         # No await between leaving `_asked` and entering `_serving`: `checking` never blinks off.
         asked, self._asked = self._asked, set()
         self._serving.update(asked)
-        rows = await self._db.fetchall(
-            f"SELECT user_id FROM document_choices WHERE {_ON} AND problem IS NULL ORDER BY user_id"
-        )
-        people = [r["user_id"] for r in rows if everyone or r["user_id"] in asked]
-        self._serving.update(people)
+        people: list[int] = []
         try:
+            rows = await self._db.fetchall(
+                "SELECT user_id FROM document_choices "
+                f"WHERE {_ON} AND problem IS NULL ORDER BY user_id"
+            )
+            people = [r["user_id"] for r in rows if everyone or r["user_id"] in asked]
+            self._serving.update(people)
             for user_id in people:
                 try:
                     await self.check_person(user_id)

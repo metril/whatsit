@@ -286,3 +286,25 @@ async def test_checking_stays_true_between_leaving_asked_and_entering_the_round(
         loop.cancel()
         await asyncio.gather(loop, return_exceptions=True)
         db.fetchall = real
+
+
+async def test_checking_ends_when_reading_the_round_fails(two):
+    app, alex, _sam, _fake = two
+    await choose(alex)
+    checker = app.state.documents
+    await checker.stop()
+    db, real = app.state.db, app.state.db.fetchall
+
+    async def broken(sql, *args, **kw):
+        if "FROM document_choices" in sql and "ORDER BY user_id" in sql:
+            raise RuntimeError("db down")
+        return await real(sql, *args, **kw)
+
+    db.fetchall = broken
+    await checker.check_now(alex[1])
+    try:
+        with pytest.raises(RuntimeError):
+            await checker._round(False)
+    finally:
+        db.fetchall = real
+    assert not checker.checking(alex[1].id)
