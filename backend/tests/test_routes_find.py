@@ -286,6 +286,19 @@ async def test_find_hitting_the_limit_closes_the_gate(hb):
     assert jobs.gate() is None
 
 
+async def test_answered_under_old_settings_leaves_a_newer_gate(hb):
+    await ready(hb)
+    jobs = hb.app.state.jobs
+    old = jobs.fingerprint()
+    await hb.app.state.settings.update({"ai_model": "other-model"})
+    jobs.paused_outside("limit", jobs.fingerprint())
+    assert jobs.gate() is not None
+    jobs.answered(old)  # a late success under the old settings
+    assert jobs.gate() is not None
+    jobs.answered(jobs.fingerprint())
+    assert jobs.gate() is None
+
+
 async def test_paused_outside_closes_no_price_until_something_changes(hb):
     await ready(hb)
     jobs = hb.app.state.jobs

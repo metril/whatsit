@@ -294,6 +294,7 @@ class Tidier:
         except Paused:
             await self._release(tidy_item_id)
             return AI_WAITS
+        fp = state.jobs.fingerprint()
         try:
             got = await state.ai.generate(
                 "tidy", [image] if image is not None else [],
@@ -303,7 +304,7 @@ class Tidier:
                 TidyResult, person_id=user.id, group_id=None, provider=provider,
             )  # fmt: skip
         except Paused as stop:
-            state.jobs.paused_outside(stop.reason)
+            state.jobs.paused_outside(stop.reason, fp)
             await self._release(tidy_item_id)
             return AI_WAITS
         except AiError as exc:
@@ -312,7 +313,7 @@ class Tidier:
                 return AI_WAITS
             await self._release(tidy_item_id, attempt=True, now=exc.kind == "invalid_response")
             return DONE
-        state.jobs.answered()
+        state.jobs.answered(fp)
         left = clean(got.value, item, tags, places, image is not None)
         if not (left["fields"] or left["tags"] or left["place"]):
             await self._finish(tidy_item_id, "none", seen=seen, problem=LOOKS_TIDY)

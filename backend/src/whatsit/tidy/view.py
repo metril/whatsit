@@ -244,7 +244,8 @@ async def again(state: Any, user: User, tid: str, iid: str, revision: int) -> Ti
     try:
         await _bump(
             state.db, iid, revision, ("ready", "none", "failed", "dismissed"),
-            "state = 'queued', attempts = 0, result = NULL, seen = NULL, problem = NULL",
+            "state = 'queued', attempts = 0, result = NULL, seen = NULL, problem = NULL, "
+            "before = NULL",
         )  # fmt: skip
     except sqlite3.IntegrityError:  # the item is open in another tidy by now
         raise ApiError(409, "already_open", "That item is already being tidied.") from None

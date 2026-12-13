@@ -91,18 +91,23 @@ async def _drain(
     return read, False, first
 
 
+COUNTS_AT_ONCE = 5  # count reads sent together past the read cap
+
+
 async def _count(client: HomeboxClient, chunk: list[str] | None, q: str | None) -> int:
     return (await client.items_in(chunk, q, page=1, size=1))[1]
 
 
 async def preview(
     client: HomeboxClient, tree: list[Place], place_id: str | None, inside: bool, q: str | None
-) -> tuple[list[Candidate], int]:
-    """Up to 200 items, worst first; at most 2 000 are read. (candidates, total matching).
+) -> tuple[list[Candidate], int, bool]:
+    """Up to 200 items, worst first; at most 2 000 are read. (candidates, total, capped): `capped`
+    says the total is only a lower bound.
     Items inside items count: they are found by walking the items in the places, level by level.
     Past the read cap the total is at least what Homebox counts for the places and items reached."""
     rows: dict[str, dict] = {}
     total = read = 0
+    capped = False
     if place_id is None:
         read, _, total = await _drain(client, None, q, rows, 0, MAX_READ)
     else:
@@ -111,7 +116,7 @@ async def preview(
             raise ApiError(404, "not_found", "That place no longer exists.")
         parents = _inside(hit[0]) if inside else [place_id]
         walked: dict[str, dict] = {}
-        frontier, known, capped = list(parents), set(parents), False
+        frontier, known = list(parents), set(parents)
         counted: dict[tuple[str, ...], int] = {}  # what Homebox said for chunks already read
         walk_cap = MAX_READ if q is None else MAX_READ // 2  # a search needs room for its own read
         while frontier and not capped:
@@ -136,8 +141,14 @@ async def preview(
             else:  # what was read is counted already; only ids no read covered are asked about
                 covered = {i for c in counted for i in c}
                 rest = _chunks([i for i in everywhere if i not in covered])
+                gate = asyncio.Semaphore(COUNTS_AT_ONCE)
+
+                async def counted_once(chunk: list[str]) -> int:
+                    async with gate:
+                        return await _count(client, chunk, None)
+
                 total = sum(counted.values()) + sum(
-                    await asyncio.gather(*(_count(client, c, None) for c in rest))
+                    await asyncio.gather(*(counted_once(c) for c in rest))
                 )
         else:
             for chunk in _chunks(everywhere):
@@ -157,7 +168,7 @@ async def preview(
             id=row["id"], name=name, place=place_path(paths, row), score=score, reasons=reasons
         ))  # fmt: skip
     found.sort(key=lambda c: (-c.score, c.name.casefold(), c.id))
-    return found[:MAX_PREVIEW], total
+    return found[:MAX_PREVIEW], total, capped
 
 
 def _paused(reason: str, message: str) -> ApiError:

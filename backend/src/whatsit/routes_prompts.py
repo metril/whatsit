@@ -143,6 +143,7 @@ async def try_route(name: str, user: AdminUser, request: Request) -> TryOut:
         raise ApiError(409, "trying", "Already trying a prompt.")
     state.trying.add(user.id)
     try:
+        fp = state.jobs.fingerprint()
         try:
             async with asyncio.timeout(TRY_SECONDS):  # a slow trickle can't hold the slot
                 body = await _json(request)
@@ -162,12 +163,12 @@ async def try_route(name: str, user: AdminUser, request: Request) -> TryOut:
             async with asyncio.timeout(TRY_SECONDS):
                 out = await try_prompt(state, user, name, body.text, inp)
             if out.current.error is None or out.draft.error is None:
-                state.jobs.answered()  # a call got through; two failures prove nothing
+                state.jobs.answered(fp)  # a call got through; two failures prove nothing
             return out
         except TimeoutError:
             raise ApiError(504, "try_slow", "That took too long. Try again.") from None
         except Paused as stop:
-            state.jobs.paused_outside(stop.reason)
+            state.jobs.paused_outside(stop.reason, fp)
             raise ApiError(409, "ai_paused", state.jobs.message(stop.reason)) from None
         except NotAPhoto:
             raise ApiError(

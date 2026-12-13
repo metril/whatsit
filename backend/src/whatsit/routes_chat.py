@@ -178,6 +178,7 @@ async def send(state: Any, user: User, chat_id: str, body: MessageIn) -> ChatMes
     if user.id in state.chatting:
         raise ApiError(409, "chatting", "Already answering a question.")
     state.chatting.add(user.id)
+    fp = state.jobs.fingerprint()  # what this answer is made under
     cid = chat["collection_id"]
     try:
         prior = await state.db.fetchall(
@@ -213,7 +214,7 @@ async def send(state: Any, user: User, chat_id: str, body: MessageIn) -> ChatMes
         except TimeoutError:
             raise ApiError(504, "chat_slow", "That took too long. Try again.") from None
         except Paused as stop:
-            state.jobs.paused_outside(stop.reason)
+            state.jobs.paused_outside(stop.reason, fp)
             raise _paused(state, stop.reason) from None
         except AiError as exc:
             reached = "AI couldn't be reached. Try again in a moment."
@@ -222,7 +223,7 @@ async def send(state: Any, user: User, chat_id: str, body: MessageIn) -> ChatMes
         except HomeboxError as exc:
             raise await state.memberships.translate(user, cid, exc) from None
         out = await _store(state, user, chat, text, body.request_id, reply, pieces, cited, made)
-        state.jobs.answered()
+        state.jobs.answered(fp)
         return out
     finally:
         state.chatting.discard(user.id)

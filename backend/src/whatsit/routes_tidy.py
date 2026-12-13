@@ -34,10 +34,10 @@ async def preview_route(
     client = await state.memberships.client(user, collection_id)
     try:
         tree = await client.places()
-        items, total = await preview(client, tree, body.place_id, body.inside, body.q)
+        items, total, capped = await preview(client, tree, body.place_id, body.inside, body.q)
     except HomeboxError as exc:
         raise await state.memberships.translate(user, collection_id, exc) from None
-    return TidyPreview(items=items, total=total)
+    return TidyPreview(items=items, total=total, capped=capped)
 
 
 @router.post("/collections/{cid}/tidy", status_code=201)

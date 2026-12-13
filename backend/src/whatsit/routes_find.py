@@ -67,7 +67,7 @@ async def find_route(cid: Annotated[UUID, Path()], request: Request, user: Curre
         try:
             async with asyncio.timeout(FIND_SECONDS):
                 found = await find(state, user, client, data)
-            state.jobs.answered()
+            state.jobs.answered(fp)
             return found
         except TimeoutError:
             raise ApiError(504, "find_slow", "That took too long. Try again.") from None

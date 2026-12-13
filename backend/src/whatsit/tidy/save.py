@@ -155,7 +155,7 @@ async def approve(
     try:
         recovered = await _write(state, user, tidy, row, body, only_fills)
     except BaseException as exc:
-        maybe = getattr(exc, "maybe_done", None)
+        maybe = True if exc is REACHED else getattr(exc, "maybe_done", None)
         if maybe is None:  # a cancel or crash: if the PUT was already meant, it may have gone out
             fresh = await db.fetchone("SELECT before FROM tidy_items WHERE id = ?", (iid,))
             maybe = not isinstance(exc, ApiError) and intended_of(fresh) is not None
@@ -244,8 +244,9 @@ async def _write(state: Any, user: User, tidy: Any, row: Any, body: ApproveIn, o
                 after_item = None  # undo will then ask for "anyway"
         after = json.dumps(snapshot(after_item)) if after_item is not None else None
     except HomeboxError as exc:
-        failed = await state.memberships.translate(user, cid, exc)
-        failed.maybe_done = bool(getattr(exc, "maybe_done", False))  # read by `approve`
+        shared = await state.memberships.translate(user, cid, exc)
+        failed = ApiError(shared.status, shared.code, shared.message, shared.extra)  # a copy:
+        failed.maybe_done = bool(getattr(exc, "maybe_done", False))  # the shared one stays clean
         raise failed from None
     await db.execute(
         "UPDATE tidy_items SET state = 'saved', applied = ?, before = ?, after = ?, saved_at = ?, "

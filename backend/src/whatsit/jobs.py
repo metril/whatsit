@@ -289,9 +289,12 @@ class Jobs:
         """The provider, model and key a call is made under."""
         return self._fp()
 
-    def answered(self) -> None:
+    def answered(self, fp: tuple | None = None) -> None:
         """A call outside the queue got through: trouble reaching or paying the service is over,
-        but a pause that is still running its course stays."""
+        but a pause that is still running its course stays. A call made under other settings
+        than the current ones says nothing about them."""
+        if fp is not None and self._fp() != fp:
+            return
         g = self._gate
         if g is not None and g.reason in ("busy", "unreachable", "no_credit"):
             if g.until is not None and self._clock() < g.until:

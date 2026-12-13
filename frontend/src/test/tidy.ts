@@ -57,6 +57,7 @@ export interface Failure {
 export interface FakeTidy {
   preview: Candidate[];
   total: number;
+  capped?: boolean;
   tidy: Tidy;
   tidies: Tidy[];
   calls: { method: string; path: string; body: unknown }[];
@@ -81,7 +82,7 @@ export function fakeTidy(items: TidyItem[] = [tidyItem(1)]): FakeTidy {
   server.use(
     http.post(`${base}/collections/:cid/tidy/preview`, async ({ request }) => {
       await note(request, "preview");
-      return HttpResponse.json({ items: f.preview, total: f.total || f.preview.length });
+      return HttpResponse.json({ items: f.preview, total: f.total || f.preview.length, capped: f.capped ?? false });
     }),
     http.post(`${base}/collections/:cid/tidy`, async ({ request }) => {
       await note(request, "start");

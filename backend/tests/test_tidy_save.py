@@ -681,6 +681,47 @@ async def test_chat_proposal_cannot_resend_a_reached_row(hb, monkeypatch):
     assert len(hb.fake.puts) == puts and (await row(hb, iid))["before"] == before
 
 
+async def test_approve_on_a_reached_row_of_a_deleted_chat_keeps_it_ready(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    await hb.app.state.db.execute(
+        "UPDATE tidies SET origin = 'chat', chat_id = NULL WHERE id = ?", (tid,)
+    )
+    r = await approve(hb, tid, iid, rev=await revision(hb, iid), rid="r3", fields=["name"])
+    assert r.status_code == 409 and r.json()["error"]["code"] == "reached"
+    assert (await row(hb, iid))["state"] == "ready"
+    c = await confirm(hb, tid, iid)
+    assert c.status_code == 200 and c.json()["state"] == "saved"
+
+
+async def test_a_failed_save_never_marks_the_shared_error(hb, monkeypatch):
+    from whatsit import memberships
+    from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
+
+    item = put(hb, "IMG_1")
+    tid, iid = await make(hb, item, fields={"name": NAME})
+
+    async def down(self, item_id, current, changes):
+        raise HomeboxUnavailable("down")
+
+    monkeypatch.setattr(HomeboxClient, "update_item", down)
+    r = await approve(hb, tid, iid, fields=["name"])
+    assert r.status_code == 503
+    assert not hasattr(memberships._UNAVAILABLE, "maybe_done")  # one request leaves no mark
+
+
+async def test_again_drops_a_stale_intent(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    d = await hb.client.post(
+        item_url(tid, iid, "/dismiss"), json={"revision": await revision(hb, iid)}
+    )
+    assert d.status_code == 200
+    a = await hb.client.post(
+        item_url(tid, iid, "/again"), json={"revision": await revision(hb, iid)}
+    )
+    assert a.status_code == 200
+    assert (await row(hb, iid))["before"] is None
+
+
 async def test_save_failing_after_chat_deleted_dismisses(hb, monkeypatch):
     from whatsit.chat.store import new_chat
     from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
@@ -774,3 +815,7 @@ async def test_chat_delete_leaves_a_reached_row_ready(hb, monkeypatch):
     assert (await hb.client.delete(f"/api/v1/chats/{chat}")).status_code == 204
     assert (await row(hb, iid))["state"] == "ready"
     assert (await hb.client.get(item_url(tid, iid))).json()["reached"]
+    listed = (await hb.client.get(f"/api/v1/collections/{hb.collection}/tidies")).json()
+    assert tid in [x["id"] for x in listed]  # still findable in Tidy
+    c = await confirm(hb, tid, iid)
+    assert c.status_code == 200 and c.json()["state"] == "saved"

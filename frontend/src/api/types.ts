@@ -521,6 +521,7 @@ export interface Candidate {
 export interface TidyPreview {
   items: Candidate[];
   total: number;
+  capped?: boolean;
 }
 export interface TidyIn {
   item_ids: string[];
