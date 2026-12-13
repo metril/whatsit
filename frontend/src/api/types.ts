@@ -53,6 +53,54 @@ export interface Settings {
     compat_url: string | null;
     compat_key: Secret;
   };
+  field_rules: FieldRules;
+}
+export type BuiltIn = "name" | "description" | "manufacturer" | "model_number" | "serial_number" | "size" | "quantity" | "notes" | "tags";
+export interface CustomRule {
+  name: string;
+  rule: string;
+}
+export interface FieldRules {
+  fields: Partial<Record<BuiltIn, string>>;
+  custom: CustomRule[];
+}
+export type PromptName = "recognise" | "correct" | "label" | "match" | "find_look" | "find_rank" | "tidy" | "chat";
+export type TryKind = "photo" | "photo_words" | "photo_collection" | "document" | "item" | "question";
+export interface PromptView {
+  name: PromptName;
+  title: string;
+  text: string;
+  default_text: string;
+  fixed: string;
+  edited: boolean;
+  version: number;
+  default_improved: boolean;
+  try_input: TryKind;
+}
+export interface PromptVersion {
+  id: number;
+  text: string;
+  note: "edited" | "restored" | "reset" | "kept";
+  saved_by: string | null;
+  saved_at: string;
+}
+export interface TryIn {
+  text: string;
+  /** The photo as base64, no prefix. */
+  photo?: string;
+  words?: string;
+  collection_id?: string;
+  document_id?: string;
+  item_id?: string;
+  question?: string;
+}
+export interface TryRows {
+  rows: { label: string; value: string }[];
+  error: string | null;
+}
+export interface TryOut {
+  current: TryRows;
+  draft: TryRows;
 }
 /** Flat partial map; null clears. */
 export type SettingsIn = Partial<{
@@ -74,6 +122,7 @@ export type SettingsIn = Partial<{
   ollama_url: string | null;
   compat_url: string | null;
   compat_key: string | null;
+  field_rules: FieldRules;
 }>;
 export interface Conn {
   server_configured: boolean;
@@ -229,6 +278,8 @@ export interface Draft {
   /** Tags to be made in Homebox when this is saved. */
   new_tags: string[];
   notes: string;
+  /** Custom Homebox fields: name to value. Added when approved, never overwriting. */
+  custom: Record<string, string>;
   photo_id: string | null;
   /** left, top, width, height, each 0 to 1 of the whole photo */
   box: [number, number, number, number] | null;
@@ -280,6 +331,7 @@ export interface SureOut {
 /** Only what is sent changes. `crop: null` goes back to the automatic crop. */
 export interface DraftEdit {
   revision: number;
+  custom?: Record<string, string>;
   name?: string;
   description?: string;
   manufacturer?: string;

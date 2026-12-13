@@ -1,7 +1,7 @@
-import { QueryClient, useQuery } from "@tanstack/react-query";
+import { QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { api, ApiError, hooks } from "./client.ts";
-import type { Draft, DraftsOut, LabelsOut } from "./types.ts";
+import type { Draft, DraftsOut, LabelsOut, PromptName, PromptView } from "./types.ts";
 
 export function createQueryClient(): QueryClient {
   const client = new QueryClient({
@@ -169,3 +169,24 @@ export const useChat = (id: string | null) =>
     queryFn: () => api.chat(id!),
     enabled: !!id,
   });
+
+/** The editable prompts, one view each. */
+export const usePrompts = (enabled = true) => useQuery({ queryKey: ["prompts"], queryFn: api.prompts, enabled });
+export const usePromptHistory = (name: PromptName) => useQuery({ queryKey: ["prompt-history", name], queryFn: () => api.promptHistory(name) });
+/** Each write answers with the new view; it goes into the cache and the history is read again. */
+export function useSavePrompt() {
+  const client = useQueryClient();
+  const took = async (view: PromptView) => {
+    client.setQueryData<PromptView[]>(["prompts"], (all) => all?.map((v) => (v.name === view.name ? view : v)));
+    await client.invalidateQueries({ queryKey: ["prompt-history", view.name] });
+    return view;
+  };
+  return {
+    save: (name: PromptName, text: string, version: number) => api.savePrompt(name, text, version).then(took),
+    reset: (name: PromptName, version: number) => api.resetPrompt(name, version).then(took),
+    keep: (name: PromptName, version: number) => api.keepPrompt(name, version).then(took),
+    restore: (name: PromptName, id: number, version: number) => api.restorePrompt(name, id, version).then(took),
+  };
+}
+/** A try spends and saves nothing, so it is not cached. */
+export const useTryPrompt = () => api.tryPrompt;

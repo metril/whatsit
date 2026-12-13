@@ -17,6 +17,7 @@ export function draft(group: string, name: string, over: Partial<Draft> = {}): D
     tags: [],
     new_tags: [],
     notes: "",
+    custom: {},
     photo_id: null,
     box: null,
     checks: [] as Check[],
@@ -121,6 +122,7 @@ export function fakeDrafts() {
       change(request, params.did, "patch", (d, body) => {
         const b = body as Partial<DraftEdit>;
         for (const k of ["name", "description", "manufacturer", "model_number", "serial_number", "size", "notes", "quantity"] as const) if (k in b) (d as unknown as Record<string, unknown>)[k] = b[k];
+        if (b.custom) d.custom = b.custom;
         if (b.new_tags) {
           d.new_tags = b.new_tags;
           d.checks = [...d.checks.filter((c) => c !== "new_tag"), ...(b.new_tags.length > 0 ? (["new_tag"] as Check[]) : [])];

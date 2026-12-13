@@ -29,6 +29,7 @@ export function emptySettings(): Settings {
       compat_url: null,
       compat_key: no,
       },
+    field_rules: { fields: {}, custom: [] },
   };
 }
 
@@ -222,6 +223,7 @@ export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "con
       }
       return HttpResponse.json(structuredClone(b.prices));
     }),
+    http.get(`${base}/settings/prompts`, () => HttpResponse.json([])), // fakePrompts() replaces this
     http.get(`${base}/settings/usage`, () => HttpResponse.json(structuredClone(b.usage))),
     http.post(`${base}/settings/test/:service`, async ({ request, params }) => {
       await rec(request, `/settings/test/${String(params.service)}`);
