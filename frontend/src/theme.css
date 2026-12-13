@@ -633,8 +633,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .rline-ok { font-weight: 650; }
 .rline-shared { font-weight: 600; }
 .rline-failed { display: grid; gap: 8px; justify-items: start; }
-.receipt-actions { position: sticky; bottom: 0; padding-block: 10px; background: var(--ground); }
+.receipt-actions { position: sticky; bottom: calc(64px + env(safe-area-inset-bottom)); padding-block: 10px; background: var(--ground); }
 @media (min-width: 900px) {
   .receipt { grid-template-columns: 15rem minmax(0, 1fr); }
   .receipt-side { position: sticky; top: 24px; }
+  .receipt-actions { bottom: 0; }
 }

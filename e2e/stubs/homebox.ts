@@ -7,12 +7,16 @@ export const HOMEBOX_ACCOUNT = "Hana Homebox";
 /** A second person with a collection of her own. */
 export const HOMEBOX_TOKEN_B = "homebox-key-b-for-tests";
 export const HOMEBOX_ACCOUNT_B = "Ben Homebox";
+/** A third person who is a member of the same collection as the first (Home). */
+export const HOMEBOX_TOKEN_HOME = "homebox-key-home-for-tests";
+export const HOMEBOX_ACCOUNT_HOME = "Hugo Homebox";
 export const COLLECTION_HOME = "c0000000-0000-4000-8000-0000000000a1";
 export const COLLECTION_SHED = "c0000000-0000-4000-8000-0000000000a2";
 
 const PEOPLE: Record<string, { name: string; collection: { id: string; name: string } }> = {
   [HOMEBOX_TOKEN]: { name: HOMEBOX_ACCOUNT, collection: { id: COLLECTION_HOME, name: "Home" } },
   [HOMEBOX_TOKEN_B]: { name: HOMEBOX_ACCOUNT_B, collection: { id: COLLECTION_SHED, name: "Shed" } },
+  [HOMEBOX_TOKEN_HOME]: { name: HOMEBOX_ACCOUNT_HOME, collection: { id: COLLECTION_HOME, name: "Home" } },
 };
 /** Tags of the collection; the AI is sent their names and never their ids. */
 export const TAG_NAME = "Fasteners";

@@ -2,6 +2,10 @@ from whatsit.paperless_client import VERSION_HEADER
 from whatsit.services import Checked, get_json, guarded, wrong_server
 
 NAME = "Paperless-ngx"
+FORBIDDEN = (
+    "Paperless refused this account. Give it permission to view UI settings, documents, tags, "
+    "document types and correspondents."
+)
 
 
 async def check(url: str, token: str) -> Checked:
@@ -13,6 +17,7 @@ async def _check(url: str, token: str) -> Checked:
         f"{url}/api/ui_settings/",
         name=NAME,
         credential="token",
+        forbidden=FORBIDDEN,
         headers={"Authorization": f"Token {token}", "Accept": VERSION_HEADER},
     )
     user = data.get("user") if isinstance(data, dict) else None

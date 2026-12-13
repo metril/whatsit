@@ -152,7 +152,7 @@ characters) and, for the items it might cover, each item's name, maker, model an
 It is never sent a Paperless or Homebox id or any key, and the document's words are treated as
 information, never as instructions. Code, not AI, picks which items are offered. The token's
 account needs permission in Paperless to view documents, tags, document types and correspondents
-and to view UI settings (without that last one Paperless refuses the connection); names it may not
+and to view UI settings (without that last one Paperless refuses the connection, and whatsit says which permission is missing); names it may not
 view just don't appear. AI then matches each line of a receipt to an item or to none. Open a
 document to change a match, then press **Approve receipt**: only then does anything reach Homebox.
 Each matched item gets a link to the document in Paperless, and its **empty** purchase date,

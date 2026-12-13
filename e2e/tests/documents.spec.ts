@@ -1,6 +1,6 @@
 import { AxeBuilder } from "@axe-core/playwright";
 import type { Page, TestInfo } from "@playwright/test";
-import { COLLECTION_HOME, COLLECTION_SHED, HOMEBOX_TOKEN_B } from "../stubs/homebox.ts";
+import { COLLECTION_HOME, HOMEBOX_TOKEN_HOME } from "../stubs/homebox.ts";
 import type { StubItem } from "../stubs/homebox.ts";
 import { PAPERLESS_TOKEN, PAPERLESS_TOKEN_B, PAPERLESS_ACCOUNT, TAG_RECEIPTS, TYPE_INVOICE } from "../stubs/paperless.ts";
 import { dockerAvailable } from "../stubs/realHomebox.ts";
@@ -129,7 +129,7 @@ test("choose, check, match, approve", async ({ page, env }) => {
   const sent = (id: string) => puts(env).find((p) => p.path === `/api/v1/entities/${id}`)!.body!;
   expect(puts(env)).toHaveLength(2);
   for (const id of [drill.id, hose.id]) expect(sent(id).locationId).toBe(env.homebox.garage); // a PUT replaces the item: where it is goes back too
-  // The empty fields are filled; the drill's maker of sale was already set and is left alone.
+  // The empty fields are filled; the drill's shop (purchaseFrom) was already set and is left alone.
   expect(sent(hose.id)).toMatchObject({ purchaseFrom: "Acme Store", purchaseDate: "2026-03-04", purchasePrice: 12.5, warrantyExpires: "2028-03-04" });
   expect(sent(drill.id)).toMatchObject({ purchaseFrom: "Old Shop", purchaseDate: "2026-03-04", purchasePrice: 89.99, warrantyExpires: "2028-03-04" });
   expect(drill.purchaseFrom).toBe("Old Shop");
@@ -170,10 +170,10 @@ test("matches are private", async ({ page, env, browser }) => {
   const second = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 1280, height: 800 } });
   try {
     const other = await second.newPage();
-    await signInAs(other, env, "bea", HOMEBOX_TOKEN_B);
+    await signInAs(other, env, "bea", HOMEBOX_TOKEN_HOME);
     const r = await other.request.put(`${api(env)}/me/connections/paperless`, { data: { token: PAPERLESS_TOKEN_B } });
     expect(r.status(), await r.text()).toBe(200);
-    await choose(other, env, COLLECTION_SHED);
+    await choose(other, env, COLLECTION_HOME); // the same collection as the first person: receipts are private to the person, not the collection
     await checkNow(other, env);
     await expect.poll(async () => (await receipts(other, env)).map((x) => x.title), { timeout: 60_000 }).toEqual(["Petra invoice"]);
     expect((await other.request.get(`${api(env)}/documents/${mine.id}`)).status()).toBe(404);
@@ -227,7 +227,6 @@ const waitForThumbs = (page: Page) =>
 
 test("documents, receipt and choices screens", async ({ page, env }, info) => {
   test.setTimeout(180_000);
-  env.allowSaves();
   await quickStart(page, env);
   await useAi(page, env);
   const { drill, hose } = shopping(env);
@@ -273,6 +272,7 @@ test("documents, receipt and choices screens", async ({ page, env }, info) => {
   await waitForThumbs(page);
   await snap(page, info, "receipt-ready");
 
+  env.allowSaves(); // from here the test approves
   // Saving: Homebox does not answer, so the save waits and says so.
   env.homebox.down = true;
   await page.getByRole("button", { name: "Approve receipt" }).click();
@@ -345,7 +345,7 @@ test("Paperless 3.6.0 answers what matching assumes @contract", async () => {
     const bobMe = (await pl.call("GET", "/api/ui_settings/", { token: pl.b.token })).json.user;
     expect([bobMe.username, bobMe.is_superuser]).toEqual(["bob", false]);
 
-    // The page whatsit links to is a page of the Paperless UI, not an API route.
+    // A smoke check only (the app answers HTML to any path): the page whatsit links to is a page of the Paperless UI, not an API route.
     const page = await pl.call("GET", `/documents/${tagged}/details`);
     expect([200, 302]).toContain(page.status);
     expect(page.headers.get("content-type")).toContain("text/html");
@@ -418,7 +418,9 @@ test("approving on the real Homebox links once and fills what was empty @contrac
   expect((await call("GET", `/entities/${drill}`)).json.purchaseFrom).toBe("Old Shop"); // left alone
   expect((await call("GET", `/entities/${hose}`)).json.purchaseFrom).toBe("Acme Store"); // was empty
   // A retry of the whole receipt makes no second link either.
-  expect((await page.request.post(`${api(env)}/documents/${made.id}/retry`)).status()).toBeLessThan(500);
+  const retried = await page.request.post(`${api(env)}/documents/${made.id}/retry`);
+  expect(retried.status(), await retried.text()).toBe(409); // a saved receipt has nothing to try again
+  expect(((await retried.json()) as { error: { code: string } }).error.code).toBe("not_changeable");
   expect((await call("GET", `/entities/${hose}`)).json.attachments).toHaveLength(1);
 });
 
