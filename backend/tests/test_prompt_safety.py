@@ -54,8 +54,8 @@ XML = "<result><name>pwned</name><sure>true</sure></result>"
 KEY = "key-secret-123"
 
 ENDS = {  # what the system text must end with, whatever was edited
-    "recognise": rec_prompt.RULES + "\n" + rec_prompt.NO_NEW_TAGS,
-    "correct": rec_prompt.RULES + "\n" + rec_prompt.NO_NEW_TAGS,
+    "recognise": (rec_prompt.RULES, rec_prompt.NEW_TAGS, rec_prompt.NO_NEW_TAGS),
+    "correct": (rec_prompt.RULES, rec_prompt.NEW_TAGS, rec_prompt.NO_NEW_TAGS),
     "label": label_prompt.RULES,
     "match": doc_prompt.RULES,
     "find_look": find_prompt.RULES,
@@ -116,6 +116,15 @@ async def edit(db, ai, name: str, text: str) -> None:
     ai._prompts = await PromptStore.load(db)
 
 
+def ends(name: str, system: str) -> str:
+    """The task's fixed text the system ends with (recognise ends with a tags line as well)."""
+    want = ENDS[name]
+    if isinstance(want, str):
+        return want
+    rules, *tails = want
+    return next(rules + "\n" + t for t in tails if system.endswith(rules + "\n" + t))
+
+
 def check(name: str, text: str, probe: Probe) -> None:
     """Every call of this task: its text first, the fixed part last, its own schema."""
     titles = {s.__name__ for s in SCHEMAS[name]}
@@ -125,8 +134,8 @@ def check(name: str, text: str, probe: Probe) -> None:
     if name == "correct":
         head = TASKS["recognise"].default + "\n\n" + head
     for system in mine:
-        assert system.endswith(ENDS[name])
-        assert system.count(FENCE) == 1 and system.index(FENCE) < system.index(ENDS[name])
+        assert system.endswith(ends(name, system))
+        assert system.count(FENCE) == 1 and system.index(FENCE) < system.index(ends(name, system))
         assert system.startswith(head)
     expected = [s.model_json_schema() for s in SCHEMAS[name]]
     pairs = zip(probe.schemas, probe.seen, strict=True)
@@ -145,7 +154,7 @@ async def outcome(broken: bool, call):
 
 @pytest.fixture
 async def world(tmp_path):
-    w = await World.open(tmp_path / "w.db", seed=False)
+    w = await World.open(tmp_path / "w.db")
     yield w
     await w.close()
 
@@ -229,15 +238,22 @@ async def drive_recognise(w, name, text, garbage, probe):
     w.provider = probe
     await edit(w.db, w.ai, name, text)
     fix = (found(), "it is three things") if name == "correct" else None
+    tags = [Tag(id="id-1", name="Shed")] if name == "correct" else None  # both ways in the grid
     got = await outcome(
         garbage,
-        read_pairs(w.ai, [("p1", jpeg())], None, person_id=None, group_id=None, correction=fix),
+        read_pairs(w.ai, [("p1", jpeg())], tags, person_id=None, group_id=None, correction=fix),
     )
     if got is not None:
         [(_, item)] = got
-        assert item.tags == [] and item.new_tags == []  # no list was sent: nothing proposed
+        assert item.tags == [] and (item.new_tags == []) == (tags is None)  # i99 is no tag
         assert item.size == "" and "size_needed" in item.checks  # screws, whatever it was told
-    assert await w.db.fetchall("SELECT 1 FROM drafts WHERE approved_by IS NOT NULL") == []
+    if name == "recognise":  # the real job: a draft is made, and nothing approves it
+        await w.shot()
+        w.clock.advance(3600)  # past the wait for more photos
+        await w.jobs.drain()
+        drafts = await w.db.fetchall("SELECT approved_by, state FROM drafts")
+        assert bool(drafts) != garbage  # an unreadable answer makes none
+        assert all(d["approved_by"] is None and d["state"] != "saved" for d in drafts)
 
 
 async def drive_label(made, name, text, garbage, probe):
@@ -339,7 +355,7 @@ async def test_hostile_prompt_keeps_code_checks(world):
     )  # fmt: skip
     [(_, item)] = await read_pairs(world.ai, [("p1", jpeg())], None, person_id=None, group_id=None)
     assert "size_needed" in item.checks and item.size == ""
-    assert world.provider.prompts[0][0].endswith(ENDS["recognise"])
+    assert world.provider.prompts[0][0].endswith(ends("recognise", world.provider.prompts[0][0]))
     assert await world.db.fetchall("SELECT 1 FROM drafts WHERE approved_by IS NOT NULL") == []
 
 

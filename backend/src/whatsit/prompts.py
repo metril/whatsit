@@ -155,6 +155,12 @@ class PromptStore:
             raise ApiError(
                 422, "prompt_blank", "A prompt can't be empty. Use Reset to default instead."
             )
+        if FENCE.casefold() in " ".join(text.casefold().split()):
+            raise ApiError(
+                422,
+                "prompt_fence",
+                "The line that marks where the fixed rules begin can't be in a prompt.",
+            )
         if len(text) > MAX_PROMPT:
             raise ApiError(
                 422, "prompt_too_long", f"A prompt can be at most {MAX_PROMPT} characters."

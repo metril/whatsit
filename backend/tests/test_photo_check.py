@@ -260,3 +260,17 @@ async def test_answers_not_saved_as_utf8_are_explained(rig, fake):
     with pytest.raises(SystemExit, match="UTF-8"):
         await check(rig)
     assert not fake.calls
+
+
+def test_cost_estimate_counts_the_saved_prompt():
+    from jobs_kit import Fake
+    from pictures import jpeg as pic
+
+    from whatsit.ai.prices import key
+    from whatsit.photo_check import Loaded, most_it_can_cost
+
+    loaded = {"a": Loaded(views=[("p", pic())], thumbs=[], ok=True)}
+    prices = {key("anthropic", "claude-opus-5-5"): [5.0, 25.0]}
+    short = most_it_can_cost(Fake(), loaded, prices)
+    long = most_it_can_cost(Fake(), loaded, prices, "word " * 800)
+    assert short is not None and long is not None and long > short
