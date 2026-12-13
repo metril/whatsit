@@ -18,6 +18,7 @@ NAME = "Paperless"
 VERSION_HEADER = "application/json; version=10"
 TIMEOUT_S = 15.0
 PAGE_SIZE = 100
+MAX_TIED = 5000  # most documents sharing one change time that are read before giving up
 MAX_DOCS = 1000  # of one filter, per round; the oldest come first and the rest wait a round
 MAX_THUMB = 2_000_000
 THUMB_TYPES = frozenset({"image/webp", "image/png", "image/jpeg"})
@@ -83,18 +84,16 @@ class Paperless:
                 "ordering": "modified,id",
                 "fields": _LIST_FIELDS,
             }
-            got, cut = await self._read("/documents/", params, MAX_DOCS, listing=False)
+            got, cut = await self._read("/documents/", params, MAX_DOCS, listing=False, ties=True)
             for row in got:
                 found.setdefault(_int(row.get("id")), row)
             if cut:
                 cuts.append(_moment(_text(got[-1], "modified")))
         rows = sorted(found.values(), key=lambda r: (_moment(_text(r, "modified")), r["id"]))
         if cuts:
-            # Past the oldest cut, a filter may hold documents not read yet, and the caller moves
-            # its cursor to the newest one returned. The document at the cut may have tied
-            # neighbours too, so only older ones count (unless that leaves nothing at all).
-            older = [r for r in rows if _moment(_text(r, "modified")) < min(cuts)]
-            rows = older or rows[:MAX_DOCS]
+            # Everything up to the oldest cut was read, ties included; past it, a filter may hold
+            # documents not read yet, and the caller moves its cursor to the newest one returned.
+            rows = [r for r in rows if _moment(_text(r, "modified")) <= min(cuts)]
         names = await self._correspondents({r.get("correspondent") for r in rows})
         return [_doc(r, names, "") for r in rows]
 
@@ -131,13 +130,16 @@ class Paperless:
             return []
 
     async def _read(
-        self, path: str, params: dict[str, str], cap: int, *, listing: bool
+        self, path: str, params: dict[str, str], cap: int, *, listing: bool, ties: bool = False
     ) -> tuple[list[dict], bool]:
-        """(rows, cut): every page by number, and whether the cap stopped it with more left."""
+        """(rows, cut): every page by number, and whether the cap stopped it with more left.
+
+        With `ties`, rows sharing the change time of the last row under the cap are read too: the
+        next round asks for documents after that time, so none of them may be left behind."""
         rows: list[dict] = []
         number = 1
         more = False
-        while len(rows) < cap:
+        while True:
             page = await self._get(
                 path,
                 {**params, "page": str(number), "page_size": str(PAGE_SIZE)},
@@ -150,7 +152,20 @@ class Paperless:
             more = page.get("next") is not None and bool(results)
             if not more:
                 break
+            if len(rows) >= cap and not ties:
+                break
+            if ties and len(rows) >= cap:
+                if len(rows) > MAX_TIED:
+                    raise PaperlessError(
+                        "Too many Paperless documents changed at the same moment to read safely."
+                    )
+                if _moment(_text(rows[-1], "modified")) > _moment(_text(rows[cap - 1], "modified")):
+                    break
             number += 1
+        if ties and len(rows) > cap:
+            pivot = _moment(_text(rows[cap - 1], "modified"))
+            kept = [r for r in rows if _moment(_text(r, "modified")) <= pivot]
+            return kept, more or len(kept) < len(rows)
         return rows[:cap], more or len(rows) > cap
 
     async def _get(self, path: str, params: dict[str, str], *, listing: bool = False) -> Any:

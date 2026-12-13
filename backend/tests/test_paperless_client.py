@@ -92,8 +92,8 @@ async def test_changed_follows_pages_and_stops_at_limit(fake, monkeypatch):
     assert WRONG_HOST not in str(fake.requests)
     monkeypatch.setattr(paperless_client, "MAX_DOCS", 120)
     found = await client().changed("2026-01-01T00:00:00+00:00", [5], [])
-    # Older than the cut point only: the document at the cut may have neighbours not yet read.
-    assert [d.id for d in found] == list(range(1, 120))
+    # Up to the cut point, whose tied neighbours were read too; nothing newer.
+    assert [d.id for d in found] == list(range(1, 121))
 
 
 async def test_capped_filter_holds_back_newer_documents_of_the_other(fake, monkeypatch):
@@ -102,7 +102,7 @@ async def test_capped_filter_holds_back_newer_documents_of_the_other(fake, monke
     fake.doc(500, "2026-03-02T00:00:00+00:00", document_type=7)
     monkeypatch.setattr(paperless_client, "MAX_DOCS", 120)
     found = await client().changed("2026-01-01T00:00:00+00:00", [5], [7])
-    assert [d.id for d in found] == list(range(1, 120))  # not 500: the cursor would skip 121-200
+    assert [d.id for d in found] == list(range(1, 121))  # not 500: the cursor would skip 121-200
     monkeypatch.setattr(paperless_client, "MAX_DOCS", 1000)
     assert 500 in [d.id for d in await client().changed("2026-01-01T00:00:00+00:00", [5], [7])]
 
@@ -154,3 +154,23 @@ async def test_thumb_only_images_and_small(fake):
     fake.thumb_body = b"x" * 2_000_001
     with pytest.raises(PaperlessError):
         await client().thumb(1)
+
+
+async def test_documents_tied_at_the_cap_all_come_back(fake, monkeypatch):
+    for i in range(1, 201):
+        fake.doc(i, "2026-03-01T10:00:00+00:00", tags=[5])
+    fake.doc(300, "2026-03-02T00:00:00+00:00", tags=[5])
+    monkeypatch.setattr(paperless_client, "MAX_DOCS", 120)
+    found = await client().changed("2026-01-01T00:00:00+00:00", [5], [])
+    assert [d.id for d in found] == list(range(1, 201))  # the tie is read to its end, no newer
+    again = await client().changed("2026-03-01T10:00:00+00:00", [5], [])
+    assert [d.id for d in again] == [300]
+
+
+async def test_runaway_ties_raise_instead_of_skipping(fake, monkeypatch):
+    for i in range(1, 401):
+        fake.doc(i, "2026-03-01T10:00:00+00:00", tags=[5])
+    monkeypatch.setattr(paperless_client, "MAX_DOCS", 120)
+    monkeypatch.setattr(paperless_client, "MAX_TIED", 250)
+    with pytest.raises(PaperlessError, match="same moment"):
+        await client().changed("2026-01-01T00:00:00+00:00", [5], [])
