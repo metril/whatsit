@@ -107,8 +107,25 @@ def _link(state: Any, item_id: str) -> str | None:
     return f"{url}/item/{item_id}" if url else None
 
 
-def _shown(state: Any, row: Any, item: dict | None, tree: list | None) -> TidyItem:
-    """One item. `item` is what Homebox has now (None: not read, so what was seen is shown)."""
+async def superseded(db: Any, row: Any) -> bool:
+    """A set-aside or failed row whose record a newer save (or newer record) of the same item has
+    replaced: marking it as saved would bring back an older change."""
+    if row["state"] not in ("failed", "dismissed") or not intended_of(row):
+        return False
+    found = await db.fetchone(
+        "SELECT 1 FROM tidy_items WHERE collection_id = ? AND item_id = ? AND rowid > "
+        "(SELECT rowid FROM tidy_items WHERE id = ?) AND (state = 'saved' OR "
+        "(state IN ('dismissed', 'failed') AND before IS NOT NULL))",
+        (row["collection_id"], row["item_id"], row["id"]),
+    )
+    return found is not None
+
+
+def _shown(
+    state: Any, row: Any, item: dict | None, tree: list | None, old: bool = False
+) -> TidyItem:
+    """One item. `item` is what Homebox has now (None: not read, so what was seen is shown).
+    `old`: a newer save replaced this row's record, so it is not offered as reached."""
     head = dict(
         id=row["id"],
         item_id=row["item_id"],
@@ -120,7 +137,10 @@ def _shown(state: Any, row: Any, item: dict | None, tree: list | None) -> TidyIt
         saved_at=row["saved_at"],
         applied=json.loads(row["applied"]) if row["applied"] else [],
     )
-    if meant := intended_of(row):  # an unconfirmed save, in whatever state the row is now
+    meant = intended_of(row) if row["state"] != "saving" else None  # a live save is not lost
+    if old:
+        head["superseded"] = True
+    elif meant:  # an unconfirmed save, in whatever state the row is now
         head["reached"] = item is not None and not unmatched(item, meant)
     if row["state"] not in REVIEWED or not row["result"]:
         return TidyItem(**head)
@@ -186,7 +206,9 @@ async def _stored(state: Any, tidy: Any) -> Tidy:
     rows = await state.db.fetchall(
         "SELECT * FROM tidy_items WHERE tidy_id = ? ORDER BY position", (tidy["id"],)
     )
-    return await _tidy(state, tidy, [_shown(state, r, None, None) for r in rows])
+    return await _tidy(
+        state, tidy, [_shown(state, r, None, None, await superseded(state.db, r)) for r in rows]
+    )
 
 
 async def list_tidies(state: Any, user: User, cid: str) -> list[Tidy]:
@@ -216,7 +238,7 @@ async def item_view(state: Any, user: User, tid: str, iid: str, *, fresh: bool) 
             item = tree = None  # gone: the stored suggestions still show
         except HomeboxError as exc:
             raise await state.memberships.translate(user, cid, exc) from None
-    return _shown(state, row, item, tree)
+    return _shown(state, row, item, tree, await superseded(state.db, row))
 
 
 async def _bump(db: Any, iid: str, revision: int, states: tuple[str, ...], sets: str) -> None:

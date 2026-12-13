@@ -565,6 +565,8 @@ export interface TidyItem {
   saved_at: string | null;
   /** The save's reply was lost, but Homebox already holds the change. */
   reached: boolean;
+  /** A newer save of this item replaced this unconfirmed one. */
+  superseded: boolean;
   /** Saved by reading Homebox back after a lost reply. */
   recovered: boolean;
 }

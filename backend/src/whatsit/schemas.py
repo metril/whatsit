@@ -893,6 +893,7 @@ class TidyItem(BaseModel):
     problem: str | None = None
     saved_at: str | None = None
     reached: bool = False  # a save whose reply was lost: Homebox already holds the change
+    superseded: bool = False  # a newer save of this item replaced this unconfirmed one
     recovered: bool = False  # saved by reading Homebox back after a lost reply
 
 

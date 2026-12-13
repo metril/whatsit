@@ -28,7 +28,13 @@ async def saved_session(hb, *, state="saved"):
 
 
 async def finish_reading(hb):
-    """No AI here: whatever the reader had queued counts as read, so its groups are done."""
+    """No AI here: whatever the reader had queued counts as read, so its groups are done. The
+    reader is stopped and told of every group first: a picture turns ready before its hook queues
+    the read, and a read queued after this would leave its group unread."""
+    jobs = hb.app.state.jobs
+    await jobs.stop()
+    for g in await hb.app.state.db.fetchall("SELECT id FROM photo_groups"):
+        await jobs.touch(g["id"])
     await hb.app.state.db.execute(
         "UPDATE jobs SET state = 'done', finished_at = ? WHERE state IN ('queued', 'running')",
         (utcnow(),),

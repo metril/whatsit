@@ -29,6 +29,7 @@ from whatsit.tidy.view import (
     intended_of,
     item_view,
     own_tidy,
+    superseded,
     unmatched,
 )
 
@@ -301,6 +302,12 @@ async def confirm(state: Any, user: User, tid: str, iid: str, revision: int) -> 
     meant = intended_of(row)
     if row["state"] not in ("ready", "failed", "dismissed") or not meant:
         raise NOT_CHANGEABLE
+    if await superseded(db, row):
+        raise ApiError(
+            409,
+            "newer_save",
+            "This item was tidied and saved again since, so this change can't be marked as saved.",
+        )
     client = await state.memberships.client(user, cid)
     try:
         current = await client.item(row["item_id"])

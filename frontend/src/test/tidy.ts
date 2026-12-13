@@ -34,6 +34,7 @@ export const tidyItem = (n: number, over: Partial<TidyItem> = {}): TidyItem => (
   problem: null,
   saved_at: null,
   reached: false,
+  superseded: false,
   recovered: false,
   ...over,
 });
