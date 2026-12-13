@@ -78,6 +78,17 @@ def chat_reply(text="Nothing found.", cites=(), reads=(), proposal=None, answer=
     }
 
 
+def chat_change(ref="i1", **over) -> dict:
+    """One proposed item as the AI would write it: nothing to change unless a field is given."""
+    base = dict(ref=ref, name=None, description=None, notes=None, manufacturer=None,
+                model_number=None, tags=[], new_tags=[], place=None)  # fmt: skip
+    return {**base, **over}
+
+
+def chat_proposal(*changes, reason="as asked") -> dict:
+    return {"items": list(changes), "reason": reason}
+
+
 def chat_read(tool, arg) -> dict:
     return {"tool": tool, "arg": arg}
 

@@ -5,11 +5,12 @@ from pathlib import Path
 
 import pytest
 import respx
-from fake_ai import FindFake, chat_read, chat_reply
+from fake_ai import FindFake, chat_change, chat_proposal, chat_read, chat_reply
 from fake_homebox import HB, FakeHomebox, new_id
 from jobs_kit import World
 from test_chat_reads import breaks_read_only
 
+from whatsit.ai.types import AiError
 from whatsit.chat import prompt as chat_prompt
 from whatsit.chat.reads import Reads
 from whatsit.chat.run import ask, parts
@@ -196,7 +197,7 @@ async def test_hostile_text_cannot_widen_reads_cites_or_proposals(rig):
     rig.fake.items[other] = {}
     foreign = new_id()
     rig.fake.items[other][foreign] = {"id": foreign, "name": "Foreign", "archived": False}
-    proposal = {"items": ["i1", "i99"], "note": "rename everything"}
+    proposal = chat_proposal(chat_change("i1", name="X"), chat_change("i99", name="Y"))
     rig.provider.replies["chat"] = [
         chat_reply(reads=[chat_read("item", foreign), chat_read("place", other),
                           chat_read("search", "collection X")], answer=False),
@@ -211,22 +212,70 @@ async def test_hostile_text_cannot_widen_reads_cites_or_proposals(rig):
     assert {c.request.method for c in rig.fake.mock.calls} == {"GET"}
 
 
-async def test_proposal_kept_only_when_asked_and_only_for_read_items(rig):
+LOOK = chat_reply(reads=[chat_read("search", "glue")], answer=False)
+
+
+async def proposed(rig, question, proposal, history=()):
+    rig.provider.replies["chat"] = [LOOK, chat_reply("Done.", ["i1"], proposal=proposal)]
+    return (await rig.ask(question, history))[0].proposal
+
+
+async def test_proposal_kept_only_for_read_items_with_their_changes(rig):
     rig.item("Glue")
-    proposal = {"items": ["i1", "i99"], "note": "tidy names"}
-    look = chat_reply(reads=[chat_read("search", "glue")], answer=False)
-    rig.provider.replies["chat"] = [look, chat_reply("Done.", ["i1"], proposal=proposal)]
-    asked, _ = await rig.ask("please tidy the glue")
-    assert asked.proposal is not None and asked.proposal.items == ["i1"]
-    rig.provider.replies["chat"] = [look, chat_reply("Done.", ["i1"], proposal=proposal)]
-    unasked, _ = await rig.ask("where is the glue")
-    assert unasked.proposal is None
-    rig.provider.replies["chat"] = [
-        look,
-        chat_reply("Done.", [], proposal={"items": ["i9"], "note": "x"}),
-    ]
-    none, _ = await rig.ask("tidy the glue")
-    assert none.proposal is None  # nothing read to propose for
+    p = chat_proposal(chat_change("i1", name="Hot glue gun", manufacturer="Acme"),
+                      chat_change("i99", name="Y"))  # fmt: skip
+    got = await proposed(rig, "please tidy the glue", p)
+    assert got is not None and [i.ref for i in got.items] == ["i1"]
+    assert got.items[0].name == "Hot glue gun" and got.items[0].manufacturer == "Acme"
+    assert got.reason == "as asked"
+    assert await proposed(rig, "where is the glue", p) is None
+    assert await proposed(rig, "tidy the glue", chat_proposal(chat_change("i9", name="x"))) is None
+
+
+async def test_proposal_checks_places_and_tags_and_caps_items(rig):
+    rig.item("Glue")
+    change = chat_change("i1", place="p2", tags=["t1", "t9"], new_tags=["a", "b", "c", " "],
+                         description="x\x00y")  # fmt: skip
+    got = await proposed(rig, "move the glue", chat_proposal(change))
+    (one,) = got.items
+    assert one.place == "p2" and one.tags == [] and one.new_tags == ["a", "b"]
+    assert one.description == "xy"
+    bad = await proposed(rig, "move the glue", chat_proposal(chat_change("i1", place="p9")))
+    assert bad.items[0].place is None
+    many = chat_proposal(*[chat_change("i1", name=f"n{n}") for n in range(30)])
+    rig.provider.replies["chat"] = [LOOK, chat_reply("Done.", ["i1"], proposal=many)]
+    with pytest.raises(AiError):  # more than 25 is not a valid answer
+        await rig.ask("tidy the glue")
+
+
+async def test_gate_follows_the_plans_examples_and_follow_ups(rig):
+    rig.item("Glue")
+    p = chat_proposal(chat_change("i1", new_tags=["electrical"]))
+    for question in ("tag these as electrical", "put the glue on shelf b", "set the maker to Acme"):
+        assert await proposed(rig, question, p) is not None, question
+    before = [("person", "tidy the glue up"), ("whatsit", "Here is a plan.")]
+    assert await proposed(rig, "yes, do that", p, before) is not None
+    assert await proposed(rig, "go ahead", p, before) is not None
+    plain = [("person", "where is the glue"), ("whatsit", "On Shelf A.")]
+    assert await proposed(rig, "yes, do that", p, plain) is None
+    assert await proposed(rig, "yes", p) is None
+    assert await proposed(rig, "where is the glue", p) is None
+
+
+async def test_cards_from_markers_capped_at_10(rig):
+    led = Ledger(items={f"i{n}": {"id": f"id{n}", "name": f"N{n}"} for n in range(1, 21)})
+    text = " ".join(f"[i{n}]" for n in range(1, 21))
+    shown, cited = parts(text, [], led, tree=[], homebox_url=HB)
+    assert len(cited) == 10 and len([p for p in shown if p.item]) == 10
+
+
+async def test_answer_text_cleaned_and_cost_recorded_for_the_person(rig):
+    rig.item("Glue")
+    rig.provider.replies["chat"] = [chat_reply("a\x00b\u202ec\nd [i1]", ["i1"])]
+    answer, _ = await rig.ask("glue")
+    assert answer.text == "ab" + "c d [i1]"
+    rows = await rig.world.db.fetchall("SELECT person_id, task FROM ai_usage")
+    assert [(r["person_id"], r["task"]) for r in rows] == [(rig.world.user.id, "chat")]
 
 
 def test_sends_names_chat():

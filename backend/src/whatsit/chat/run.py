@@ -19,31 +19,72 @@ from whatsit.chat.schema import (
     SEARCH_MAX,
     SEARCH_MIN,
     Answer,
+    Change,
     Ledger,
     ProposalOut,
     Step,
 )
 from whatsit.find.shortlist import place_path
-from whatsit.recognise.rules import clean_text
+from whatsit.recognise.rules import LIMITS, clean_text
 from whatsit.schemas import Cited, Part, Place, User
 
 MARK = re.compile(r"\[(i\d+)\]")
 # the person's own words that ask for a change: only these let a proposal through
 CHANGE = re.compile(
-    r"\b(tidy|tidying|rename|clean ?up|fix|organi[sz]e|reorgani[sz]e|reword|rewrite|retag|"
-    r"improve|correct|update|change|edit|move|sort out)\b",
+    r"\b(tidy|tidying|rename|clean ?up|clean|fix|organi[sz]e|reorgani[sz]e|reword|rewrite|"
+    r"retag|tag|untag|label|mark|set|put|call|relocate|categori[sz]e|recategori[sz]e|group|"
+    r"merge|add|remove|improve|correct|update|change|edit|move|sort out)\b",
+    re.IGNORECASE,
+)
+# "yes", "do that", "go ahead": the person agrees to what they asked for before
+AFFIRM = re.compile(
+    r"^\W*(yes|yep|yeah|ok|okay|sure|please do|do (that|it|so)|go ahead|go for it|"
+    r"sounds good|that works)\b",
     re.IGNORECASE,
 )
 NOTHING = "I could not find an answer to that."
+TEXT_FIELDS = ("name", "description", "notes", "manufacturer", "model_number")
+NEW_TAGS = 2
 
 
-def _clean(answer: Answer, ledger: Ledger, question: str) -> Answer:
+def _asks_for_change(question: str, history: list[tuple[str, str]]) -> bool:
+    if CHANGE.search(question):
+        return True
+    if not AFFIRM.search(question):
+        return False
+    before = next((t for role, t in reversed(history) if role == "person"), "")
+    return bool(CHANGE.search(before))
+
+
+def _change(c: Change, ledger: Ledger) -> Change | None:
+    """None unless the item was read in this message. Text is cleaned; a place that is not one
+    of the person's places and a tag code that was not offered are dropped."""
+    if c.ref not in ledger.items:
+        return None
+    said = c.model_dump()
+    text = {f: (clean_text(said[f], LIMITS[f]) or None) if said[f] is not None else None
+            for f in TEXT_FIELDS}  # fmt: skip
+    new = [n for n in (clean_text(t, 40) for t in c.new_tags) if n][:NEW_TAGS]
+    return Change(
+        ref=c.ref, **text,
+        tags=list(dict.fromkeys(t for t in c.tags if t in ledger.tags)),
+        new_tags=list(dict.fromkeys(new)),
+        place=c.place if c.place in ledger.places else None,
+    )  # fmt: skip
+
+
+def _clean(answer: Answer, ledger: Ledger, question: str, history: list[tuple[str, str]]) -> Answer:
     cites = list(dict.fromkeys(c for c in answer.cites if c in ledger.items))[:MAX_CITES]
     proposal = None
-    if answer.proposal is not None and CHANGE.search(question):
-        refs = list(dict.fromkeys(r for r in answer.proposal.items if r in ledger.items))
-        if refs:
-            proposal = ProposalOut(items=refs, note=clean_text(answer.proposal.note, 200))
+    if answer.proposal is not None and _asks_for_change(question, history):
+        seen: set[str] = set()
+        changes = []
+        for c in answer.proposal.items:
+            if c.ref not in seen and (kept := _change(c, ledger)) is not None:
+                seen.add(c.ref)
+                changes.append(kept)
+        if changes:
+            proposal = ProposalOut(items=changes, reason=clean_text(answer.proposal.reason, 200))
     text = clean_text(answer.text, MAX_ANSWER) or NOTHING
     return Answer(text=text, cites=cites, proposal=proposal)
 
@@ -74,7 +115,7 @@ async def ask(
         step = None if last else value
         answer = value if last else value.answer
         if answer is not None:
-            return _clean(answer, ledger, question), ledger
+            return _clean(answer, ledger, question, history), ledger
         for read in step.reads if step else []:
             seen.append({"read": read.tool, "of": read.arg, **await reads.run(ledger, read)})
     return Answer(text=NOTHING, cites=[], proposal=None), ledger  # unreachable: last gives one
@@ -98,6 +139,8 @@ def parts(
         if row is None or not isinstance(row.get("id"), str):
             return None
         if ref not in cards:
+            if len(cards) >= MAX_CITES:
+                return None
             item_id = row["id"]
             cards[ref] = Cited(
                 id=item_id,

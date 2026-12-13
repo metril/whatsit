@@ -34,14 +34,34 @@ MAX_ANSWER = 1200
 MAX_CITES = 10
 
 
-class ProposalOut(BaseModel):
-    """Items the person asked to have tidied, as refs read in this message. Data only: nothing
-    here changes anything; a later step turns it into a tidy the person approves."""
+MAX_CHANGES = 25  # items in one proposal
+
+
+class Change(BaseModel):
+    """What the AI would change on one item read in this message. A field it leaves alone is
+    null. Tags are codes t1... from the list sent; a new tag is a name; a place is a ref p1..."""
 
     model_config = ConfigDict(extra="forbid")
 
-    items: list[str] = Field(max_length=MAX_CITES)
-    note: str = Field(max_length=200)
+    ref: str = Field(max_length=20)
+    name: str | None
+    description: str | None
+    notes: str | None
+    manufacturer: str | None
+    model_number: str | None
+    tags: list[str] = Field(max_length=20)
+    new_tags: list[str] = Field(max_length=10)
+    place: str | None
+
+
+class ProposalOut(BaseModel):
+    """Changes the person asked for, per item. Data only: nothing here changes anything; a later
+    step turns it into a tidy the person approves."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[Change] = Field(max_length=MAX_CHANGES)
+    reason: str = Field(max_length=200)
 
 
 class Answer(BaseModel):
