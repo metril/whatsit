@@ -26,6 +26,7 @@ from whatsit.ai.client import MAX_OUTPUT, MAX_OUTPUT_AFTER_CUT, Ai, bound
 from whatsit.ai.prices import lookup
 from whatsit.db import Database
 from whatsit.pictures import make_pictures
+from whatsit.prompts import PromptStore
 from whatsit.recognise import read_pairs
 from whatsit.recognise.prompt import build, label
 from whatsit.recognise.schema import Item, Recognised
@@ -466,8 +467,12 @@ async def _run_checked(db, store, groups, answers, photos, out, models, yes, ask
         raise SystemExit(f"Could not create {out}. {WRITABLE}") from None
     row = await db.fetchone("SELECT COALESCE(MAX(id), 0) AS m FROM ai_usage")
     spending = Spending(db, store)
+    prompts = await PromptStore.load(db)
     all_runs = await asyncio.gather(
-        *(run_model(Ai(spending, store, provider_for=lambda _v, p=p: p), loaded) for p in providers)
+        *(
+            run_model(Ai(spending, store, provider_for=lambda _v, p=p: p, prompts=prompts), loaded)
+            for p in providers
+        )
     )
     paid = await spent(db, row["m"])
     files = {g.name: len(g.files) for g in groups}

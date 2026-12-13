@@ -38,6 +38,7 @@ from whatsit.jobs import Jobs
 from whatsit.memberships import Memberships
 from whatsit.photos import PhotoStore
 from whatsit.pictures import PictureWorker
+from whatsit.prompts import PromptStore
 from whatsit.saving import Saver
 from whatsit.secretbox import SecretBox
 from whatsit.session import SessionMiddleware
@@ -179,7 +180,9 @@ def create_app(
             app.state.photos = PhotoStore(db, data_dir / "photos")
             app.state.pictures = PictureWorker(db, app.state.photos)
             app.state.spending = Spending(db, app.state.settings)
-            app.state.ai = Ai(app.state.spending, app.state.settings)
+            prompts = await PromptStore.load(db)
+            app.state.prompts = prompts
+            app.state.ai = Ai(app.state.spending, app.state.settings, prompts=prompts)
             app.state.jobs = Jobs(app.state)
             app.state.checker = Checker(app.state)
             app.state.saver = Saver(app.state)

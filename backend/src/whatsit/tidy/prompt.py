@@ -7,6 +7,7 @@ import json
 from dataclasses import dataclass
 
 from whatsit.ai.types import Prompt
+from whatsit.compose import compose
 from whatsit.recognise.rules import clean_text
 from whatsit.schemas import Place, Tag
 from whatsit.tidy.schema import MAX_PLACES
@@ -62,7 +63,9 @@ def codes(tags: list[Tag]) -> dict[str, Tag]:
     return {f"t{n}": tag for n, tag in enumerate(tags, 1)}
 
 
-def tidy_prompt(item: dict, tags: list[Tag] | None, places: list[Flat] | None) -> Prompt:
+def tidy_prompt(
+    item: dict, tags: list[Tag] | None, places: list[Flat] | None, text: str | None = None
+) -> Prompt:
     """The text. `tags` None means no list is sent (so no new names either); `places` None means
     places were not asked for."""
     own = [
@@ -92,4 +95,4 @@ def tidy_prompt(item: dict, tags: list[Tag] | None, places: list[Flat] | None) -
     else:
         listed = {p.ref: " > ".join(p.path) for p in places}
         parts.append("Places, as JSON: " + json.dumps(listed, ensure_ascii=True))
-    return Prompt(system=f"{TASK}\n\n{RULES}", user="\n".join(parts))
+    return Prompt(system=compose(TASK if text is None else text, RULES), user="\n".join(parts))

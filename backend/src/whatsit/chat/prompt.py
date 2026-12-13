@@ -8,6 +8,7 @@ import re
 
 from whatsit.ai.types import Prompt
 from whatsit.chat.schema import HISTORY, MAX_READS, Ledger
+from whatsit.compose import compose
 from whatsit.recognise.rules import clean_text
 
 TASK = """\
@@ -54,6 +55,7 @@ def chat_prompt(
     last: bool,
     read: list[dict] | None = None,
     collection: str = "",
+    text: str | None = None,
 ) -> Prompt:
     """`read`: what the reads of this message gave back, already stripped for the AI. `last`: the
     caller asks for an `Answer` only, so no more reads are offered."""
@@ -71,4 +73,4 @@ def chat_prompt(
         _block("Read so far", read or []),
         LAST if last else f"Reads left: {max(MAX_READS - ledger.used, 0)}.",
     ]
-    return Prompt(system=f"{TASK}\n\n{RULES}", user="\n".join(lines))
+    return Prompt(system=compose(TASK if text is None else text, RULES), user="\n".join(lines))

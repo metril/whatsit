@@ -4,6 +4,7 @@ import json
 import unicodedata
 
 from whatsit.ai.types import Prompt
+from whatsit.compose import compose
 from whatsit.documents.shortlist import Candidate
 from whatsit.paperless_client import PaperDoc
 from whatsit.recognise.rules import clean_text
@@ -44,7 +45,7 @@ def plain(text: str, limit: int) -> str:
     return "".join(out)[:limit]
 
 
-def match_prompt(doc: PaperDoc, candidates: list[Candidate]) -> Prompt:
+def match_prompt(doc: PaperDoc, candidates: list[Candidate], text: str | None = None) -> Prompt:
     """The document and the shortlist go as quoted data. No id of either kind is sent."""
     paper = {
         "title": clean_text(doc.title, 300),
@@ -65,4 +66,4 @@ def match_prompt(doc: PaperDoc, candidates: list[Candidate]) -> Prompt:
         f"The document, as quoted data: {json.dumps(paper, ensure_ascii=True)}\n"
         f"The items it might cover, as quoted data: {json.dumps(items, ensure_ascii=True)}"
     )
-    return Prompt(system=f"{TASK}\n\n{RULES}", user=user)
+    return Prompt(system=compose(TASK if text is None else text, RULES), user=user)

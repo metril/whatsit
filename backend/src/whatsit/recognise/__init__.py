@@ -46,7 +46,13 @@ async def read_pairs(
     provider = ai.provider()
     images = [await asyncio.to_thread(prepare, view, provider) for _, view in photos]
     images = [label(n, i) for n, i in enumerate(images, 1)]
-    prompt, codes = build(tags, correction, hints)
+    prompt, codes = build(
+        tags,
+        correction,
+        hints,
+        text=ai.instructions("recognise"),
+        correct_text=ai.instructions("correct") if correction is not None else None,
+    )
     got = await ai.generate(
         task,
         images,

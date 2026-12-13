@@ -25,7 +25,13 @@ async def find(state: Any, user: User, client: HomeboxClient, data: bytes) -> Fo
     provider = ai.provider()  # raises Paused when AI is off, before the photo is touched
     image = await state.photos.thread(ai_image, data, provider)
     looked = await ai.generate(
-        "find", [image], look_prompt(), Look, person_id=user.id, group_id=None, provider=provider
+        "find",
+        [image],
+        look_prompt(ai.instructions("find_look")),
+        Look,
+        person_id=user.id,
+        group_id=None,
+        provider=provider,
     )
     look = looked.value
     named = look.name or f"{look.maker} {look.model}".strip()
@@ -37,7 +43,7 @@ async def find(state: Any, user: User, client: HomeboxClient, data: bytes) -> Fo
     if not shortlist:
         return Found(state="not_found", looked_for=seen, results=[])
     ranked = await ai.generate(
-        "find", [], rank_prompt(look, shortlist), Rank,
+        "find", [], rank_prompt(look, shortlist, ai.instructions("find_rank")), Rank,
         person_id=user.id, group_id=None, provider=provider,
     )  # fmt: skip
     by_ref = {s.ref: s for s in shortlist}

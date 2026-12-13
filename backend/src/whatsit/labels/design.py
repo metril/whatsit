@@ -327,7 +327,9 @@ async def design(state, job: Any) -> tuple[str, str | None]:
         return "failed", NO_KIND
     problem = None
     for _ in range(2):
-        prompt = label_prompt(facts, kinds, tape, job["words"], problem)
+        prompt = label_prompt(
+            facts, kinds, tape, job["words"], problem, text=state.ai.instructions("label")
+        )
         got = await state.ai.generate(
             "label", [], prompt, LabelChoice, person_id=job["person_id"], group_id=group_id
         )

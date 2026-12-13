@@ -125,7 +125,17 @@ async def ask(
         )
     for call in range(MAX_CALLS):
         last = call == MAX_CALLS - 1 or ledger.used >= MAX_READS
-        prompt = chat_prompt(question, history, ledger, places, tags, last, seen, collection)
+        prompt = chat_prompt(
+            question,
+            history,
+            ledger,
+            places,
+            tags,
+            last,
+            seen,
+            collection,
+            ai.instructions("chat"),
+        )
         got = await ai.generate(
             "chat", [], prompt, Answer if last else Step,
             person_id=user.id, group_id=None, provider=provider,

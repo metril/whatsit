@@ -867,3 +867,28 @@ class ChatSummary(BaseModel):
     title: str
     count: int
     touched_at: str
+
+
+PromptName = Literal[
+    "recognise", "correct", "label", "match", "find_look", "find_rank", "tidy", "chat"
+]
+TryInput = Literal["photo", "photo_words", "photo_collection", "document", "item", "question"]
+
+
+class PromptView(BaseModel):
+    name: PromptName
+    title: str
+    text: str  # what is sent now: the saved text, or the default
+    default: str
+    fixed: str  # always sent last; shown, never editable
+    edited: bool
+    version: int
+    default_improved: bool  # edited, and the built-in default has changed since
+    try_input: TryInput
+
+
+class PromptVersionOut(BaseModel):
+    id: int
+    text: str
+    created_at: str
+    user_id: int | None

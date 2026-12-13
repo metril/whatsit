@@ -9,6 +9,7 @@ from typing import Any
 
 from whatsit import services
 from whatsit.ai.types import AiError, AiImage, Prompt, Reply
+from whatsit.compose import FENCE
 from whatsit.services import SendFailed
 from whatsit.services.ai import NAMES
 
@@ -124,7 +125,11 @@ class Base:
         return BOX_RULES[self.box_style]
 
     def system(self, prompt: Prompt) -> str:
-        return prompt.system.replace("{box_rule}", self.box_rule())
+        # Only the fixed part, after the last fence: an edited prompt's braces stay as written.
+        head, fence, tail = prompt.system.rpartition(FENCE)
+        if not fence:
+            return prompt.system.replace("{box_rule}", self.box_rule())
+        return head + fence + tail.replace("{box_rule}", self.box_rule())
 
     def fit(self, width: int, height: int) -> tuple[int, int]:
         raise NotImplementedError

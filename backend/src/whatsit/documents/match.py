@@ -112,7 +112,7 @@ async def _match(state: Any, rid: str, user_id: int, collection: str, doc_id: in
         return DONE
     try:
         got = await state.ai.generate(
-            "match", [], match_prompt(doc, candidates), MatchResult,
+            "match", [], match_prompt(doc, candidates, state.ai.instructions("match")), MatchResult,
             person_id=user_id, group_id=None,
         )  # fmt: skip
     except Paused:

@@ -5,12 +5,17 @@ import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ValidationError
 
 from whatsit.ai import provider_for as choose
 from whatsit.ai.types import AiError, AiImage, BoxStyle, Prompt, Provider, Reply
+from whatsit.schemas import PromptName
 from whatsit.spending import Paused, Reservation, Spending
+
+if TYPE_CHECKING:
+    from whatsit.prompts import PromptStore
 
 MAX_OUTPUT = 8000  # thinking included
 MAX_OUTPUT_AFTER_CUT = 16000
@@ -63,10 +68,20 @@ class Ai:
         settings,
         *,
         provider_for: Callable[..., Provider | None] = choose,
+        prompts: "PromptStore | None" = None,
     ) -> None:
         self._spending = spending
         self._settings = settings
         self._provider_for = provider_for
+        self._prompts = prompts  # None: the defaults in code
+
+    def instructions(self, name: PromptName) -> str:
+        """The editable words of a task now: the saved text, or the default."""
+        if self._prompts is not None:
+            return self._prompts.text(name)
+        from whatsit.prompts import TASKS
+
+        return TASKS[name].default
 
     def provider(self) -> Provider:
         """The chosen service now, for work that depends on it (picture size, box style)."""
