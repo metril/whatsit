@@ -2,6 +2,7 @@
 
 import ast
 import asyncio
+import re
 from pathlib import Path
 
 import pytest
@@ -126,34 +127,66 @@ async def test_approve_sure_writes_nothing_to_homebox(hb):
     assert hb.fake.posts == []
 
 
+_SQL_SURE = re.compile(r"approved_how\s*=\s*'sure'", re.IGNORECASE)
+
+
+class _Sure(ast.NodeVisitor):
+    """Every way a draft can be approved as "sure", with the function it sits in."""
+
+    def __init__(self, path: Path) -> None:
+        self.path, self.stack, self.found = path, [], []
+
+    def _hit(self) -> None:
+        self.found.append((self.path, self.stack[-1] if self.stack else None))
+
+    def _function(self, node) -> None:
+        self.stack.append(node.name)
+        self.generic_visit(node)
+        self.stack.pop()
+
+    visit_FunctionDef = visit_AsyncFunctionDef = _function
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if node.value == "sure" or (isinstance(node.value, str) and _SQL_SURE.search(node.value)):
+            if (self.path.name, bool(self.stack)) != ("saving.py", False):  # BULK = "sure"
+                self._hit()
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id == "BULK" and self.path.name != "saving.py":
+            self._hit()
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr == "BULK" and self.path.name != "saving.py":
+            self._hit()
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        func = node.func
+        if (isinstance(func, ast.Name) and func.id == "_approved") or (
+            isinstance(func, ast.Attribute) and func.attr == "_approved"
+        ):
+            how = node.args[4] if len(node.args) > 4 else None
+            how = how or next((k.value for k in node.keywords if k.arg == "how"), None)
+            fine = (isinstance(how, ast.Constant) and how.value == "one") or (
+                isinstance(how, ast.Name) and how.id == "AUTO"
+            )
+            if not fine:
+                self._hit()
+        self.generic_visit(node)
+
+
 def test_bulk_approval_goes_through_is_sure():
-    """Every write of `approved_how` = 'sure' sits in `approve_sure`, which asks `is_sure`."""
-    found: list[tuple[Path, str]] = []
+    """Every way to approve a draft as "sure" sits in `approve_sure`, which asks `is_sure`. Every
+    module is scanned except tidy, which has its own "sure" and must never touch draft approval."""
+    found: list[tuple[Path, str | None]] = []
     for path in SRC.rglob("*.py"):
-        source = path.read_text()
-        if "approved_how" not in source:  # only draft approval is guarded; tidy has its own "sure"
+        text = path.read_text()
+        if "tidy" in path.relative_to(SRC).parts[:1]:
+            assert "approved_how" not in text and "_approved" not in text, path
             continue
-        tree = ast.parse(source)
-        for fn in ast.walk(tree):
-            if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
-                continue
-            for node in ast.walk(fn):
-                hit = isinstance(node, ast.Dict) and any(
-                    isinstance(k, ast.Constant)
-                    and k.value == "approved_how"
-                    and isinstance(v, ast.Constant)
-                    and v.value == "sure"
-                    for k, v in zip(node.keys, node.values, strict=True)
-                )
-                hit = hit or (isinstance(node, ast.Constant) and node.value == "sure")
-                hit = hit or (
-                    isinstance(node, ast.keyword)
-                    and node.arg == "approved_how"
-                    and isinstance(node.value, ast.Constant)
-                    and node.value.value == "sure"
-                )
-                if hit:
-                    found.append((path, fn.name))
+        visitor = _Sure(path)
+        visitor.visit(ast.parse(text))
+        found += visitor.found
     assert found and {f for _, f in found} == {"approve_sure"}, found
     assert {p.name for p, _ in found} == {"drafts.py"}
     drafts_tree = ast.parse((SRC / "drafts.py").read_text())
