@@ -34,7 +34,7 @@ def _secret(value: str | None) -> SecretState:
     return SecretState(set=bool(value))
 
 
-def present(v: SettingsValues) -> Settings:
+def present(v: SettingsValues, note: str | None = None) -> Settings:
     """Only whether a secret is set, never its value."""
     return Settings(
         public_url=v.public_url,
@@ -51,6 +51,7 @@ def present(v: SettingsValues) -> Settings:
         labelmaker_key=_secret(v.labelmaker_key),
         label_tape=Tape.model_validate(v.label_tape),
         photo_keep_days=v.photo_keep_days,
+        photos_note=note,
         ai=AiOut(
             provider=v.ai_provider,
             model=v.ai_model,
@@ -70,7 +71,7 @@ def present(v: SettingsValues) -> Settings:
 
 @router.get("")
 async def get_settings(request: Request, _: AdminUser) -> Settings:
-    return present(request.app.state.settings.get())
+    return present(request.app.state.settings.get(), request.app.state.storage_note)
 
 
 @router.put("")
@@ -84,7 +85,7 @@ async def put_settings(
     await store.update(changes)
     request.app.state.jobs.wake()
     request.app.state.saver.wake()  # a new Homebox address may let a waiting save go on
-    return present(store.get())
+    return present(store.get(), request.app.state.storage_note)
 
 
 async def _check_tape(values: SettingsValues, changes: dict[str, Any]) -> None:

@@ -54,8 +54,9 @@ RUN if [ -n "$VERSION" ]; then printf '%s\n' "$VERSION" > /app/VERSION; fi
 
 USER app
 WORKDIR /data
-# Three mounts, one per kind of data, so each can sit on a dataset tuned for it.
-VOLUME /data /photos /cache
+# Only /data is a declared volume, so a forgotten /photos or /cache mount never becomes a silent
+# anonymous volume: without them, whatsit keeps photos and pictures under /data.
+VOLUME /data
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \

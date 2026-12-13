@@ -40,6 +40,8 @@ export interface Settings {
   label_tape: Tape;
   /** Days after saving that a session's photo files are deleted. */
   photo_keep_days: number;
+  /** Why photos are not on their own mount, or null. */
+  photos_note: string | null;
   ai: {
     provider: Provider | null;
     model: string | null;

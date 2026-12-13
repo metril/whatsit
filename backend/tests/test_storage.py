@@ -1,4 +1,6 @@
 import errno
+import os
+from pathlib import Path
 
 import pytest
 from shoot import pictures_done, shoot_one
@@ -118,6 +120,107 @@ async def test_the_sweep_removes_cache_with_no_original(hb):
     stray.mkdir()
     (stray / "x.view.jpg").write_bytes(b"x")
     row = await find_photo(hb.app.state.db, pid)
-    store.path(row, "orig").unlink()
-    await store.finish_purges()
+    await store.purge([row])
+    await store.finish_purges()  # the leftover sweep
     assert not stray.exists() and not (store.cache / sid).exists()
+
+
+# -- aliases of the same folder never lose an original -----------------------------------------
+
+
+def test_a_photos_folder_that_is_an_alias_of_the_old_one_loses_nothing(tmp_path):
+    old = old_layout(tmp_path)
+    alias = tmp_path / "mount"
+    alias.symlink_to(old, target_is_directory=True)  # what a bind mount looks like to samefile
+    migrate_layout(old, alias, tmp_path / "cache")
+    for n in ("p1", "p2"):
+        assert (old / SID / f"{n}.orig").read_bytes() == b"orig-" + n.encode()
+
+
+def test_a_session_folder_that_is_an_alias_loses_nothing(tmp_path):
+    old = old_layout(tmp_path)
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    (photos / SID).symlink_to(old / SID, target_is_directory=True)
+    migrate_layout(old, photos, tmp_path / "cache")
+    for n in ("p1", "p2"):
+        assert (old / SID / f"{n}.orig").read_bytes() == b"orig-" + n.encode()
+
+
+def test_the_old_file_goes_only_after_the_new_copy_is_durable(tmp_path, monkeypatch):
+    old = old_layout(tmp_path, names=("p1",))
+    new = tmp_path / "photos" / SID
+    new.mkdir(parents=True)
+    (new / "p1.orig").write_bytes(b"orig-p1")  # a copy a killed run left, maybe not yet synced
+    events = []
+    real_fsync, real_unlink = os.fsync, storage.Path.unlink
+
+    def fsync(fd):
+        events.append(("fsync", os.readlink(f"/proc/self/fd/{fd}")))
+        return real_fsync(fd)
+
+    def unlink(self, *a, **k):
+        events.append(("unlink", str(self)))
+        return real_unlink(self, *a, **k)
+
+    monkeypatch.setattr(storage.os, "fsync", fsync)
+    monkeypatch.setattr(storage.Path, "unlink", unlink)
+    migrate_layout(old, tmp_path / "photos", tmp_path / "cache")
+    gone = events.index(("unlink", str(old / SID / "p1.orig")))
+    before = [e for e in events[:gone] if e[0] == "fsync"]
+    assert ("fsync", str(new / "p1.orig")) in before and ("fsync", str(new)) in before
+
+
+def test_the_cache_may_not_be_the_old_folder(tmp_path):
+    old = old_layout(tmp_path)
+    with pytest.raises(RuntimeError):
+        migrate_layout(old, tmp_path / "photos", old)
+
+
+# -- which folders are used --------------------------------------------------------------------
+
+
+def test_auto_uses_the_mounts_only_when_they_are_mounted(tmp_path):
+    data = tmp_path / "data"
+    mounted = storage.resolve_dirs(data, "auto", "auto", ismount=lambda p: True)
+    assert (mounted.photos, mounted.cache, mounted.migrate) == (
+        Path("/photos"), Path("/cache"), True)  # fmt: skip
+    assert mounted.note is None
+    bare = storage.resolve_dirs(data, "auto", "auto", ismount=lambda p: False)
+    assert (bare.photos, bare.cache, bare.migrate) == (data / "photos", data / "cache", False)
+    assert bare.note == ("Photos are kept in /data. Mount a volume at /photos to keep them apart.")
+
+
+def test_explicit_folders_are_taken_as_given(tmp_path):
+    got = storage.resolve_dirs(
+        tmp_path / "d", tmp_path / "p", tmp_path / "c", ismount=lambda p: False
+    )
+    assert (got.photos, got.cache, got.migrate, got.note) == (
+        tmp_path / "p", tmp_path / "c", True, None)  # fmt: skip
+
+
+async def test_auto_without_mounts_keeps_photos_in_data(tmp_path, monkeypatch):
+    from whatsit.main import create_app
+
+    monkeypatch.setattr(storage.os.path, "ismount", lambda p: False)
+    app = create_app(data_dir=tmp_path / "d", static_dir=None)
+    async with app.router.lifespan_context(app):
+        assert app.state.photos.root == tmp_path / "d" / "photos"
+        assert app.state.photos.cache == tmp_path / "d" / "cache"
+        assert "Mount a volume at /photos" in app.state.storage_note
+
+
+async def test_a_cache_sweep_keeps_pictures_whose_original_is_missing(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    await pictures_done(hb.app, pid)
+    store = hb.app.state.photos
+    row = await find_photo(hb.app.state.db, pid)
+    store.path(row, "orig").unlink()  # a mis-mounted /photos: the row is still live
+    await store.finish_purges()
+    assert store.path(row, "view").exists() and store.path(row, "thumb").exists()
+
+
+def test_a_jpeg_with_both_markers_and_garbage_inside_is_not_sound():
+    from whatsit.photos import _sound
+
+    assert not _sound(b"\xff\xd8" + b"garbage" * 20 + b"\xff\xd9")

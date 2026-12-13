@@ -60,7 +60,7 @@ def test_serve_takes_photos_and_cache_dirs(tmp_path, monkeypatch):
     assert (state.data_dir, state.photos_dir, state.cache_dir) == (
         tmp_path / "d", tmp_path / "p", tmp_path / "c")  # fmt: skip
     args = cli.parse_args(["serve"])
-    assert (str(args.photos_dir), str(args.cache_dir)) == ("/photos", "/cache")
+    assert (str(args.photos_dir), str(args.cache_dir)) == ("auto", "auto")
 
 
 def test_defaults_to_data_dir():

@@ -32,7 +32,7 @@ from PIL import (  # noqa: F401 - the plugins for FORMATS, and only those, are l
 
 from whatsit.codes import read_codes
 from whatsit.db import Database
-from whatsit.photos import PhotoStore
+from whatsit.photos import PhotoRef, PhotoStore
 
 log = logging.getLogger(__name__)
 
@@ -367,6 +367,7 @@ class PictureWorker:
         self._waiting_alone = 0
         self._tasks: list[asyncio.Task[None]] = []
         self.on_ready: list[Callable[[str], Awaitable[None]]] = []
+        store.rebuilder = self.remake
 
     def wake(self) -> None:
         self._wake.set()
@@ -482,6 +483,41 @@ class PictureWorker:
             except Exception:
                 log.exception("a picture hook failed for photo %s", photo_id)
         return False
+
+    async def remake(self, row: "PhotoRef") -> bool:
+        """Make the view and thumbnail again (the cache lost them), with the worker's own threads,
+        room, crash marker and limit. True when they were made. A photo that was given up on, or
+        that fails, is left alone and does not break the reader."""
+        ref = _Ref(row.id, row.session_id)
+        state = await self._db.fetchone("SELECT state FROM photos WHERE id = ?", (ref.id,))
+        if state is None or state["state"] == "unreadable":
+            return False
+        paths = [self._store.path(ref, kind) for kind in ("orig", "view", "thumb")]
+        marker = paths[0].with_suffix(".work")
+        try:
+            alone = marker.exists()
+            await self._enter(alone)
+            try:
+                made = await asyncio.get_running_loop().run_in_executor(
+                    self._pool, _make_guarded, *paths, marker, alone, self._guard
+                )
+            finally:
+                await asyncio.shield(self._leave())
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.warning("could not make pictures again for photo %s", ref.id, exc_info=True)
+            return False
+        if made is None:  # given up on: not again for this photo
+            await self._db.execute(
+                "UPDATE photos SET state = 'unreadable' WHERE id = ? AND state = 'ready'",
+                (ref.id,),
+            )
+            return False
+        if made is _MISSING or made is _STOPPED:
+            return False
+        log.warning("pictures of photo %s were missing or damaged; made again", ref.id)
+        return True
 
     async def _codes(self, ref: "_Ref") -> list[dict[str, str]]:
         """The barcodes on the view, on a writer thread. Any trouble means none: the photo is

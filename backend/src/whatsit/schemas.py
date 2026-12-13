@@ -357,6 +357,7 @@ class Settings(BaseModel):
     labelmaker_key: SecretState
     label_tape: Tape
     photo_keep_days: int
+    photos_note: str | None
     ai: AiOut
     field_rules: FieldRules
 

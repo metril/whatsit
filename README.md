@@ -66,12 +66,14 @@ set the public address in Settings to the HTTPS address people use.
 
 **Storage.** whatsit keeps three kinds of data in three fixed folders. Mount each one
 separately (see `docker/compose.example.yml`), so each can sit on a filesystem or ZFS dataset
-set up for it. Bind-mounted host folders must be writable by user 1000.
+set up for it. Bind-mounted host folders must be writable by user 1000. Without a mount at
+`/photos` or `/cache`, whatsit keeps that data under `/data` and says so in Settings, so
+nothing is ever written to a volume that is not kept.
 
 | Mount | Holds | Back up? | Sync |
 | --- | --- | --- | --- |
 | `/data` | the database and `secret.key` | Always | Must sync (no `sync=disabled`) |
-| `/photos` | every original photo, one folder per shoot (`.orig`) | Yes: until a photo is saved, the original exists nowhere else | Must sync (no `sync=disabled`) |
+| `/photos` | every original photo, one folder per shoot (`.orig`) | Yes: until a photo is saved, the original exists nowhere else | Must sync (no `sync=disabled`); local filesystem, not NFS or SMB |
 | `/cache` | the smaller pictures made from each original (`.view.jpg`, `.thumb.jpg`) | No | May use `sync=disabled` |
 
 `secret.key` decrypts the saved keys and tokens. Without it the saved secrets cannot be read,
@@ -93,7 +95,8 @@ change it under Photos in Settings). Photos of items that were never saved are n
 and Homebox keeps its own copies of what it was sent.
 
 Upgrading from a version that kept everything in `/data`: add the `/photos` and `/cache` mounts
-and start. whatsit moves `/data/photos` into them by itself, and can resume if stopped midway.
+and start. Once `/photos` is mounted, whatsit moves `/data/photos` into it by itself, and can
+resume if stopped midway.
 
 **AI.** Pick a service in Settings (Anthropic, OpenAI, Gemini, Ollama, or any OpenAI-compatible
 server) and whatsit reads each item's photos by itself while you keep shooting. Shooting never

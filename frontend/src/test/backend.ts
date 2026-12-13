@@ -16,6 +16,7 @@ export function emptySettings(): Settings {
     labelmaker_key: no,
     label_tape: { width_mm: 12, family: "tze" },
     photo_keep_days: 30,
+    photos_note: null,
     ai: {
       provider: null,
       model: null,

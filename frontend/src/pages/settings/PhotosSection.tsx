@@ -30,6 +30,7 @@ export function PhotosSection({ settings }: { settings: Settings }) {
   const dirty = Object.keys(changes).length > 0;
   return (
     <Section title="Photos" intro="Photos on this server are deleted some days after their items are saved.">
+      {settings.photos_note && <p>{settings.photos_note}</p>}
       <SaveForm
         dirty={dirty}
         invalid={days === null}

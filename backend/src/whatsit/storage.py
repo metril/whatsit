@@ -11,7 +11,9 @@ import logging
 import os
 import secrets
 import shutil
+from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 log = logging.getLogger(__name__)
 
@@ -39,10 +41,30 @@ def _copy(src: Path, dest: Path) -> None:
     _fsync_dir(dest.parent)
 
 
+def _durable(path: Path) -> None:
+    """The file's bytes and its folder entry are on disk."""
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    _fsync_dir(path.parent)
+
+
+def _same(a: Path, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def _move(src: Path, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
+        if _same(src, dest):  # the same file under two names: there is nothing to move
+            return
         if dest.stat().st_size == src.stat().st_size:  # a finished copy of an earlier run
+            _durable(dest)  # an earlier run may have died before it synced
             src.unlink()
             _fsync_dir(src.parent)
         elif src.name.endswith(_PICTURES):
@@ -65,9 +87,9 @@ def migrate_layout(old: Path, photos: Path, cache: Path) -> int:
     """Move originals from `old` to `photos` and pictures to `cache`. Returns files moved."""
     if not old.is_dir():
         return 0
-    same = old.resolve() == photos.resolve()
-    if old.resolve() == cache.resolve():
-        return 0
+    if _same(old, cache) or _same(photos, cache):
+        raise RuntimeError("The pictures folder must not be the photos folder.")
+    same = _same(old, photos)
     moved = 0
     for folder in sorted(old.iterdir()):
         if not folder.is_dir():
@@ -94,3 +116,34 @@ def migrate_layout(old: Path, photos: Path, cache: Path) -> int:
     if moved:
         log.info("moved %d photo file(s) to the photos and cache folders", moved)
     return moved
+
+
+NOTE = "Photos are kept in /data. Mount a volume at /photos to keep them apart."
+
+
+class Dirs(NamedTuple):
+    photos: Path
+    cache: Path
+    migrate: bool  # move an older install's `<data>/photos` into them
+    note: str | None  # for Settings: why photos are not on their own mount
+
+
+def resolve_dirs(
+    data_dir: Path,
+    photos: Path | str = "auto",
+    cache: Path | str = "auto",
+    ismount: Callable[[Path], bool] = os.path.ismount,
+) -> Dirs:
+    """ "auto" uses /photos and /cache only when something is mounted there, so a forgotten mount
+    never sends photos to a volume that is not kept. Otherwise they stay under /data."""
+    note = None
+    migrate = True
+    if photos == "auto":
+        migrate = ismount(Path("/photos"))
+        photos = Path("/photos") if migrate else data_dir / "photos"
+        if not migrate:
+            note = NOTE
+            log.warning("%s Photos stay in %s.", NOTE, photos)
+    if cache == "auto":
+        cache = Path("/cache") if ismount(Path("/cache")) else data_dir / "cache"
+    return Dirs(Path(photos), Path(cache), migrate, note)

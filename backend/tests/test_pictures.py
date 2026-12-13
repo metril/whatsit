@@ -700,3 +700,43 @@ async def test_no_original_means_no_picture(hb):
     store.path(row, "view").unlink()
     store.path(row, "orig").unlink()
     assert await store.read_picture(row, "view") is None
+
+
+async def test_a_rebuild_runs_on_the_picture_worker_threads(hb, monkeypatch):
+    store, row, pid = await _ready(hb)
+    store.path(row, "view").unlink()
+    names = []
+    real = pictures.make_pictures
+
+    def spy(*a):
+        names.append(threading.current_thread().name)
+        return real(*a)
+
+    monkeypatch.setattr(pictures, "make_pictures", spy)
+    assert await store.read_picture(row, "view")
+    assert names and all(n.startswith("whatsit-pictures") for n in names)
+
+
+async def test_a_photo_that_fails_its_rebuild_does_not_break_the_reader(hb, monkeypatch):
+    store, row, pid = await _ready(hb)
+    store.path(row, "view").unlink()
+
+    def boom(*a):
+        raise RuntimeError("decoder")
+
+    monkeypatch.setattr(pictures, "make_pictures", boom)
+    assert await store.read_picture(row, "view") is None
+    assert not store.path(row, "orig").with_suffix(".work").exists()
+
+
+async def test_a_photo_that_keeps_killing_the_decoder_is_given_up_on(hb, monkeypatch):
+    store, row, pid = await _ready(hb)
+    store.path(row, "view").unlink()
+    store.path(row, "orig").with_suffix(".work").write_text(str(pictures.CRASH_LIMIT))
+    calls = []
+    monkeypatch.setattr(pictures, "make_pictures", lambda *a: calls.append(a))
+    for _ in range(3):
+        assert await store.read_picture(row, "view") is None
+    assert calls == []
+    state = await hb.app.state.db.fetchone("SELECT state FROM photos WHERE id = ?", (pid,))
+    assert state["state"] == "unreadable"
