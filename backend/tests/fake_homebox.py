@@ -212,9 +212,13 @@ class FakeHomebox:
                 return await self._after_write(httpx.Response(200, json=item))
             if len(rest) == 3 and rest[1] == "attachments" and request.method == "GET":
                 # like 0.27.1: GET /v1/entities/{id}/attachments/{attachment_id} is the file itself
-                mine = {a["id"] for a in item.get("attachments") or []}
-                if rest[2] not in mine or rest[2] not in self.files:
-                    return httpx.Response(404, json={"error": "nope"})
+                # like 0.27.1: a link answers with a redirect, and a missing attachment or file
+                # answers 500 (never 404)
+                found = next((a for a in item.get("attachments") or [] if a["id"] == rest[2]), None)
+                if found is not None and found.get("mimeType") == "link/url":
+                    return httpx.Response(302, headers={"location": found.get("path", "/")})
+                if found is None or rest[2] not in self.files:
+                    return httpx.Response(500, json={"error": "internal"})
                 return httpx.Response(
                     200, content=self.files[rest[2]],
                     headers={"content-type": "application/octet-stream"},

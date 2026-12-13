@@ -49,9 +49,12 @@ class HomeboxRejected(HomeboxError):  # other 4xx
 
 
 class HomeboxUnavailable(HomeboxError):  # 5xx, timeout, not JSON
-    def __init__(self, message: str, *, maybe_done: bool = False) -> None:
+    def __init__(
+        self, message: str, *, maybe_done: bool = False, status: int | None = None
+    ) -> None:
         super().__init__(message)
         self.maybe_done = maybe_done
+        self.status = status  # set when Homebox answered; None when it could not be reached
 
 
 class UploadTooLarge(HomeboxError):  # 413
@@ -129,6 +132,15 @@ def put_body(current: dict, changes: dict) -> dict:
         body.pop("locationId", None)
     body.update(changes)
     return body
+
+
+def _is_image(data: bytes) -> bool:
+    head = data[:12]
+    return (
+        head.startswith((b"\xff\xd8", b"\x89PNG", b"GIF8"))
+        or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
+        or head[4:8] == b"ftyp"
+    )
 
 
 def attachment_names(item: dict) -> set[str]:
@@ -279,7 +291,9 @@ class HomeboxClient:
             raise UploadTooLarge("Homebox says that upload is too large.")
         if status >= 500 or 300 <= status < 400:
             raise HomeboxUnavailable(
-                f"Homebox answered HTTP {status}.", maybe_done=write and status >= 500
+                f"Homebox answered HTTP {status}.",
+                maybe_done=write and status >= 500,
+                status=status,
             )
         if raw_up_to is not None and status < 400:
             return body or None
@@ -512,6 +526,7 @@ class HomeboxClient:
                 if isinstance(r, dict)
                 and r.get("type") == "photo"
                 and r.get("primary") is True
+                and r.get("mimeType") != "link/url"  # a link is not a file: Homebox redirects
                 and isinstance(r.get("id"), str)
             ),
             None,
@@ -519,7 +534,7 @@ class HomeboxClient:
         if photo is None or not isinstance(item.get("id"), str):
             return None
         try:
-            return await self.request(
+            data = await self.request(
                 "GET",
                 f"/v1/entities/{uuid_text(item['id'])}/attachments/{uuid_text(photo['id'])}",
                 timeout=30.0,
@@ -527,6 +542,13 @@ class HomeboxClient:
             )
         except HomeboxNotFound:
             return None
+        except HomeboxUnavailable as exc:
+            if exc.status is None:  # a real failure to reach Homebox
+                raise
+            # 0.27.1 answers 500 for a missing attachment or file, and redirects links
+            log.info("an item's photo could not be downloaded (HTTP %s)", exc.status)
+            return None
+        return data if data is not None and _is_image(data) else None
 
     async def create_tag(self, name: str) -> Tag:
         """Make a tag. A lost answer is maybe_done: the caller looks at the tags before again."""

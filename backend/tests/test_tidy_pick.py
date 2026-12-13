@@ -4,6 +4,7 @@ import json
 from datetime import timedelta
 from pathlib import Path
 
+import httpx
 import pytest
 from conftest import new_client
 from fake_ai import FindFake
@@ -13,7 +14,7 @@ from shoot import second_person
 from whatsit.cleanup import Cleaner
 from whatsit.db import utcnow
 from whatsit.errors import ApiError
-from whatsit.homebox_client import HomeboxClient
+from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
 from whatsit.schemas import TidyIn
 from whatsit.spending import stamp, utc_now
 from whatsit.tidy.pick import needs, preview, start
@@ -257,8 +258,37 @@ async def test_main_photo_downloads_the_primary_as_recorded(hb):
     hb.fake.calls.clear()
     assert await client_of(hb).main_photo(stored) == b"\xff\xd8photo"
     assert hb.fake.calls[-1][:2] == ("GET", f"/v1/entities/{item_id}/attachments/{primary['id']}")
-    hb.fake.files.clear()  # the file is gone: that is no photo, not trouble
+    hb.fake.files.clear()  # the file is gone: Homebox answers 500, and that is no photo
     assert await client_of(hb).main_photo(stored) is None
+    hb.fake.files[primary["id"]] = b"<html>sign in</html>"  # not an image: no photo
+    assert await client_of(hb).main_photo(stored) is None
+    stored["attachments"] = []  # the attachment itself is gone
+    gone = {**stored, "attachments": [dict(primary)]}
+    assert await client_of(hb).main_photo(gone) is None
+
+
+async def test_main_photo_link_is_skipped_and_redirect_is_no_photo(hb):
+    item_id, aid = new_id(), new_id()
+    link = {"id": aid, "type": "photo", "primary": True, "mimeType": "link/url", "path": "/x"}
+    stored = {"id": item_id, "attachments": [link]}
+    hb.fake.items.setdefault(hb.collection, {})[item_id] = stored
+    hb.fake.calls.clear()
+    assert await client_of(hb).main_photo(stored) is None
+    assert not [c for c in hb.fake.calls if c[0] == "GET"]  # a link is never downloaded
+    link["mimeType"] = "image/png"  # but if it is one and Homebox redirects: no photo too
+    link["path"] = "/x"
+    stored["attachments"] = [{**link}]
+    hb.fake.items[hb.collection][item_id]["attachments"][0]["mimeType"] = "link/url"
+    assert await client_of(hb).main_photo({**stored, "attachments": [{**link}]}) is None
+
+
+async def test_main_photo_connection_failure_stays_unavailable(hb):
+    primary = {"id": new_id(), "type": "photo", "primary": True, "mimeType": "image/png"}
+    item = {"id": new_id(), "attachments": [primary]}
+    hb.fake.down = False
+    hb.fake.forced = httpx.ConnectError("no route")
+    with pytest.raises(HomeboxUnavailable):
+        await client_of(hb).main_photo(item)
 
 
 async def test_cleanup_drops_tidies_30_days_after_touched_at(hb):
@@ -278,3 +308,33 @@ async def test_cleanup_drops_tidies_30_days_after_touched_at(hb):
     await Cleaner(hb.app.state, clock=lambda: now).sweep()
     assert [r["id"] for r in await db.fetchall("SELECT id FROM tidies")] == ["new"]
     assert len(await db.fetchall("SELECT * FROM tidy_items")) == 1
+
+
+async def test_start_leaves_out_archived_places_and_other_collections(hb):
+    await ready_ai(hb)
+    shelf = hb.fake.place("Shelf")
+    hb.fake.trees[hb.collection] = [shelf]
+    good = put(hb, "IMG_1")
+    archived = put(hb, "IMG_2", archived=True)
+    other = new_id()
+    hb.fake.items.setdefault(new_id(), {})[other] = {"id": other, "name": "x"}
+    body = TidyIn(item_ids=[archived, shelf["id"], other, good], photos=False, places=False)
+    tidy = await start(hb.app.state, hb.user, hb.collection, body)
+    assert [i.item_id for i in tidy.items] == [good]
+
+
+async def test_start_race_one_wins_other_is_already_open(hb):
+    import asyncio
+
+    await ready_ai(hb)
+    ids = [put(hb, f"IMG_{i}") for i in range(3)]
+    body = TidyIn(item_ids=ids, photos=False, places=False)
+    got = await asyncio.gather(
+        start(hb.app.state, hb.user, hb.collection, body),
+        start(hb.app.state, hb.user, hb.collection, body),
+        return_exceptions=True,
+    )
+    wins = [g for g in got if not isinstance(g, BaseException)]
+    errs = [g for g in got if isinstance(g, ApiError)]
+    assert len(wins) == 1 and len(errs) == 1 and errs[0].code == "already_open"
+    assert len(await hb.app.state.db.fetchall("SELECT id FROM tidies")) == 1
