@@ -287,6 +287,11 @@ CASES = {
     ("POST", "/api/v1/collections/{cid}/tidy"): lambda i: dict(
         json={"item_ids": [new_id()], "photos": False, "places": False}
     ),
+    ("GET", "/api/v1/collections/{cid}/tidies"): lambda i: {},
+    ("GET", "/api/v1/tidies/{tid}"): lambda i: {},
+    ("GET", "/api/v1/tidies/{tid}/items/{iid}"): lambda i: {},
+    ("POST", "/api/v1/tidies/{tid}/items/{iid}/again"): lambda i: dict(json={"revision": 1}),
+    ("POST", "/api/v1/tidies/{tid}/items/{iid}/dismiss"): lambda i: dict(json={"revision": 1}),
     ("GET", "/api/v1/sessions/{sid}/labels"): lambda i: {},
     ("POST", "/api/v1/sessions/{sid}/labels"): lambda i: dict(json={}),
     ("POST", "/api/v1/labels/{lid}/adjust"): lambda i: dict(json={"revision": 1, "words": "x"}),
@@ -307,7 +312,19 @@ CASES = {
         json={"revision": 1, "request_id": "req-" + new_id()}
     ),
 }
-IDS = ("{sid}", "{gid}", "{pid}", "{cid}", "{did}", "{lid}", "{prid}", "{rid}", "{lnid}")
+IDS = (
+    "{sid}",
+    "{gid}",
+    "{pid}",
+    "{cid}",
+    "{did}",
+    "{lid}",
+    "{prid}",
+    "{rid}",
+    "{lnid}",
+    "{tid}",
+    "{iid}",
+)
 
 
 def walk(routes, prefix=""):
@@ -349,6 +366,17 @@ async def test_outsider_gets_404_on_every_session_route(hb):
         "INSERT INTO receipt_lines (id, receipt_id, position, text) VALUES (?, ?, 0, 'Drill')",
         (lnid, rid),
     )
+    tid, iid = new_id(), new_id()
+    await hb.app.state.db.execute(
+        "INSERT INTO tidies (id, user_id, collection_id, photos, places, created_at, touched_at) "
+        "VALUES (?, ?, ?, 0, 0, ?, ?)",
+        (tid, hb.user.id, hb.collection, utcnow(), utcnow()),
+    )
+    await hb.app.state.db.execute(
+        "INSERT INTO tidy_items (id, tidy_id, user_id, collection_id, item_id, name, position, "
+        "state) VALUES (?, ?, ?, ?, ?, 'Drill', 0, 'queued')",
+        (iid, tid, hb.user.id, hb.collection, new_id()),
+    )
     found = discovered(hb.app)
     assert found, "no routes found"
     assert found <= set(CASES), f"routes without an outsider check: {sorted(found - set(CASES))}"
@@ -357,6 +385,7 @@ async def test_outsider_gets_404_on_every_session_route(hb):
     real = {
         "sid": sid, "gid": gid, "pid": pid, "did": did, "cid": hb.collection,
         "home": hb.collection, "lid": lid, "prid": prid, "rid": rid, "lnid": lnid,
+        "tid": tid, "iid": iid,
     }  # fmt: skip
     made_up = {
         "did": new_id(),
@@ -368,6 +397,8 @@ async def test_outsider_gets_404_on_every_session_route(hb):
         "prid": new_id(),
         "rid": new_id(),
         "lnid": new_id(),
+        "tid": new_id(),
+        "iid": new_id(),
         "home": hb.collection,
     }
     for (method, template), build in CASES.items():

@@ -1,0 +1,218 @@
+"""What a person sees of a tidy. Reads Homebox, writes only whatsit's own tables, and only for the
+person who started the tidy: anyone else gets 404."""
+
+import json
+import sqlite3
+from typing import Any
+
+from whatsit.db import utcnow
+from whatsit.errors import ApiError
+from whatsit.find.shortlist import place_path
+from whatsit.homebox_client import HomeboxError, HomeboxNotFound
+from whatsit.schemas import (
+    TagPick,
+    Tidy,
+    TidyItem,
+    TidyPlace,
+    TidySuggestion,
+    User,
+)
+
+NOT_FOUND = ApiError(404, "not_found", "Not found")
+STALE = ApiError(409, "stale", "This item changed. Reload and try again.")
+NOT_CHANGEABLE = ApiError(409, "not_changeable", "This item can't be changed now.")
+SHOWN_TIDIES = 20
+# result field -> where Homebox keeps it
+KEYS = {"name": "name", "description": "description", "manufacturer": "manufacturer",
+        "model_number": "modelNumber", "notes": "notes"}  # fmt: skip
+ORDER = tuple(KEYS)
+REVIEWED = ("ready",)  # states that carry suggestions to show
+
+
+async def own_tidy(db: Any, user: User, tid: str) -> Any:
+    """The row, or 404 for someone else's and a missing one."""
+    row = await db.fetchone("SELECT * FROM tidies WHERE id = ? AND user_id = ?", (tid, user.id))
+    if row is None:
+        raise NOT_FOUND
+    return row
+
+
+async def _own_item(db: Any, user: User, tid: str, iid: str) -> tuple[Any, Any]:
+    tidy = await own_tidy(db, user, tid)
+    row = await db.fetchone(
+        "SELECT * FROM tidy_items WHERE id = ? AND tidy_id = ? AND user_id = ?",
+        (iid, tid, user.id),
+    )
+    if row is None:
+        raise NOT_FOUND
+    return tidy, row
+
+
+def _text(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _empty(value: str | None) -> bool:
+    return not (value or "").strip()
+
+
+def _parent(item: dict) -> str | None:
+    ref = item.get("parent")
+    found = ref.get("id") if isinstance(ref, dict) else None
+    return found if isinstance(found, str) else None
+
+
+def _link(state: Any, item_id: str) -> str | None:
+    url = (state.settings.get().homebox_url or "").rstrip("/")
+    return f"{url}/item/{item_id}" if url else None
+
+
+def _shown(state: Any, row: Any, item: dict | None, tree: list | None) -> TidyItem:
+    """One item. `item` is what Homebox has now (None: not read, so what was seen is shown)."""
+    head = dict(
+        id=row["id"],
+        item_id=row["item_id"],
+        name=row["name"],
+        url=_link(state, row["item_id"]),
+        revision=row["revision"],
+        state=row["state"],
+        problem=row["problem"],
+        saved_at=row["saved_at"],
+        applied=json.loads(row["applied"]) if row["applied"] else [],
+    )
+    if row["state"] not in REVIEWED or not row["result"]:
+        return TidyItem(**head)
+    result = json.loads(row["result"])
+    seen = json.loads(row["seen"]) if row["seen"] else {}
+    now_item = item
+    suggestions = []
+    for field in ORDER:
+        said = result.get("fields", {}).get(field)
+        if not said:
+            continue
+        key = KEYS[field]
+        was = _text(seen.get(key))
+        now = _text(now_item.get(key)) if now_item is not None else was
+        suggestions.append(
+            TidySuggestion(
+                field=field,
+                now=now,
+                value=said["value"],
+                reason=said["reason"],
+                sure=said["sure"],
+                fills=_empty(now),
+                changed=now_item is not None and (now or "") != (was or ""),
+            )
+        )
+    tags = [TagPick(**t) for t in result.get("tags", [])]
+    place = None
+    asked = result.get("place")
+    if asked and tree is not None and now_item is not None:
+        place = TidyPlace(
+            id=asked["id"],
+            path=place_path(tree, {"location": {"id": asked["id"]}}),
+            now=place_path(tree, now_item),
+            reason=asked["reason"],
+            changed=_parent(now_item) != seen.get("parent"),  # the snapshot keeps `parent`
+        )
+    return TidyItem(**head, suggestions=suggestions, tags=tags, place=place)
+
+
+async def _tidy(state: Any, tidy: Any, items: list[TidyItem]) -> Tidy:
+    return Tidy(
+        id=tidy["id"],
+        collection_id=tidy["collection_id"],
+        photos=bool(tidy["photos"]),
+        places=bool(tidy["places"]),
+        created_at=tidy["created_at"],
+        items=items,
+    )
+
+
+async def tidy_view(state: Any, user: User, tid: str) -> Tidy:
+    """A tidy and its items as last stored: no Homebox call, so no place and no `changed`."""
+    tidy = await own_tidy(state.db, user, tid)
+    return await _stored(state, tidy)
+
+
+async def _stored(state: Any, tidy: Any) -> Tidy:
+    rows = await state.db.fetchall(
+        "SELECT * FROM tidy_items WHERE tidy_id = ? ORDER BY position", (tidy["id"],)
+    )
+    return await _tidy(state, tidy, [_shown(state, r, None, None) for r in rows])
+
+
+async def list_tidies(state: Any, user: User, cid: str) -> list[Tidy]:
+    """This person's tidies in a collection, newest first. Only theirs: never a colleague's."""
+    tidies = await state.db.fetchall(
+        "SELECT * FROM tidies WHERE user_id = ? AND collection_id = ? "
+        "ORDER BY created_at DESC, id LIMIT ?",
+        (user.id, cid, SHOWN_TIDIES),
+    )
+    return [await _stored(state, t) for t in tidies]
+
+
+async def item_view(state: Any, user: User, tid: str, iid: str, *, fresh: bool) -> TidyItem:
+    """One item. `fresh` reads it from Homebox now, to mark what changed since the AI looked and
+    which empty fields a suggestion fills, and to give place paths."""
+    tidy, row = await _own_item(state.db, user, tid, iid)
+    item, tree = None, None
+    if fresh and row["state"] in REVIEWED and row["result"]:
+        cid = tidy["collection_id"]
+        try:
+            await state.memberships.require(user, cid)
+            client = await state.memberships.client(user, cid)
+            item = await client.item(row["item_id"])
+            if json.loads(row["result"]).get("place"):
+                tree = await client.places()
+        except HomeboxNotFound:
+            item = tree = None  # gone: the stored suggestions still show
+        except HomeboxError as exc:
+            raise await state.memberships.translate(user, cid, exc) from None
+    return _shown(state, row, item, tree)
+
+
+async def _bump(db: Any, iid: str, revision: int, states: tuple[str, ...], sets: str) -> None:
+    """Move an item on, only if its revision is still `revision` and its state allows."""
+    marks = ", ".join("?" for _ in states)
+    got = await db.fetchall(
+        f"UPDATE tidy_items SET revision = revision + 1, {sets} "
+        f"WHERE id = ? AND revision = ? AND state IN ({marks}) RETURNING id",
+        (iid, revision, *states),
+    )
+    if got:
+        return
+    now = await db.fetchone("SELECT revision FROM tidy_items WHERE id = ?", (iid,))
+    if now is None:
+        raise NOT_FOUND
+    raise STALE if now["revision"] != revision else NOT_CHANGEABLE
+
+
+async def _touch(db: Any, tid: str) -> None:
+    await db.execute("UPDATE tidies SET touched_at = ? WHERE id = ?", (utcnow(), tid))
+
+
+async def again(state: Any, user: User, tid: str, iid: str, revision: int) -> TidyItem:
+    """Ask the AI afresh: what it said and what it saw are dropped and the item is queued."""
+    await _own_item(state.db, user, tid, iid)
+    try:
+        await _bump(
+            state.db, iid, revision, ("ready", "none", "failed", "dismissed"),
+            "state = 'queued', attempts = 0, result = NULL, seen = NULL, problem = NULL",
+        )  # fmt: skip
+    except sqlite3.IntegrityError:  # the item is open in another tidy by now
+        raise ApiError(409, "already_open", "That item is already being tidied.") from None
+    await _touch(state.db, tid)
+    if (tidier := getattr(state, "tidier", None)) is not None:
+        tidier.wake()
+    return await item_view(state, user, tid, iid, fresh=False)
+
+
+async def dismiss(state: Any, user: User, tid: str, iid: str, revision: int) -> TidyItem:
+    """Put an item aside. Saying so twice changes nothing."""
+    _, row = await _own_item(state.db, user, tid, iid)
+    if row["state"] != "dismissed":
+        await _bump(state.db, iid, revision, ("queued", "ready", "none", "failed"),
+                    "state = 'dismissed'")  # fmt: skip
+        await _touch(state.db, tid)
+    return await item_view(state, user, tid, iid, fresh=False)

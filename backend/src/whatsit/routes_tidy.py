@@ -7,13 +7,15 @@ from fastapi import APIRouter, Path, Request
 
 from whatsit.auth import CurrentUser
 from whatsit.homebox_client import HomeboxError
-from whatsit.schemas import Tidy, TidyIn, TidyPreview, TidyPreviewIn
+from whatsit.schemas import RevisionIn, Tidy, TidyIn, TidyItem, TidyPreview, TidyPreviewIn
+from whatsit.tidy import view
 from whatsit.tidy.pick import preview, start
 
-router = APIRouter(prefix="/api/v1/collections")
+router = APIRouter(prefix="/api/v1")
+Tid = Annotated[UUID, Path()]
 
 
-@router.post("/{cid}/tidy/preview")
+@router.post("/collections/{cid}/tidy/preview")
 async def preview_route(
     cid: Annotated[UUID, Path()], body: TidyPreviewIn, request: Request, user: CurrentUser
 ) -> TidyPreview:
@@ -29,7 +31,7 @@ async def preview_route(
     return TidyPreview(items=items, total=total)
 
 
-@router.post("/{cid}/tidy", status_code=201)
+@router.post("/collections/{cid}/tidy", status_code=201)
 async def start_route(
     cid: Annotated[UUID, Path()], body: TidyIn, request: Request, user: CurrentUser
 ) -> Tidy:
@@ -37,3 +39,37 @@ async def start_route(
     collection_id = str(cid)
     await state.memberships.require(user, collection_id)
     return await start(state, user, collection_id, body)
+
+
+@router.get("/collections/{cid}/tidies")
+async def list_route(
+    cid: Annotated[UUID, Path()], request: Request, user: CurrentUser
+) -> list[Tidy]:
+    state = request.app.state
+    collection_id = str(cid)
+    await state.memberships.require(user, collection_id)
+    return await view.list_tidies(state, user, collection_id)
+
+
+@router.get("/tidies/{tid}")
+async def tidy_route(tid: Tid, request: Request, user: CurrentUser) -> Tidy:
+    return await view.tidy_view(request.app.state, user, str(tid))
+
+
+@router.get("/tidies/{tid}/items/{iid}")
+async def item_route(tid: Tid, iid: Tid, request: Request, user: CurrentUser) -> TidyItem:
+    return await view.item_view(request.app.state, user, str(tid), str(iid), fresh=True)
+
+
+@router.post("/tidies/{tid}/items/{iid}/again")
+async def again_route(
+    tid: Tid, iid: Tid, body: RevisionIn, request: Request, user: CurrentUser
+) -> TidyItem:
+    return await view.again(request.app.state, user, str(tid), str(iid), body.revision)
+
+
+@router.post("/tidies/{tid}/items/{iid}/dismiss")
+async def dismiss_route(
+    tid: Tid, iid: Tid, body: RevisionIn, request: Request, user: CurrentUser
+) -> TidyItem:
+    return await view.dismiss(request.app.state, user, str(tid), str(iid), body.revision)
