@@ -34,6 +34,8 @@ export interface AiStub extends Stub {
   chats: () => Recorded[];
   /** The address to save as the OpenAI-compatible server's. */
   base: string;
+  /** What a look sees in a picture of this width; a width not listed shows nothing. */
+  looks: Record<number, Look>;
   /** When set, a box is this share of the first picture (left, top, right, bottom, each 0 to 1), whatever its size. */
   boxShare: [number, number, number, number] | null;
 }
@@ -64,6 +66,44 @@ function matchAnswer(body: unknown): Record<string, unknown> {
     warranty_details: months ? `${months} months from the shop` : null,
     lines,
   };
+}
+
+/** What Find's look says about a picture, by the width of the picture in pixels (the tests draw each subject at its own width). */
+export interface Look {
+  nothing?: boolean;
+  name: string;
+  maker?: string;
+  model?: string;
+  text?: string[];
+  words: string[];
+}
+
+/** The width in pixels of the first JPEG in a request, read from its header; null when there is none. */
+function jpegWidth(text: string): number | null {
+  const b64 = /data:image\/jpeg;base64,([A-Za-z0-9+/=]+)/.exec(text)?.[1];
+  if (!b64) return null;
+  const jpeg = Buffer.from(b64, "base64");
+  for (let at = 2; at + 9 < jpeg.length; ) {
+    if (jpeg[at] !== 0xff) return null;
+    const marker = jpeg[at + 1];
+    if (marker >= 0xc0 && marker <= 0xc3) return jpeg.readUInt16BE(at + 7);
+    at += 2 + jpeg.readUInt16BE(at + 2);
+  }
+  return null;
+}
+
+/** The answer to a request to rank the shortlist: the offered items whose name holds a word that was seen, best first. */
+function rankAnswer(body: unknown): Record<string, unknown> {
+  const messages = (body as { messages?: { content: string | { type: string; text?: string }[] }[] }).messages ?? [];
+  const last = messages.at(-1)?.content;
+  const user = typeof last === "string" ? last : (last ?? []).map((p) => p.text ?? "").join("");
+  const seen = JSON.parse(/What the photo showed, as quoted data: (.*)\n/.exec(user)![1]) as { words: string[] };
+  const items = JSON.parse(/The items it might be, as quoted data: (.*)$/s.exec(user)![1]) as Record<string, { name: string }>;
+  const words = seen.words.map((w) => w.toLowerCase());
+  const picks = Object.entries(items)
+    .filter(([, i]) => words.some((w) => i.name.toLowerCase().includes(w)))
+    .map(([ref, i], n) => ({ item: ref, reason: `The name says ${i.name}.`, likely: n === 0 }));
+  return { picks };
 }
 
 /** The shape of one thing found, as the app asks for it. A box is in pixels of the picture. */
@@ -160,6 +200,11 @@ export async function startAi(): Promise<AiStub> {
     if (url.pathname !== "/v1/chat/completions") return json(res, 404, { error: { message: "no such route" } });
     const n = ++calls;
     if (text.includes("You read one document from a home paperwork archive") && api.mode === "answer") return json(res, 200, chat(JSON.stringify(matchAnswer(body))));
+    if (text.includes("You look at one photo of a thing someone owns") && api.mode === "answer") {
+      const look = api.looks[jpegWidth(text) ?? -1];
+      return json(res, 200, chat(JSON.stringify({ ...{ name: "", maker: "", model: "", text: [], words: [] }, nothing: !look, ...look })));
+    }
+    if (text.includes("You rank which items of a home inventory") && api.mode === "answer") return json(res, 200, chat(JSON.stringify(rankAnswer(body))));
     if (text.includes("You design one small label")) labels.set(res, text);
     if (api.mode === "hang") {
       waiting.push(res);
@@ -176,6 +221,7 @@ export async function startAi(): Promise<AiStub> {
     base: `${stub.url}/v1`,
     mode: "answer",
     boxShare: null,
+    looks: {},
     requests,
     chats: () => requests.filter((r) => r.path === "/v1/chat/completions"),
     setMode(mode) {
