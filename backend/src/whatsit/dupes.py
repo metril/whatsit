@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable
 from typing import Any, Literal
 
+from whatsit.autosave import consider
 from whatsit.errors import ApiError
 from whatsit.homebox_client import (
     HomeboxError,
@@ -176,6 +177,7 @@ class Checker:
                 (json.dumps(matches), by, json.dumps(checks), draft_id, row["revision"]),
             )
             if hit is not None:
+                await consider(self._state, draft_id)
                 return True
         return False
 

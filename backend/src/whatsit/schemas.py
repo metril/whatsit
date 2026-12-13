@@ -363,6 +363,15 @@ class Group(BaseModel):
     photos: list[Photo]
 
 
+class AutoSave(BaseModel):
+    by: str
+    at: str
+
+
+class AutoSaveIn(BaseModel):
+    on: bool
+
+
 class Session(BaseModel):
     id: str
     collection: Collection
@@ -370,6 +379,7 @@ class Session(BaseModel):
     created_at: str
     finished: bool
     groups: list[Group]
+    auto_save: AutoSave | None = None
 
 
 class SessionSummary(BaseModel):

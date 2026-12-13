@@ -70,6 +70,7 @@ STILL_PREPARING = "{n} photo was still being prepared and wasn't sent."
 STILL_PREPARING_MANY = "{n} photos were still being prepared and weren't sent."
 TARGET_GONE = "That item isn't in Homebox any more. Choose again or save as new."
 BULK = "sure"  # `approved_how` of a draft approved with "approve every sure draft"
+AUTO = "auto"  # `approved_how` of a draft that auto-save approved
 NOT_SURE = "This is no longer sure. Look at it again."
 QUANTITY_MOVED = "Its quantity was changed in Homebox, so none was added. Check it there."
 TARGET_UNSURE = "Homebox couldn't find the item just now. Saving will try again."
@@ -198,6 +199,19 @@ class Saver:
         if rows:
             self._wake.set()
         return len(rows)
+
+    async def claim(self, draft_id: str) -> bool:
+        """Claim one draft that auto-save approved, and nothing else. Returns whether it was."""
+        row = await self._db.fetchone(
+            "UPDATE drafts SET state = 'saving', problem = NULL, revision = revision + 1, "
+            "touched_at = ? WHERE id = ? AND state = 'approved' AND approved_how = ? "
+            "AND approved_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM photos p "
+            "WHERE p.id = drafts.photo_id AND p.deleted_at IS NOT NULL) RETURNING id",
+            (utcnow(), draft_id, AUTO),
+        )
+        if row is not None:
+            self._wake.set()
+        return row is not None
 
     async def drain(self) -> None:
         """For tests: work until nothing can be done before the clock moves."""
@@ -480,7 +494,9 @@ class Saver:
             await self._work_target(did, job, job.target_id)
             return
         made = steps.get("create")
-        if made is None and job.approved_how == BULK:
+        if made is None and job.approved_how in (BULK, AUTO):
+            if job.approved_how == AUTO:
+                await self._still_switched_on(did, job)  # raises _Gone when it is not
             await self._still_sure(did)  # raises _Gone when it is not
         if made is None or made["outcome"] != "done":
             await self._new_tags(did, job)
@@ -557,6 +573,30 @@ class Saver:
             (did, utcnow()),
         )
         await self._done(did, "quantity")
+
+    async def _still_switched_on(self, did: str, job: Job) -> None:
+        """Auto-save approved this draft: the switch must still be on, by the same person."""
+        row = await self._db.fetchone(
+            "SELECT auto_save_by FROM sessions WHERE id = ?", (job.session_id,)
+        )
+        if row is not None and row["auto_save_by"] == job.approved_by:
+            return
+        await self._db.execute_atomic(
+            [
+                (
+                    "UPDATE drafts SET state = 'ready', problem = NULL, approved_by = NULL, "
+                    "approved_at = NULL, approved_how = NULL, revision = revision + 1, "
+                    "touched_at = ? WHERE id = ? AND state = 'saving'",
+                    (utcnow(), did),
+                ),
+                (
+                    "DELETE FROM save_steps WHERE draft_id = ? AND step IN ('trouble', 'bug', "
+                    "'wait') AND (SELECT state FROM drafts WHERE id = ?) = 'ready'",
+                    (did, did),
+                ),
+            ]
+        )
+        raise _Gone
 
     async def _still_sure(self, did: str) -> None:
         """A draft approved as sure is looked at again before anything is made: a twin may have

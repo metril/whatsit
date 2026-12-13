@@ -16,7 +16,7 @@ from fastapi import Request
 from whatsit.auth import CurrentUser
 from whatsit.db import Database
 from whatsit.errors import ApiError
-from whatsit.schemas import Collection, Group, Photo, Session, SessionSummary
+from whatsit.schemas import AutoSave, Collection, Group, Photo, Session, SessionSummary
 
 NOT_FOUND = ApiError(404, "not_found", "Not found")
 
@@ -44,6 +44,8 @@ class SessionRow:
     created_by: int
     created_at: str
     finished_at: str | None
+    auto_save_by: int | None = None
+    auto_save_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -93,6 +95,26 @@ class DraftRow:
     checked_rev: int | None = None
     target_id: str | None = None
     add_quantity: bool = False
+    touched_at: str | None = None
+    created_at: str = ""
+    approved_how: str | None = None
+
+
+def may_auto_save(session: SessionRow, draft: DraftRow) -> bool:
+    """Auto-save is on, the draft is sure, no person has touched it, and it was read after the
+    switch went on. Nothing else lets a draft go to Homebox without a person approving it."""
+    return (
+        session.auto_save_by is not None
+        and session.auto_save_at is not None
+        and draft.touched_at is None
+        and draft.created_at >= session.auto_save_at
+        and is_sure(
+            checks=draft.checks,
+            name=str(json.loads(draft.value).get("name", "")),
+            checked_rev=draft.checked_rev,
+            target_id=draft.target_id,
+        )
+    )
 
 
 def _session(row: Any) -> SessionRow:
@@ -103,6 +125,8 @@ def _session(row: Any) -> SessionRow:
         row["created_by"],
         row["created_at"],
         row["finished_at"],
+        row["auto_save_by"],
+        row["auto_save_at"],
     )
 
 
@@ -165,6 +189,9 @@ async def find_draft(db: Database, draft_id: str) -> DraftRow | None:
         checked_rev=row["checked_rev"],
         target_id=row["target_id"],
         add_quantity=bool(row["add_quantity"]),
+        touched_at=row["touched_at"],
+        created_at=row["created_at"],
+        approved_how=row["approved_how"],
     )
 
 
@@ -310,6 +337,9 @@ async def _name(db: Database, user_id: int) -> str:
 
 
 async def session_view(db: Database, row: SessionRow) -> Session:
+    auto = None
+    if row.auto_save_by is not None and row.auto_save_at is not None:
+        auto = AutoSave(by=await _name(db, row.auto_save_by), at=row.auto_save_at)
     return Session(
         id=row.id,
         collection=Collection(id=row.collection_id, name=row.collection_name),
@@ -317,6 +347,7 @@ async def session_view(db: Database, row: SessionRow) -> Session:
         created_at=row.created_at,
         finished=row.finished_at is not None,
         groups=await _groups(db, row.id),
+        auto_save=auto,
     )
 
 
