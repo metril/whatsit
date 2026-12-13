@@ -351,7 +351,8 @@ async def design(state, job: Any) -> tuple[str, str | None]:
             db, label["id"], label["revision"], "designing", choice, definition, preview,
             _noted(preview.warnings, tape),
         )  # fmt: skip
-        return ("done", None) if kept else ("superseded", None)
+        # not kept: the row is gone or newer (undone and saved again); fail whatever is designing
+        return ("done", None) if kept else ("superseded", CHANGED)
     return "failed", _couldnt_fit(problem or "")
 
 

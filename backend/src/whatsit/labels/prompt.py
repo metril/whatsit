@@ -52,7 +52,8 @@ def label_prompt(
         parts.append(f"The person's words, as quoted data: {json.dumps(_clip(words))}")
     if problem:
         parts.append(
-            f"The last design was turned down, as quoted data: {json.dumps(_clip(problem))}"
+            "The last design was turned down. The label maker's words, as quoted data: "
+            f"{json.dumps(_clip(problem))}"
         )
     system = f"{TASK.format(tape=f'{tape.width_mm:g}')}\n\n{RULES}"
     return Prompt(system=system, user="\n".join(parts))

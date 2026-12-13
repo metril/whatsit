@@ -25,6 +25,7 @@ STALE = ApiError(409, "stale", "The tape changed. Open the labels again.")
 OFF = "Connect the label maker first."
 UNREACHABLE = "Can't reach the label maker. Try again."
 MAYBE = "The label maker may have printed some of these. Check before printing again."
+NOT_STARTED = "The print didn't start. Nothing was sent. Try again."
 FAILED = "The label maker did not print these. Check it and try again."
 LOST = "Lost touch with the label maker. Check before printing again."
 
@@ -103,11 +104,13 @@ async def _fail(db: Database, print_id: str, problem: str) -> None:
 
 async def _release(db: Database, session_id: str) -> None:
     """A print whose batch was claimed but never sent or recorded (the sender died) is let go
-    after `STUCK_S`, as failed and maybe printed. Nothing is sent again."""
+    after `STUCK_S`, as failed and maybe printed; one never claimed, as not started. Nothing is
+    sent again."""
     old = (datetime.now(UTC) - timedelta(seconds=STUCK_S)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     rows = await db.fetchall(
         "SELECT id FROM prints WHERE session_id = ? AND state IN ('sending', 'printing') "
-        "AND next_chunk > 0 AND json_array_length(lm_jobs) < next_chunk AND claimed_at < ?",
+        "AND json_array_length(lm_jobs) < MAX(next_chunk, 1) "
+        "AND COALESCE(claimed_at, created_at) < ?",
         (session_id, old),
     )
     for row in rows:
@@ -116,10 +119,11 @@ async def _release(db: Database, session_id: str) -> None:
 
 async def _fail_stuck(db: Database, print_id: str, old: str) -> None:
     await db.execute(
-        "UPDATE prints SET state = 'failed', problem = ?, finished_at = ? WHERE id = ? "
-        "AND state IN ('sending', 'printing') AND next_chunk > 0 "
-        "AND json_array_length(lm_jobs) < next_chunk AND claimed_at < ?",
-        (MAYBE, utcnow(), print_id, old),
+        "UPDATE prints SET state = 'failed', finished_at = ?, "
+        "problem = CASE WHEN next_chunk = 0 THEN ? ELSE ? END WHERE id = ? "
+        "AND state IN ('sending', 'printing') AND json_array_length(lm_jobs) < MAX(next_chunk, 1) "
+        "AND COALESCE(claimed_at, created_at) < ?",
+        (utcnow(), NOT_STARTED, MAYBE, print_id, old),
     )
 
 
@@ -244,8 +248,7 @@ async def refresh(state, print_id: str) -> Print:
         chunk = row["next_chunk"] - 1
         if chunk < 0 or len(jobs) <= chunk:
             old = (datetime.now(UTC) - timedelta(seconds=STUCK_S)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-            if chunk >= 0 and (row["claimed_at"] or "") < old:
-                await _fail_stuck(db, print_id, old)
+            await _fail_stuck(db, print_id, old)
             break  # being sent by whoever claimed it
         if jobs[chunk]:
             maker = _maker(state)

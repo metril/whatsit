@@ -295,3 +295,24 @@ async def test_tape_checked_against_the_labelmaker_given_in_the_same_request(hb)
         "label_tape": {"width_mm": 12, "family": "tze"}})  # fmt: skip
     assert r.status_code == 200 and r.json()["label_tape"]["width_mm"] == 12.0
     await admin.aclose()
+
+
+async def test_new_labelmaker_address_never_gets_the_saved_key(hb):
+    import httpx
+
+    admin, _ = await connect_other(hb, "bea-key-0003")
+    await connect_labelmaker(hb)
+    seen: list[httpx.Request] = []
+    hb.fake.mock.route(host="other.example.com").mock(
+        side_effect=lambda request: seen.append(request) or httpx.Response(200, json=[])
+    )
+    r = await admin.put(
+        "/api/v1/settings",
+        json={
+            "labelmaker_url": "https://other.example.com",
+            "label_tape": {"width_mm": 12, "family": "tze"},
+        },
+    )
+    assert (r.status_code, r.json()["error"]["code"]) == (422, "labelmaker_off")
+    assert seen == []
+    await admin.aclose()

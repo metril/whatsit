@@ -324,6 +324,16 @@ async def test_press_releases_an_old_claim_when_nobody_polls(hb):
     assert len(lm.prints) == 1  # only the new press printed
 
 
+async def test_print_never_claimed_is_released_as_not_started(hb):
+    sid = await start(hb.client, hb.collection)
+    lm, prid = await _stuck(hb, sid, 600)
+    await hb.app.state.db.execute("UPDATE prints SET next_chunk = 0 WHERE id = ?", (prid,))
+    r = await hb.client.get(f"/api/v1/prints/{prid}")
+    assert r.json()["state"] == "failed" and "may have printed" not in r.json()["problem"]
+    assert "didn't start" in r.json()["problem"] and lm.prints == []
+    assert (await press(hb, sid)).status_code == 202  # the session is free again
+
+
 async def test_fresh_claim_is_left_alone(hb):
     sid = await start(hb.client, hb.collection)
     lm, prid = await _stuck(hb, sid, 5)

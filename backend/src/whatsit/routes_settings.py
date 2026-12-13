@@ -94,6 +94,8 @@ async def _check_tape(values: SettingsValues, changes: dict[str, Any]) -> None:
     # The label maker given in the same request, when there is one.
     url = changes.get("labelmaker_url", values.labelmaker_url)
     key = changes.get("labelmaker_key", values.labelmaker_key)
+    if url != values.labelmaker_url and "labelmaker_key" not in changes:
+        key = None  # a new address never gets the old key
     if tape not in await tapes_of(SimpleNamespace(labelmaker_url=url, labelmaker_key=key)):
         raise ApiError(422, "unknown_tape", "The label maker has no such tape.")
 
