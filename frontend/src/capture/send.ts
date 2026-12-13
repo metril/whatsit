@@ -101,7 +101,7 @@ export async function sendShot(shot: Shot, ctx: { signal?: AbortSignal; ensured?
     }
   };
   const put = () =>
-    upload.photo(shot.owner, shot.sessionId, shot.id, { group: shot.groupId, takenAt: shot.takenAt, seq: shot.seq }, shot.bytes, shot.type, signal);
+    upload.photo(shot.owner, shot.sessionId, shot.id, { group: shot.groupId, takenAt: shot.takenAt, seq: shot.seq, replaces: shot.replaces }, shot.bytes, shot.type, signal);
   try {
     await ensure();
     let receipt;

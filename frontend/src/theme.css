@@ -554,3 +554,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .save-done:empty { display: none; }
 .save-bar .field-error { color: #ffb4ad; }
 .draft-editor[data-stale] .de-fields, .draft-editor[data-stale] .de-photo { color: var(--muted); }
+
+/* Merge and retake */
+.frame-pick { display: flex; align-items: center; justify-content: flex-start; min-height: 44px; padding: 0 4px; }
+.frame-pick input { width: 24px; height: 24px; accent-color: var(--accent); }
+.merge-bar .save-line p { max-width: 36rem; overflow-wrap: anywhere; }
+.correct-box { display: grid; gap: 10px; }

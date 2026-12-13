@@ -11,6 +11,7 @@ import type {
   Health,
   ItemHit,
   Me,
+  MergeIn,
   OidcIn,
   PriceIn,
   PriceList,
@@ -178,6 +179,9 @@ export const api = {
   findItems: (sid: string, q: string, signal?: AbortSignal) => request<ItemHit[]>("GET", `/sessions/${enc(sid)}/items?q=${enc(q)}`, undefined, { signal }),
   saveSession: (sid: string) => request<{ queued: number }>("POST", `/sessions/${enc(sid)}/save`),
   sessionTags: (sid: string) => request<Tag[]>("GET", `/sessions/${enc(sid)}/tags`),
+  correct: (id: string, revision: number, words: string) => request<Draft>("POST", `/drafts/${enc(id)}/correct`, { revision, words }),
+  merge: (sid: string, body: MergeIn) => request<Draft>("POST", `/sessions/${enc(sid)}/merge`, body),
+  split: (id: string, revision: number) => request<Draft>("POST", `/drafts/${enc(id)}/split`, { revision }),
   handDraft: (gid: string, body: { name: string; quantity: number }) => request<Draft>("POST", `/groups/${enc(gid)}/drafts`, body),
 };
 
@@ -191,12 +195,12 @@ export const upload = {
     request<unknown>("PUT", `/sessions/${enc(sid)}`, { collection_id: collectionId }, { as, signal, quiet: true, manual: true, timeoutMs: limits.quickMs }),
   group: (as: number, sid: string, gid: string, body: { place_id: string | null; place_path: string[] }, signal?: AbortSignal) =>
     request<unknown>("PUT", `/sessions/${enc(sid)}/groups/${enc(gid)}`, body, { as, signal, quiet: true, manual: true, timeoutMs: limits.quickMs }),
-  photo: async (as: number, sid: string, pid: string, q: { group: string; takenAt: string; seq: number }, bytes: ArrayBuffer, type: string, signal?: AbortSignal) => {
+  photo: async (as: number, sid: string, pid: string, q: { group: string; takenAt: string; seq: number; replaces?: string }, bytes: ArrayBuffer, type: string, signal?: AbortSignal) => {
     const growth = slow.get(pid) ?? 1;
     try {
       const receipt = await request<Receipt>(
         "PUT",
-        `/sessions/${enc(sid)}/photos/${enc(pid)}?group=${enc(q.group)}&taken_at=${enc(q.takenAt)}&seq=${q.seq}`,
+        `/sessions/${enc(sid)}/photos/${enc(pid)}?group=${enc(q.group)}&taken_at=${enc(q.takenAt)}&seq=${q.seq}${q.replaces ? `&replaces=${enc(q.replaces)}` : ""}`,
         undefined,
         { as, signal, quiet: true, manual: true, timeoutMs: photoMs(bytes.byteLength) * growth, raw: { bytes, type } },
       );

@@ -773,5 +773,65 @@ describe("sure drafts", () => {
       if (real) Object.defineProperty(HTMLElement.prototype, "offsetHeight", real);
     }
   });
-});
 
+  it("correct sends words and shows correcting", async () => {
+    const s = fakeSessions([group(1, [1])]);
+    s.ai.groups = { [group(1, [1]).id]: groupAi("done") };
+    s.ai.drafts = [draft(group(1, [1]).id, "Wood screws")];
+    const user = userEvent.setup();
+    open();
+    await user.click((await screen.findAllByRole("button", { name: /^Item 1/ }))[0]);
+    await user.click(await screen.findByRole("button", { name: "Tell AI what's wrong" }));
+    await user.type(screen.getByRole("textbox", { name: "What's wrong?" }), "Bolts");
+    await user.click(screen.getByRole("button", { name: "Send correction" }));
+    await waitFor(() => expect(s.ai.calls.find((c) => c.path.startsWith("correct"))?.body).toEqual({ revision: 1, words: "Bolts" }));
+    expect((await screen.findAllByText("Correcting…")).length).toBeGreaterThan(0);
+    expect(screen.getByRole("list", { name: /order they were shot/ })).toHaveTextContent("Correcting…");
+  });
+
+  it("split adds a draft beside it", async () => {
+    const gid = group(1, [1]).id;
+    const s = fakeSessions([group(1, [1])]);
+    s.ai.groups = { [gid]: groupAi("done") };
+    s.ai.drafts = [draft(gid, "Washers", { quantity: 12 })];
+    const user = userEvent.setup();
+    open();
+    await user.click((await screen.findAllByRole("button", { name: /^Item 1/ }))[0]);
+    await user.click(await screen.findByRole("button", { name: "Split off one" }));
+    await waitFor(() => expect(s.ai.calls.map((c) => c.path)).toContain(`split d-${gid}-Washers`));
+    expect(await screen.findByRole("article", { name: "Details: Washers (split)" })).toBeInTheDocument();
+    expect(screen.getByRole("article", { name: "Details: Washers" })).toBeInTheDocument();
+  });
+
+  it("merge keeps the first chosen and says so", async () => {
+    const gs = [group(1, [1]), group(2, [2]), group(3, [3])];
+    const s = fakeSessions(gs);
+    s.ai.groups = Object.fromEntries(gs.map((g) => [g.id, groupAi("done")]));
+    s.ai.drafts = [draft(gs[0].id, "Washers"), draft(gs[1].id, "Nuts"), draft(gs[2].id, "Bolts")];
+    const user = userEvent.setup();
+    open();
+    await screen.findByRole("list", { name: /order they were shot/ });
+    await user.click(screen.getByRole("button", { name: "Select" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select item 2" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select item 1" }));
+    expect(screen.getByText("Keeping Nuts, the first you chose.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Merge 2" }));
+    await waitFor(() => expect(s.ai.calls.find((c) => c.path === "merge")?.body).toEqual({ keep: { id: `d-${gs[1].id}-Nuts`, revision: 1 }, others: [{ id: `d-${gs[0].id}-Washers`, revision: 1 }] }));
+    await waitFor(() => expect(screen.queryByRole("checkbox", { name: "Select item 1" })).not.toBeInTheDocument()); // select mode ends
+    expect(screen.getByRole("button", { name: "Select" })).toHaveFocus();
+  });
+
+  it("retake opens the shoot screen on that item with the old photo named", async () => {
+    const g = group(1, [1, 2], ["Shed"]);
+    fakeSessions([g]);
+    const user = userEvent.setup();
+    open();
+    await user.click((await screen.findAllByRole("button", { name: /^Item 1/ }))[0]);
+    await user.click(await within(await screen.findByRole("dialog")).findByRole("button", { name: "Retake" }));
+    const at = where();
+    expect(at.pathname).toBe(`/shoot/${SID}`);
+    expect(new URLSearchParams(at.search).get("group")).toBe(g.id);
+    expect(new URLSearchParams(at.search).get("replaces")).toBe(g.photos[0].id);
+    expect(loadPrefs(1)).toMatchObject({ collectionId: CID, placeId: g.place_id, placePath: ["Shed"] });
+  });
+});

@@ -13,6 +13,8 @@ export interface Shot {
   takenAt: string;
   type: string;
   bytes: ArrayBuffer;
+  /** A retake: the photo this one stands in for. The server drops the old one only once this one is stored. */
+  replaces?: string;
   state: "waiting" | "refused";
   reason?: string;
 }

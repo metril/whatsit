@@ -41,10 +41,12 @@ export interface FrameProps {
   result?: ReactNode;
   /** The id of that text, so a screen reader hears it with the frame. */
   describedBy?: string;
+  /** While items are being chosen for a merge: a box beside the frame. */
+  pick?: { checked: boolean; onChange: () => void };
 }
 
 /** One item on the contact sheet: a black film frame with its number, its place underneath, and "+2" for more photos. */
-export function Frame({ n, photo, extra, place, selected, tabbable, onSelect, onOpen, openOnClick, polled = 0, result, describedBy }: FrameProps) {
+export function Frame({ n, photo, extra, place, selected, tabbable, onSelect, onOpen, openOnClick, polled = 0, result, describedBy, pick }: FrameProps) {
   const where = place ?? "No place yet";
   const [failedAt, setFailedAt] = useState<string | null>(null);
   const mark = `${photo.state}@${polled}`;
@@ -89,6 +91,11 @@ export function Frame({ n, photo, extra, place, selected, tabbable, onSelect, on
           </>
         )}
       </button>
+      {pick && (
+        <label className="frame-pick">
+          <input type="checkbox" checked={pick.checked} onChange={pick.onChange} aria-label={`Select item ${n}`} />
+        </label>
+      )}
       {result}
       <p className={`sheet-place${place ? "" : " muted"}`}>{where}</p>
     </li>

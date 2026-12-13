@@ -94,6 +94,7 @@ function Summary({ drafts }: { drafts: Draft[] }) {
       </p>
       {first.size && <p className="fr-size">{first.size}</p>}
       {rest.length > 0 && <p className="fr-more">+{rest.length} more</p>}
+      {drafts.some((d) => d.correcting) && <p className="reading">Correcting…</p>}
       <Marks drafts={drafts} />
       <StateMarks drafts={drafts} />
     </>

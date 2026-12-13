@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { KeyboardEvent } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError } from "../api/client.ts";
 import { resultsPending, undoWindow, useAiStatus, useDrafts, useSession } from "../api/query.ts";
 import type { Draft, Group, Photo, User } from "../api/types.ts";
@@ -10,6 +10,7 @@ import { loadPrefs, savePrefs } from "../capture/shoot.ts";
 import { AiBanner } from "../components/AiBanner.tsx";
 import { DraftEditor } from "../components/DraftEditor.tsx";
 import { SaveBar } from "../components/SaveBar.tsx";
+import { MergeBar } from "../components/MergeBar.tsx";
 import { SureBar } from "../components/SureBar.tsx";
 import { Button } from "../components/Button.tsx";
 import { Frame } from "../components/Frame.tsx";
@@ -67,6 +68,7 @@ function Trouble({ error, hasData, onRetry }: { error: Error; hasData: boolean; 
 export function Sheet({ user }: { user: User }) {
   const { sessionId = "" } = useParams();
   const client = useQueryClient();
+  const navigate = useNavigate();
   const q = useSession(sessionId);
   // What the AI found is a request of its own: the photos above never wait for it.
   const results = useDrafts(sessionId, { finished: q.data?.finished });
@@ -87,6 +89,9 @@ export function Sheet({ user }: { user: User }) {
   }, []);
   const onLost = useCallback((m: string) => setLost((l) => (l.includes(m) ? l : [...l, m])), []);
   const [busy, setBusy] = useState(false);
+  const [selecting, setSelecting] = useState(false); // choosing items to merge
+  const [chosen, setChosen] = useState<string[]>([]); // group ids, in the order they were chosen: the first stays
+  const selectButton = useRef<HTMLButtonElement>(null);
   const [hand, setHand] = useState<{ group: Group; n: number } | null>(null);
   const openAfterHand = useRef<{ groupId: string; photoId: string } | null>(null); // "Fill in by hand" ends in the editor
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
@@ -249,6 +254,32 @@ export function Sheet({ user }: { user: User }) {
       refreshResults(); // the server decided which were sure: show what it did
     }
   }
+  /** The item a frame stands for in a merge: the first one it shows. Only open ones can be merged. */
+  const mergeable = (g: Group) => {
+    const d = byGroup.get(g.id)?.[0];
+    return d && d.state === "ready" && !d.correcting ? d : undefined;
+  };
+  function endSelecting() {
+    setSelecting(false);
+    setChosen([]);
+    setTimeout(() => selectButton.current?.focus()); // the button was away while choosing
+  }
+  async function merge(picks: Draft[]) {
+    const [keep, ...others] = picks;
+    try {
+      await api.merge(sessionId, { keep: { id: keep.id, revision: keep.revision }, others: others.map((d) => ({ id: d.id, revision: d.revision })) });
+    } finally {
+      refreshResults(); // a refusal means someone changed one of them: show theirs
+    }
+    endSelecting();
+  }
+  function retake(s: Shown) {
+    const g = groups.find((x) => x.photos.some((p) => p.id === s.photo.id));
+    if (!g || !session) return;
+    // The shoot screen puts the photo in this item, in its place.
+    savePrefs(user.id, { collectionId: session.collection.id, placeId: g.place_id, placePath: g.place_path });
+    navigate(`/shoot/${session.id}?group=${encodeURIComponent(g.id)}&replaces=${encodeURIComponent(s.photo.id)}`);
+  }
   async function finish(finished: boolean) {
     setBusy(true);
     setNote(null);
@@ -311,6 +342,7 @@ export function Sheet({ user }: { user: User }) {
         <div className="row">
           <Link className="btn btn-primary" to={`/shoot/${session.id}`} onClick={addPhotos}>Add photos</Link>
           <Button busy={busy} onClick={() => void finish(!session.finished)}>{session.finished ? "Reopen" : "Finish"}</Button>
+          {groups.length > 1 && !selecting && <Button ref={selectButton} onClick={() => setSelecting(true)}>Select</Button>}
         </div>
       </div>
 
@@ -354,6 +386,7 @@ export function Sheet({ user }: { user: User }) {
                 polled={q.dataUpdatedAt}
                 onOpen={() => setViewing(shown.findIndex((s) => s.photo.id === g.photos[0].id))}
                 describedBy={`result-${g.id}`}
+                pick={selecting && mergeable(g) ? { checked: chosen.includes(g.id), onChange: () => setChosen((c) => (c.includes(g.id) ? c.filter((x) => x !== g.id) : [...c, g.id])) } : undefined}
                 result={<FrameResult id={`result-${g.id}`} {...resultOf(g, i + 1)} />}
               />
             ))}
@@ -416,6 +449,7 @@ export function Sheet({ user }: { user: User }) {
             setViewing(null);
           }}
           onRemove={(s) => void remove(s.photo)}
+          onRetake={retake}
           onMove={(s) => {
             const group = movingFor(s);
             setViewing(null);
@@ -424,6 +458,16 @@ export function Sheet({ user }: { user: User }) {
         />
       )}
       <div className="bottom-bars" ref={barsRef}>
+        {selecting && (
+          <MergeBar
+            picks={chosen.flatMap((id) => {
+              const d = groups.filter((g) => g.id === id).map(mergeable)[0];
+              return d ? [d] : [];
+            })}
+            onMerge={() => merge(chosen.flatMap((id) => groups.filter((g) => g.id === id).map(mergeable)[0] ?? []))}
+            onDone={endSelecting}
+          />
+        )}
         <SureBar drafts={all} onApprove={approveSure} />
         <SaveBar drafts={all} onSave={saveAll} />
       </div>

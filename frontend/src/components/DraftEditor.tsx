@@ -6,6 +6,7 @@ import { putDraft, useSessionTags } from "../api/query.ts";
 import type { Box, Draft, DraftEdit, ItemHit, Photo } from "../api/types.ts";
 import { useDrafts as useTouched } from "../lib/drafts.ts";
 import { Button } from "./Button.tsx";
+import { CorrectBox } from "./CorrectBox.tsx";
 import { CropBox } from "./CropBox.tsx";
 import { DuplicateNotice } from "./DuplicateNotice.tsx";
 import { ItemPicker } from "./ItemPicker.tsx";
@@ -130,7 +131,7 @@ export function DraftEditor({
     return () => guard(id, null);
   }, [guard, draft.id]);
 
-  const locked = draft.state === "saving" || draft.state === "saved" || draft.state === "skipped";
+  const locked = draft.state === "saving" || draft.state === "saved" || draft.state === "skipped" || draft.correcting;
   const value = (k: Text) => touched[k] ?? draft[k];
   const crop = "crop" in touched ? (touched.crop ?? null) : draft.crop;
 
@@ -271,6 +272,39 @@ export function DraftEditor({
     }
     setBusy(false);
   }
+  /** Send what was typed first, then the person's words; the item says "Correcting…" until a poll shows the result. */
+  async function correct(words: string) {
+    if (!(await send())) throw new Error("Fix what is marked above first.");
+    await run(async () => {
+      try {
+        took(await api.correct(latest.current.draft.id, revision.current, words));
+        setNote(null);
+        setProblem(null);
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "draft_changed") refresh();
+        throw e;
+      }
+    });
+  }
+  /** A copy beside this item: one, without the serial number and size. It appears with the next read. */
+  async function splitOff() {
+    setBusy(true);
+    if (await send()) {
+      await run(async () => {
+        try {
+          await api.split(latest.current.draft.id, revision.current);
+          setNote(null);
+          setProblem(null);
+        } catch (e) {
+          if (e instanceof ApiError && e.code === "draft_changed") {
+            setNote("Someone else changed this. Showing their version.");
+          } else setProblem({ size: false, text: e instanceof Error ? e.message : "That didn't work. Try again." });
+        }
+        refresh();
+      });
+    }
+    setBusy(false);
+  }
   const cropChanged = (c: Box | null) => {
     set("crop", c);
     clearTimeout(timer.current);
@@ -353,11 +387,13 @@ export function DraftEditor({
         {state === "saved" && draft.homebox_url && (
           <a className="btn" href={draft.homebox_url} target="_blank" rel="noopener noreferrer">Open in Homebox</a>
         )}
+        {(state === "ready" || draft.correcting) && <CorrectBox draft={draft} onSend={correct} />}
         <div className="row">
           {state === "ready" && (
             <>
               <Button variant="primary" busy={busy} onClick={() => void act("approve")}>Approve</Button>
               <Button busy={busy} onClick={() => void act("skip")}>Skip</Button>
+              {!draft.correcting && <Button busy={busy} onClick={() => void splitOff()}>Split off one</Button>}
             </>
           )}
           {(state === "approved" || state === "skipped" || state === "save_failed" || state === "saving") && <Button busy={busy} onClick={() => void act("reopen")}>Reopen</Button>}

@@ -68,6 +68,8 @@ export function fakeUploads(me: number | null = 1) {
     gateAt: "session",
     photos: new Map<string, { sha: string; size: number; session: string; by: number }>(),
     stored: [] as string[],
+    /** Photo id to the photo it replaces, for uploads that carried `replaces`. */
+    replaced: new Map<string, string>(),
     sessions: new Set<string>(),
     calls: [] as string[],
   };
@@ -117,6 +119,8 @@ export function fakeUploads(me: number | null = 1) {
       const id = String(params.pid);
       s.photos.set(id, { sha: sha(bytes), size: bytes.byteLength, session: String(params.sid), by: s.me! });
       s.stored.push(id);
+      const old = new URL(request.url).searchParams.get("replaces");
+      if (old) s.replaced.set(id, old);
       s.afterStored?.();
       if (s.dropAnswer > 0) {
         s.dropAnswer--;

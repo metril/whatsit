@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
-import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
+import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, ApiError, loginUrl } from "../api/client.ts";
 import { useDrafts } from "../api/query.ts";
 import { chooseCamera, chosenCamera } from "../capture/camera.ts";
@@ -129,8 +129,14 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
     else then();
   }
   const [after, setAfter] = useState<null | (() => void)>(null); // what to do once nothing is only in memory
-  const group = useRef<Group | null>(null);
-  const [hasGroup, setHasGroup] = useState(false);
+  // A retake arrives as ?group=…&replaces=…: the first photo goes into that item and stands in for the old one.
+  const [params] = useSearchParams();
+  const retake = useRef<{ groupId: string; replaces: string } | null>(
+    params.get("group") && params.get("replaces") ? { groupId: params.get("group")!, replaces: params.get("replaces")! } : null,
+  );
+  const [retaking, setRetaking] = useState(retake.current !== null);
+  const group = useRef<Group | null>(retake.current ? { id: retake.current.groupId, item: 1, n: 0 } : null);
+  const [hasGroup, setHasGroup] = useState(retake.current !== null);
   function remember(next: typeof prefs) {
     setPrefs(next);
     savePrefs(who.id, next);
@@ -153,7 +159,7 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
   }
 
   // What was taken
-  const items = useRef(0);
+  const items = useRef(retake.current ? 1 : 0);
   const queue = useRef<Promise<void>>(Promise.resolve());
   const [frames, setFrames] = useState<Frame[]>([]);
   const [count, setCount] = useState(0);
@@ -228,6 +234,11 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
       bytes: await blob.arrayBuffer(),
       state: "waiting",
     };
+    if (retake.current && retake.current.groupId === g.id) {
+      shot.replaces = retake.current.replaces; // once: later photos of the item are extra ones
+      retake.current = null;
+      setRetaking(false);
+    }
     const url = URL.createObjectURL(blob);
     urls.current.add(url);
     g.n++;
@@ -490,6 +501,7 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
           </div>
         )}
         {notice && <Notice tone="info">{notice}</Notice>}
+        {retaking && <Notice tone="info">Retaking a photo. The old one stays until the new one is saved.</Notice>}
         {problems.map((p) => (
           <Notice key={p} tone="error">{p} It was skipped.</Notice>
         ))}

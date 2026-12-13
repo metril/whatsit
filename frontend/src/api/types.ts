@@ -137,6 +137,8 @@ export interface Session {
   created_at: string;
   finished: boolean;
   groups: Group[];
+  /** Who switched auto-save on, and when; null while it is off. */
+  auto_save: { by: string; at: string } | null;
 }
 export interface SessionSummary {
   id: string;
@@ -248,6 +250,10 @@ export interface Draft {
   /** That item's name, as Homebox gave it when it was chosen. */
   target_name: string | null;
   add_quantity: boolean;
+  /** The AI is rereading this item with the person's words; the old answer shows until it is done. */
+  correcting: boolean;
+  /** Saved by whatsit and nobody has changed the item since: it can still be taken back. */
+  can_undo: boolean;
 }
 export interface ItemHit {
   id: string;
@@ -286,4 +292,9 @@ export interface DraftEdit {
 export interface DraftsOut {
   groups: Record<string, GroupAi>;
   drafts: Draft[];
+}
+/** Merge: the first is kept, the others fold into it. Each is sent with the revision seen. */
+export interface MergeIn {
+  keep: { id: string; revision: number };
+  others: { id: string; revision: number }[];
 }
