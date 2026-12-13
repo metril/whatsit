@@ -76,6 +76,21 @@ describe("the Ask tab", () => {
     expect(f.calls).toEqual([]);
   });
 
+  it("a proposal that may already be in Homebox offers mark as saved, never a second save", async () => {
+    const t = fakeTidy([tidyItem(1)]);
+    t.approveFails = [{ status: 409, code: "reached", message: "This may already be in Homebox. Check it, then mark it as saved." }];
+    fakeChat([personMsg(), answerMsg({ proposal: proposal() })]);
+    const user = userEvent.setup();
+    renderApp(`/find/ask/${CHAT}`);
+    await user.click(await screen.findByRole("checkbox", { name: "Name" }));
+    t.tidy.items[0].reached = true; // what a fresh read says once the server refuses
+    await user.click(screen.getByRole("button", { name: "Save ticked" }));
+    await user.click(await screen.findByRole("button", { name: "Mark as saved" }));
+    expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument();
+    expect(t.calls.filter((c) => c.path === "approve")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Save ticked" })).toBeNull();
+  });
+
   it("shows the skip note and collapses past three", async () => {
     fakeTidy();
     fakeChat([personMsg(), answerMsg({ proposal: proposal([1, 2, 3, 4, 5].map((n) => tidyItem(n)), ["Old saw"]) })]);

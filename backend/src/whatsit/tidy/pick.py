@@ -99,7 +99,8 @@ async def preview(
     client: HomeboxClient, tree: list[Place], place_id: str | None, inside: bool, q: str | None
 ) -> tuple[list[Candidate], int]:
     """Up to 200 items, worst first; at most 2 000 are read. (candidates, total matching).
-    Items inside items count: they are found by walking the items in the places, level by level."""
+    Items inside items count: they are found by walking the items in the places, level by level.
+    Past the read cap the total is at least what Homebox counts for the places and items reached."""
     rows: dict[str, dict] = {}
     total = read = 0
     if place_id is None:
@@ -111,12 +112,15 @@ async def preview(
         parents = _inside(hit[0]) if inside else [place_id]
         walked: dict[str, dict] = {}
         frontier, known, capped = list(parents), set(parents), False
+        counted: dict[tuple[str, ...], int] = {}  # what Homebox said for chunks already read
         walk_cap = MAX_READ if q is None else MAX_READ // 2  # a search needs room for its own read
         while frontier and not capped:
             level: list[str] = []
             for chunk in _chunks(frontier):
                 found: dict[str, dict] = {}
-                read, done, _ = await _drain(client, chunk, None, found, read, walk_cap)
+                read, done, matching = await _drain(client, chunk, None, found, read, walk_cap)
+                if found or done:
+                    counted[tuple(chunk)] = matching
                 walked.update(found)
                 level += [i for i in found if i not in known]
                 known.update(found)
@@ -127,11 +131,14 @@ async def preview(
         everywhere = list(known)
         if q is None:
             rows = walked
-            total = (
-                len(walked)
-                if not capped
-                else sum([await _count(client, c, None) for c in _chunks(everywhere)])
-            )
+            if not capped:
+                total = len(walked)
+            else:  # what was read is counted already; only ids no read covered are asked about
+                covered = {i for c in counted for i in c}
+                rest = _chunks([i for i in everywhere if i not in covered])
+                total = sum(counted.values()) + sum(
+                    await asyncio.gather(*(_count(client, c, None) for c in rest))
+                )
         else:
             for chunk in _chunks(everywhere):
                 if read >= MAX_READ:  # not read: only counted, so the total stays exact

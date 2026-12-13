@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { http, HttpResponse } from "msw";
 import { sheetPoll, tidyPoll } from "../api/query.ts";
 import { fakeBackend } from "../test/backend.ts";
@@ -161,6 +161,39 @@ describe("the tidy run", () => {
     await waitFor(() => expect(screen.getByRole("status", { name: "Ticked" })).toHaveTextContent("1 tick cleared: changed in Homebox."));
     await user.click(screen.getByRole("checkbox", { name: /tools/ }));
     expect(screen.getByRole("status", { name: "Ticked" })).not.toHaveTextContent("cleared");
+  });
+
+  it("tick all sure leaves a reached item alone", async () => {
+    fakeTidy([tidyItem(1, { reached: true })]);
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: "Tick all sure" }));
+    for (const c of screen.getAllByRole("checkbox")) expect(c).not.toBeChecked();
+    expect(screen.getByRole("status", { name: "Ticked" })).toHaveTextContent("0 items with something ticked");
+  });
+
+  it("the ticks cleared note goes away by itself after 8 seconds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const f = fakeTidy();
+      f.approveFails = [{ status: 500, code: "server_error", message: "Homebox hiccup." }];
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      open();
+      await user.click(await box(/Description/));
+      f.tidy.items[0].suggestions[0].changed = true;
+      await user.click(screen.getByRole("button", { name: "Save ticked" }));
+      await waitFor(() => expect(screen.getByRole("status", { name: "Ticked" })).toHaveTextContent("1 tick cleared"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(7500);
+      });
+      expect(screen.getByRole("status", { name: "Ticked" })).toHaveTextContent("cleared");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(screen.getByRole("status", { name: "Ticked" })).not.toHaveTextContent("cleared");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reached item offers mark as saved, then undo", async () => {

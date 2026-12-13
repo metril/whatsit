@@ -33,6 +33,9 @@ from whatsit.tidy.view import (
 
 NOTHING_TICKED = ApiError(422, "nothing_ticked", "Tick something to save first.")
 PLACE_STAYED = "Everything else is back. Move it back in Homebox."
+REACHED = ApiError(
+    409, "reached", "This may already be in Homebox. Check it, then mark it as saved."
+)
 TAG_GONE = ApiError(409, "stale", "A tag was removed in Homebox. Reload and try again.")
 
 
@@ -135,8 +138,7 @@ async def approve(
     if not (body.fields or body.tags or body.place):
         raise NOTHING_TICKED
     got = await db.fetchall(
-        "UPDATE tidy_items SET state = 'saving', revision = revision + 1, request_id = ?, "
-        "before = NULL "
+        "UPDATE tidy_items SET state = 'saving', revision = revision + 1, request_id = ? "
         "WHERE id = ? AND revision = ? AND state = 'ready' RETURNING id",
         (body.request_id, iid, body.revision),
     )
@@ -171,6 +173,12 @@ async def _write(state: Any, user: User, tidy: Any, row: Any, body: ApproveIn, o
                 "UPDATE tidy_items SET state = 'gone', problem = ? WHERE id = ?", (GONE, iid)
             )
             raise ApiError(409, "gone", GONE) from None
+        meant = intended_of(row)
+        if meant and not unmatched(current, meant):  # an earlier save may have landed: never again
+            raise REACHED
+        await db.execute(
+            "UPDATE tidy_items SET before = NULL WHERE id = ? AND state = 'saving'", (iid,)
+        )
         fields = tuple(f for f in dict.fromkeys(body.fields) if f in result.get("fields", {}))
         if len(fields) != len(set(body.fields)) or (body.place and not result.get("place")):
             raise ApiError(422, "unknown_suggestion", "That wasn't suggested.")
@@ -258,7 +266,7 @@ async def approve_sure(state: Any, user: User, tid: str) -> dict:
     for r in rows:
         view = await item_view(state, user, tid, r["id"], fresh=True)
         ticked = sure_ticks(view)
-        if view.state != "ready" or not (ticked.fields or ticked.tags):
+        if view.state != "ready" or view.reached or not (ticked.fields or ticked.tags):
             left += 1
             continue
         names = [t.name for t in view.tags if t.id in ticked.tags]

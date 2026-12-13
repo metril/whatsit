@@ -32,6 +32,7 @@ function One({ tid, item, index, onDone }: { tid: string; item: TidyItem; index:
   const [ask, setAsk] = useState<UndoChange[] | null>(null);
   const [request, setRequest] = useState<string | null>(null); // one per press, kept until it works
   const off = !online;
+  const reached = item.reached;
 
   async function act(run: () => Promise<TidyItem>) {
     if (busy || off) return;
@@ -47,7 +48,27 @@ function One({ tid, item, index, onDone }: { tid: string; item: TidyItem; index:
       else {
         setProblem(e instanceof Error ? e.message : "That didn't work. Try again.");
         if (e instanceof ApiError && e.status !== 0) setRequest(null);
+        if (e instanceof ApiError && e.code === "reached") await reread();
       }
+    }
+    setBusy(false);
+  }
+  async function reread() {
+    try {
+      onDone(await api.tidyItem(tid, item.id)); // the row was let go with a new revision, and may now show `reached`
+    } catch {
+      /* the problem shown is enough */
+    }
+  }
+  async function mark() {
+    if (busy || off) return;
+    setBusy(true);
+    setProblem(null);
+    try {
+      onDone(await api.confirmTidyItem(tid, item.id, item.revision));
+    } catch (e) {
+      setProblem(e instanceof ApiError && e.code === "item_changed" ? "Homebox doesn't hold this change after all. Have another look." : e instanceof Error ? e.message : "That didn't work. Try again.");
+      if (e instanceof ApiError && e.status === 409) await reread();
     }
     setBusy(false);
   }
@@ -66,6 +87,7 @@ function One({ tid, item, index, onDone }: { tid: string; item: TidyItem; index:
         <h3 id={`${item.id}-h`}>{item.name}</h3>
         {item.state === "ready" ? (
           <>
+            {reached && <p className="state" role="status">This change reached Homebox, but the reply was lost.</p>}
             {item.suggestions.filter((s) => PLAIN.has(s.field)).map((s) => (
               <FieldDiff
                 key={s.field}
@@ -76,7 +98,7 @@ function One({ tid, item, index, onDone }: { tid: string; item: TidyItem; index:
                 reason={s.reason}
                 checked={ticks.fields.includes(s.field as Plain)}
                 changed={s.changed}
-                disabled={off}
+                disabled={off || reached}
                 onChange={(on) => set({ fields: toggle(ticks.fields, s.field as Plain, on) })}
               />
             ))}
@@ -87,7 +109,7 @@ function One({ tid, item, index, onDone }: { tid: string; item: TidyItem; index:
                   {item.tags.map((t) => (
                     <li key={t.name}>
                       <label className="tag-choice">
-                        <input type="checkbox" checked={ticks.tags.includes(t.name)} disabled={off} onChange={(e) => set({ tags: toggle(ticks.tags, t.name, e.target.checked) })} />
+                        <input type="checkbox" checked={ticks.tags.includes(t.name)} disabled={off || reached} onChange={(e) => set({ tags: toggle(ticks.tags, t.name, e.target.checked) })} />
                         <span>{t.name}</span>
                         {t.new && <span className="tag">new</span>}
                       </label>
@@ -106,12 +128,16 @@ function One({ tid, item, index, onDone }: { tid: string; item: TidyItem; index:
                 note="Ticking moves the item."
                 checked={ticks.place}
                 changed={item.place.changed}
-                disabled={off}
+                disabled={off || reached}
                 onChange={(on) => set({ place: on })}
               />
             )}
             <div className="row">
-              <Button variant="primary" busy={busy} unavailable={off || nothing(ticks)} onClick={save}>Save ticked</Button>
+              {reached ? (
+                <Button variant="primary" busy={busy} unavailable={off} onClick={() => void mark()}>Mark as saved</Button>
+              ) : (
+                <Button variant="primary" busy={busy} unavailable={off || nothing(ticks)} onClick={save}>Save ticked</Button>
+              )}
               <Button busy={busy} unavailable={off} onClick={() => void act(() => api.dismissTidyItem(tid, item.id, item.revision))}>Not now</Button>
             </div>
           </>

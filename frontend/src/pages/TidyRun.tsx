@@ -329,7 +329,7 @@ export function TidyRun({ admin = false }: { admin?: boolean }) {
       const next = { ...old };
       for (const i of ready) {
         const f = fresh.get(i.id);
-        if (!f) continue;
+        if (!f || f.reached) continue;
         const sure = sureTicks(f);
         const had = old[key(i)] ?? NONE;
         next[key(i)] = { fields: [...new Set([...had.fields, ...sure.fields])], tags: [...new Set([...had.tags, ...sure.tags])], place: had.place };

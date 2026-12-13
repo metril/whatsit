@@ -365,3 +365,21 @@ async def test_preview_total_exact_past_2000_across_chunks(hb):
     assert len(got) == 200 and total == 2150
     got, total = await preview(client, await client.places(), root["id"], True, "IMG_")
     assert len(got) == 200 and total == 2150
+
+
+async def test_preview_past_the_cap_reuses_counts_it_has_read(hb):
+    rooms = [hb.fake.place(f"P{i}") for i in range(60)]
+    hb.fake.trees[hb.collection] = [hb.fake.place("Root", rooms)]
+    root = hb.fake.trees[hb.collection][0]
+    for i in range(2150):
+        put(hb, f"IMG_{i}", rooms[i % 60])
+    client = client_of(hb)
+    tree = await client.places()
+    hb.fake.list_queries.clear()
+    _, total = await preview(client, tree, root["id"], True, None)
+    reads = hb.fake.list_queries
+    counts = [q for q in reads if ("pageSize", "1") in q]
+    pages = [q for q in reads if ("pageSize", "100") in q]
+    assert total == 2150
+    assert len(pages) <= 22  # the places' own pages, read once
+    assert len(counts) <= 2150 // 50  # only the items found, 50 to a read; not the places again

@@ -534,12 +534,12 @@ async def test_undo_changed_then_anyway_with_the_same_revision(hb):
 # -- a save whose reply was lost: read back, never write again ----------------------------------
 
 
-async def lost_reply(hb, monkeypatch, *, read_fails=False):
+async def lost_reply(hb, monkeypatch, *, read_fails=False, more=None):
     """Approve a name change whose answer is lost. With `read_fails` the read-back fails too."""
     from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
 
     item = put(hb, "IMG_1")
-    tid, iid = await make(hb, item, fields={"name": NAME})
+    tid, iid = await make(hb, item, fields={"name": NAME, **(more or {})})
     broken = {"on": False}
 
     async def after():
@@ -641,3 +641,41 @@ async def test_undo_of_place_only_move_from_no_place_sends_no_put(hb):
     r = await undo(hb, tid, iid)
     assert r.status_code == 200 and r.json()["state"] == "undone"
     assert len(hb.fake.puts) == puts
+
+
+# -- a row that may already be in Homebox is never sent again -----------------------------------
+
+
+async def reached_row(hb, monkeypatch):
+    """A lost tag-and-name save whose read-back failed: the row is ready and `reached`."""
+    item, tid, iid, _ = await lost_reply(
+        hb, monkeypatch, read_fails=True, more={"description": DESC}
+    )
+    return item, tid, iid
+
+
+async def test_approve_refuses_a_reached_row(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    before, puts, rev = (await row(hb, iid))["before"], len(hb.fake.puts), await revision(hb, iid)
+    r = await approve(hb, tid, iid, rev=rev, rid="r2", fields=["name"])
+    assert r.status_code == 409 and r.json()["error"]["code"] == "reached"
+    assert "may already be in Homebox" in r.json()["error"]["message"]
+    assert len(hb.fake.puts) == puts and (await row(hb, iid))["before"] == before
+    assert (await row(hb, iid))["state"] == "ready"
+
+
+async def test_approve_sure_skips_a_reached_row(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    puts, before = len(hb.fake.puts), (await row(hb, iid))["before"]
+    r = await hb.client.post(f"/api/v1/tidies/{tid}/approve-sure")
+    assert r.status_code == 200 and r.json() == {"approved": 0, "left": 1}
+    assert len(hb.fake.puts) == puts and (await row(hb, iid))["before"] == before
+
+
+async def test_chat_proposal_cannot_resend_a_reached_row(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    await hb.app.state.db.execute("UPDATE tidies SET origin = 'chat' WHERE id = ?", (tid,))
+    puts, before = len(hb.fake.puts), (await row(hb, iid))["before"]
+    r = await approve(hb, tid, iid, rev=await revision(hb, iid), rid="r3", fields=["name"])
+    assert r.status_code == 409 and r.json()["error"]["code"] == "reached"
+    assert len(hb.fake.puts) == puts and (await row(hb, iid))["before"] == before
