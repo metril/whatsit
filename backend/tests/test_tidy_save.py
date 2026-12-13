@@ -709,6 +709,17 @@ async def test_a_failed_save_never_marks_the_shared_error(hb, monkeypatch):
     assert not hasattr(memberships._UNAVAILABLE, "maybe_done")  # one request leaves no mark
 
 
+async def test_again_refuses_a_reached_row(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    before = (await row(hb, iid))["before"]
+    a = await hb.client.post(
+        item_url(tid, iid, "/again"), json={"revision": await revision(hb, iid)}
+    )
+    assert a.status_code == 409 and a.json()["error"]["code"] == "reached"
+    got = await row(hb, iid)
+    assert got["before"] == before and got["state"] == "ready"
+
+
 async def test_again_drops_a_stale_intent(hb, monkeypatch):
     item, tid, iid = await reached_row(hb, monkeypatch)
     d = await hb.client.post(

@@ -24,6 +24,9 @@ NOT_CHANGEABLE = ApiError(409, "not_changeable", "This item can't be changed now
 NOT_FOR_CHAT = ApiError(
     422, "not_for_chat", "Suggestions from chat are ticked one at a time, never all at once."
 )
+REACHED = ApiError(
+    409, "reached", "This may already be in Homebox. Check it, then mark it as saved."
+)
 NOT_AGAIN = ApiError(
     422, "not_for_chat", "Suggestions from chat can't be asked again. Ask in the chat."
 )
@@ -241,6 +244,8 @@ async def again(state: Any, user: User, tid: str, iid: str, revision: int) -> Ti
     tidy, _ = await _own_item(state.db, user, tid, iid)
     if tidy["origin"] == "chat":
         raise NOT_AGAIN  # the Tidier would replace what chat proposed with sure suggestions
+    if (await item_view(state, user, tid, iid, fresh=True)).reached:
+        raise REACHED  # its record is all that says it may be in Homebox
     try:
         await _bump(
             state.db, iid, revision, ("ready", "none", "failed", "dismissed"),

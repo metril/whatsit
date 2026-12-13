@@ -18,6 +18,7 @@ from whatsit.tidy.view import (
     KEYS,
     NOT_CHANGEABLE,
     NOT_FOR_CHAT,
+    REACHED,
     STALE,
     _empty,
     _own_item,
@@ -33,9 +34,6 @@ from whatsit.tidy.view import (
 
 NOTHING_TICKED = ApiError(422, "nothing_ticked", "Tick something to save first.")
 PLACE_STAYED = "Everything else is back. Move it back in Homebox."
-REACHED = ApiError(
-    409, "reached", "This may already be in Homebox. Check it, then mark it as saved."
-)
 TAG_GONE = ApiError(409, "stale", "A tag was removed in Homebox. Reload and try again.")
 
 
