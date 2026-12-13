@@ -92,6 +92,7 @@ test("correct, merge, split, retake @phone", async ({ page, env }) => {
   await page.getByRole("button", { name: "Retake" }).click();
   await expect(page).toHaveURL(/\/shoot\/[0-9a-f-]{36}\?group=/);
   const show = page.getByRole("button", { name: "Show camera here" });
+  await expect(page.getByLabel("Camera").or(show)).toBeVisible();
   if (await show.isVisible()) await show.click();
   await expect(page.getByLabel("Camera")).toBeVisible();
   const shutter = page.getByRole("button", { name: "Take photo" });
