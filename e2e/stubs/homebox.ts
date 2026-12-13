@@ -61,6 +61,8 @@ export interface StubItem {
   attachments: { id: string; title: string; primary: boolean; bytes: number; type?: string; path?: string }[];
   /** How many PUTs it has had. */
   puts: number;
+  /** An archived item stays out of ordinary searches, as in Homebox. */
+  archived?: boolean;
 }
 
 export type SeedItem = Partial<Omit<StubItem, "attachments" | "puts" | "id" | "assetId">> & { name: string; parentId: string; attachments?: { title: string; primary: boolean }[] };
@@ -76,6 +78,8 @@ export interface HomeboxStub extends Stub {
   items: StubItem[];
   /** An item that was there before the test began: no request is recorded for it. */
   seed: (item: SeedItem) => StubItem;
+  /** A place that was there before the test began, under `parentId` (or at the top): no request is recorded for it. */
+  place: (name: string, parentId?: string) => string;
   /** The tags of the collection, with the ones made since the start. */
   tags: { id: string; name: string }[];
   /** The ids of items deleted through the API, in order. */
@@ -206,8 +210,9 @@ export async function startHomebox(): Promise<HomeboxStub> {
       // A search finds by name, serial, model, maker and notes, as Homebox does; its rows lack the serial, model and maker.
       const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
       const size = Math.min(Number(url.searchParams.get("pageSize")) || 100, 100);
-      const hit = (i: StubItem) => !q || [i.name, i.serialNumber, i.modelNumber, i.manufacturer, i.notes].some((f) => f.toLowerCase().includes(q));
-      const rows = [...items].reverse().filter(hit).map((i) => {
+      const hit = (i: StubItem) => !q || [i.name, i.description, i.serialNumber, i.modelNumber, i.manufacturer, i.notes].some((f) => f.toLowerCase().includes(q));
+      const withArchived = url.searchParams.get("includeArchived") === "true";
+      const rows = [...items].reverse().filter((i) => hit(i) && (withArchived || !i.archived)).map((i) => {
         const { serialNumber: _s, modelNumber: _m, manufacturer: _f, ...row } = shown(i);
         return row;
       });
@@ -274,8 +279,13 @@ export async function startHomebox(): Promise<HomeboxStub> {
     return `000-${String(n).padStart(3, "0")}`;
   };
   const shown = (i: StubItem) => {
-    const parent = [...trees.values()].map((t) => find(t, i.parentId)).find((n) => n !== undefined);
-    const where = parent ? { id: parent.id, name: parent.name } : { id: i.parentId, name: "" };
+    // Homebox says an item inside another item is `parent`: the outer item, and `location`: the place the outer one is in.
+    const inside = items.find((x) => x.id === i.parentId);
+    const spot = (x: StubItem): StubItem => (items.find((o) => o.id === x.parentId) ? spot(items.find((o) => o.id === x.parentId)!) : x);
+    const home = inside ? spot(inside).parentId : i.parentId;
+    const place = [...trees.values()].map((t) => find(t, home)).find((n) => n !== undefined);
+    const where = place ? { id: place.id, name: place.name } : { id: home, name: "" };
+    const outer = inside ? { id: inside.id, name: inside.name } : where;
     return {
       id: i.id,
       name: i.name,
@@ -292,13 +302,13 @@ export async function startHomebox(): Promise<HomeboxStub> {
       warrantyDetails: i.warrantyDetails,
       ...(i.locationId !== undefined ? { locationId: i.locationId } : {}),
       assetId: i.assetId ?? "",
-      parent: where,
+      parent: outer,
       location: where,
       entityType: { id: ITEM_TYPE, isLocation: false },
       tags: i.tagIds.map((id) => ({ id, name: tags.find((t) => t.id === id)?.name ?? "" })),
       attachments: i.attachments.map((a) => ({ id: a.id, title: a.title, primary: a.primary, type: a.type ?? "photo", mimeType: a.path ? "link/url" : "image/jpeg", ...(a.path ? { path: a.path } : {}) })),
       fields: [],
-      archived: false,
+      archived: i.archived ?? false,
     };
   };
   const writes = () => seen.filter((s) => s.method !== "GET" && s.method !== "HEAD");
@@ -322,6 +332,11 @@ export async function startHomebox(): Promise<HomeboxStub> {
       };
       items.push(made);
       return made;
+    },
+    place: (name, parentId) => {
+      const made: Node = { id: randomUUID(), name, type: "location", children: [] };
+      (parentId ? (find(trees.get(COLLECTION_HOME)!, parentId)?.children ?? trees.get(COLLECTION_HOME)!) : trees.get(COLLECTION_HOME)!).push(made);
+      return made.id;
     },
     garage: trees.get(COLLECTION_HOME)![0].id,
     down: false,

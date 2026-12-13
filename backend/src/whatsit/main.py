@@ -19,6 +19,7 @@ from whatsit import (
     routes_connections,
     routes_documents,
     routes_drafts,
+    routes_find,
     routes_labels,
     routes_scan,
     routes_sessions,
@@ -147,6 +148,7 @@ def _include_routers(app: FastAPI, extra: Sequence[APIRouter]) -> None:
     app.include_router(routes_labels.router)
     app.include_router(routes_documents.router)
     app.include_router(routes_scan.router)
+    app.include_router(routes_find.router)
     for router in extra:
         app.include_router(router)
 
@@ -212,6 +214,7 @@ def create_app(
     app.state.data_dir = data_dir
     app.state.oidc_tests = {}
     app.state.activation_lock = asyncio.Lock()
+    app.state.finding = set()  # people with a find under way: one at a time
     app.add_middleware(SessionMiddleware)
     install_error_handlers(app)
     build_stack = app.build_middleware_stack

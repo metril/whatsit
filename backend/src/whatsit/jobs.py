@@ -269,11 +269,40 @@ class Jobs:
         try:
             self._state.ai.provider()
         except Paused:
-            return Pause("ai_off", self._message("ai_off", values))
+            return Pause("ai_off", self.message("ai_off", values))
         g = self._gate
-        return None if g is None else Pause(g.reason, self._message(g.reason, values))  # type: ignore[arg-type]
+        return None if g is None else Pause(g.reason, self.message(g.reason, values))  # type: ignore[arg-type]
 
-    def _message(self, reason: str, values) -> str:
+    def find_gate(self) -> Pause | None:
+        """What stops Find: only a pause that will still hold. Others get one try."""
+        pause = self.gate()
+        if pause is None or pause.reason in ("unreachable", "no_credit"):
+            return None
+        if pause.reason == "busy":
+            g = self._gate
+            if g is not None and g.until is not None and self._clock() >= g.until:
+                return None
+        return pause
+
+    def answered(self) -> None:
+        """A call outside the queue got through: trouble reaching or paying the service is over."""
+        if self._gate is not None:
+            self._contact(rejected=False)
+            if self._gate and self._gate.reason == "limit":
+                self._gate = None  # a call settled: money may be free again
+
+    def paused_outside(self, reason: str) -> None:
+        """A call outside the queue found the spending limit or a missing price: close the gate as
+        a job would, so the page and the queue agree."""
+        now = self._clock()
+        if reason == "limit":
+            end = datetime(now.year + now.month // 12, now.month % 12 + 1, 1, tzinfo=UTC)
+            self._close("limit", end, self._fp())
+        elif reason == "no_price":
+            self._close("no_price", None, self._fp())
+
+    def message(self, reason: str, values=None) -> str:
+        values = values or self._state.settings.get()
         service = NAMES.get(values.ai_provider or "", "The AI service")
         service = service[0].upper() + service[1:]
         compat = values.ai_provider == "openai_compat"

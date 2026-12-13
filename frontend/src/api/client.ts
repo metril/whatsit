@@ -11,6 +11,7 @@ import type {
   Draft,
   DraftEdit,
   DraftsOut,
+  Found,
   Group,
   Label,
   LabelsOut,
@@ -201,6 +202,8 @@ export const api = {
   undo: (id: string, revision: number, anyway = false) => request<Draft>("POST", `/drafts/${enc(id)}/undo`, anyway ? { revision, anyway } : { revision }),
   scan: async (cid: string, blob: Blob) =>
     request<Scan>("POST", `/collections/${enc(cid)}/scan`, undefined, { raw: { bytes: await blob.arrayBuffer(), type: blob.type || "image/jpeg" }, timeoutMs: limits.photoBaseMs }),
+  find: async (cid: string, blob: Blob, signal?: AbortSignal) =>
+    request<Found>("POST", `/collections/${enc(cid)}/find`, undefined, { raw: { bytes: await blob.arrayBuffer(), type: blob.type || "image/jpeg" }, timeoutMs: 95_000, signal }),
   labels: (sid: string) => request<LabelsOut>("GET", `/sessions/${enc(sid)}/labels`),
   makeLabels: (sid: string) => request<LabelsOut>("POST", `/sessions/${enc(sid)}/labels`),
   adjustLabel: (id: string, revision: number, words: string) => request<Label>("POST", `/labels/${enc(id)}/adjust`, { revision, words }),

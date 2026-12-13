@@ -282,6 +282,7 @@ CASES = {
     ),
     ("GET", "/api/v1/sessions/{sid}/items"): lambda i: dict(params={"q": "x"}),
     ("POST", "/api/v1/collections/{cid}/scan"): lambda i: dict(content=jpeg()),
+    ("POST", "/api/v1/collections/{cid}/find"): lambda i: dict(content=jpeg()),
     ("GET", "/api/v1/sessions/{sid}/labels"): lambda i: {},
     ("POST", "/api/v1/sessions/{sid}/labels"): lambda i: dict(json={}),
     ("POST", "/api/v1/labels/{lid}/adjust"): lambda i: dict(json={"revision": 1, "words": "x"}),

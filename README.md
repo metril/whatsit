@@ -161,6 +161,16 @@ value is left alone unless you tick **Replace** beside it. Unmatched lines are i
 Approve again, or Try again after Homebox was away, never makes a second link. Pausing AI pauses
 matching only.
 
+**Find.** **Find** in the menu takes or picks one photo of something you own and says where it is kept
+in Homebox. The photo goes to the AI service once, to be described; whatsit then searches Homebox for
+the words it described (the name, maker, model and any text it could read), and AI ranks the few
+items that turn up. Archived items are left out. Each match shows its place, with the item it sits
+in if there is one, and a link to it in Homebox. What AI sees is the photo (upright, with its EXIF
+dropped) and, for the ranking, each candidate's name, maker, model and the first 200 characters of its
+description; it is never sent a place, a Homebox id or any key. Nothing is kept: the photo is read
+into memory and dropped, only the AI spending is recorded, and Find never writes to Homebox. It
+needs a connection and is held while AI is off or its monthly limit is reached.
+
 **Auto-save and undo.** **Auto-save** on the sheet asks first, then saves sure items by themselves,
 under your Homebox key, as they are read. Only items read after you switch it on and that nobody has
 touched are saved; the rest wait for you. The sheet lists them under **Auto-saved**, each with
