@@ -285,6 +285,8 @@ export interface Draft {
   notes: string;
   /** Custom Homebox fields: name to value. Added when approved, never overwriting. */
   custom: Record<string, string>;
+  /** Names the last edit left out because Settings no longer has them. */
+  dropped_custom: string[];
   photo_id: string | null;
   /** left, top, width, height, each 0 to 1 of the whole photo */
   box: [number, number, number, number] | null;

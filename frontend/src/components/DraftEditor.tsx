@@ -187,8 +187,7 @@ export function DraftEditor({
         took(made);
         settle(all);
         // A field the admin has since removed is left out by the server: say so.
-        const left = body.custom && Object.keys(body.custom).some((k) => !(k in (made.custom ?? {})));
-        setNote(left ? "A custom field that was removed in Settings was left out." : null);
+        setNote(made.dropped_custom?.length ? "A custom field that was removed in Settings was left out." : null);
         setProblem(null);
         return true;
       } catch (e) {

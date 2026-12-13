@@ -1,4 +1,5 @@
 import json
+import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
@@ -26,6 +27,7 @@ from whatsit.schemas import (
 from whatsit.sessions import NOT_FOUND, DraftRow, find_draft, require_draft, require_session
 from whatsit.spending import stamp
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1")
 
 
@@ -54,17 +56,25 @@ async def _picked(
     return picked
 
 
-def _custom(request: Request, given: dict[str, str] | None) -> dict[str, str] | None:
-    """Only names the admin configured, spelled as configured. A name since removed is dropped."""
+def _custom(
+    request: Request, given: dict[str, str] | None
+) -> tuple[dict[str, str] | None, list[str]]:
+    """Only names the admin configured, spelled as configured, and the names dropped because the
+    admin has since removed them. A name since removed is dropped."""
     if given is None:
-        return None
+        return None, []
     rules = FieldRules.model_validate(request.app.state.settings.get().field_rules)
     names = {r.name.casefold(): r.name for r in rules.custom}
     out: dict[str, str] = {}
+    dropped: list[str] = []
     for name, value in given.items():
         if (known := names.get(" ".join(name.split()).casefold())) is not None:
             out[known] = value.strip()
-    return out
+        else:
+            dropped.append(name)
+    if dropped:
+        log.info("dropped %d removed custom field(s)", len(dropped))
+    return out, dropped
 
 
 @router.get("/custom-fields")
@@ -80,6 +90,7 @@ async def patch_draft(did: UUID, body: DraftEdit, request: Request, user: Curren
     tags = (
         await _picked(request, user, draft, body.tags) if "tags" in body.model_fields_set else None
     )
+    custom, dropped = _custom(request, body.custom)
     made = await drafts.edit(
         request.app.state.db,
         draft,
@@ -87,11 +98,11 @@ async def patch_draft(did: UUID, body: DraftEdit, request: Request, user: Curren
         user,
         tags=tags,
         homebox_url=_link(request),
-        custom=_custom(request, body.custom),
+        custom=custom,
     )
     if checker := getattr(request.app.state, "checker", None):
         checker.wake()
-    return made
+    return made.model_copy(update={"dropped_custom": dropped})
 
 
 @router.post("/drafts/{did}/approve")

@@ -595,6 +595,7 @@ class Draft(BaseModel):
     can_undo: bool
     auto: bool
     codes: list[str]
+    dropped_custom: list[str] = []  # names left out of the last edit: no longer configured
 
 
 class TargetIn(BaseModel):

@@ -120,11 +120,11 @@ async def _opening(state: Any, reads: Reads, question: str):
 
 
 async def first_step(
-    state: Any, user: User, reads: Reads, question: str, collection: str, text: str
+    state: Any, user: User, reads: Reads, question: str, collection: str, task_text: str
 ) -> Step:
-    """Only the first call of `ask`, with `text` as the editable words. Reads only; nothing kept."""
+    """Only the first call of `ask`, with `task_text` as the editable words. Reads only."""
     provider, question, ledger, places, tags, seen = await _opening(state, reads, question)
-    prompt = chat_prompt(question, [], ledger, places, tags, False, seen, collection, text)
+    prompt = chat_prompt(question, [], ledger, places, tags, False, seen, collection, task_text)
     got = await state.ai.generate(
         "chat", [], prompt, Step, person_id=user.id, group_id=None, provider=provider
     )

@@ -158,8 +158,7 @@ describe("Settings: try it", () => {
     const box = await prompts.findByLabelText("Prompt");
     await user.clear(box);
     await user.type(box, "Draft words");
-    expect(prompts.getByText("Runs the AI twice. Counts toward the monthly limit.")).toBeInTheDocument();
-    expect(prompts.getByText(/Nothing is saved to Homebox/)).toBeInTheDocument();
+    expect(prompts.getByText("Runs the AI twice and counts toward the monthly limit. Nothing is saved.")).toBeInTheDocument();
     await user.upload(prompts.getByLabelText("Photo"), new File(["abc"], "p.jpg", { type: "image/jpeg" }));
     expect(prompts.getByLabelText("Collection")).toHaveValue(HOME);
     await user.click(prompts.getByRole("button", { name: "Try it" }));
@@ -196,6 +195,12 @@ describe("Settings: try it", () => {
 });
 
 describe("Settings: try it picks real things", () => {
+  it("try it item picker has a legend", async () => {
+    const { prompts } = await open("Tidy an item");
+    expect(await prompts.findByRole("group", { name: "Item" })).toBeInTheDocument();
+    expect(prompts.getByRole("heading", { name: "Try your draft" })).toBeInTheDocument();
+  });
+
   it("an item is searched and chosen, not typed", async () => {
     const { p, user, prompts } = await open("Tidy an item");
     await user.click(await prompts.findByRole("button", { name: "Choose an item" }));
@@ -290,6 +295,25 @@ describe("review: custom fields", () => {
 });
 
 describe("review: custom fields for everyone", () => {
+  it("draft editor notes dropped custom field from the server", async () => {
+    const b = fakeBackend({ me: { state: "signed_in", user: member } });
+    b.settings.field_rules = { fields: {}, custom: [{ name: "Colour", rule: "x" }] };
+    const s = fakeDrafts();
+    s.configured = ["Colour"];
+    s.groups = { g1: groupAi("done") };
+    s.drafts = [draft("g1", "Lamp", { photo_id: photo(1).id, custom: { colour: "Red" } })]; // the server spells it as configured
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <DraftEditor draft={s.drafts[0]} photos={[photo(1)]} sessionId={SID} recent={[]} />
+      </QueryClientProvider>,
+    );
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Colour"), "x");
+    await user.tab();
+    await waitFor(() => expect(s.calls.some((c) => c.path.startsWith("patch"))).toBe(true));
+    expect(screen.queryByText(/removed in Settings was left out/)).not.toBeInTheDocument(); // a respelling is not a removal
+  });
+
   it("a member sees the configured rows, and a removed name is noted", async () => {
     const b = fakeBackend({ me: { state: "signed_in", user: member } });
     b.settings.field_rules = { fields: {}, custom: [{ name: "Colour", rule: "x" }] };

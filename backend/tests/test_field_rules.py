@@ -184,6 +184,19 @@ async def test_removed_custom_field_does_not_block_other_edits(hb):
     assert r.json()["notes"] == "still saves" and r.json()["custom"] == {}
 
 
+async def test_removed_custom_field_reported_and_logged(hb, caplog):
+    await hb.app.state.settings.update({"field_rules": RULES_ON})
+    _, _, _, did = await seed(hb)
+    assert (await patch(hb, did, custom={"Voltage": "18 V"})).status_code == 200
+    await hb.app.state.settings.update({"field_rules": None})
+    with caplog.at_level("INFO"):
+        r = await patch(hb, did, revision=2, custom={"Voltage": "secret-value"})
+    assert r.json()["dropped_custom"] == ["Voltage"]
+    ours = [m for m in caplog.messages if "removed custom field" in m]
+    assert ours == ["dropped 1 removed custom field(s)"]
+    assert "Voltage" not in caplog.text and "secret-value" not in caplog.text
+
+
 async def test_custom_field_names_for_everyone(hb, make_client):
     await hb.app.state.settings.update({"field_rules": RULES_ON})
     r = await hb.client.get("/api/v1/custom-fields")  # hb is not an admin
