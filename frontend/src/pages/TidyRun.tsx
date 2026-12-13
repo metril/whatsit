@@ -205,7 +205,8 @@ export function TidyRun({ admin = false }: { admin?: boolean }) {
   const client = useQueryClient();
   const q = useTidy(tidyId);
   const online = useOnline();
-  const pause = useAiStatus().data?.paused ?? null;
+  const waitingNow = (q.data?.items ?? []).some((i) => i.state === "queued" || i.state === "suggesting"); // learns of a pause that comes while waiting
+  const pause = useAiStatus(waitingNow).data?.paused ?? null;
   const [ticks, setTicks] = useState<Record<string, Ticks>>({});
   const head = useRef<HTMLHeadingElement>(null);
   const items = q.data?.items ?? [];

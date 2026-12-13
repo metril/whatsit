@@ -171,6 +171,20 @@ description; it is never sent a place, a Homebox id or any key. Nothing is kept:
 into memory and dropped, only the AI spending is recorded, and Find never writes to Homebox. It
 needs a connection and is held while AI is off or its monthly limit is reached.
 
+**Tidy.** **Tidy** in the menu suggests better names, descriptions, makers, models, notes, tags and
+(if you ask for them) places for items already in Homebox. Choose the whole collection, a place (with
+or without the places inside it) or a search; the items that need it most come first, up to 25 at a
+time. For each item AI is sent its name, description, maker, model, notes and tag names, the tags of
+the collection, and only if you ticked them, the item's main photo and the names of the places. It is
+never sent a Homebox id, serial number, price or key. You approve per field: every suggestion shows
+what is there now beside what is suggested, and nothing reaches Homebox until you tick it and press
+**Save ticked**. **Tick all sure** ticks only sure suggestions that fill an empty field, and sure
+existing tags; a replacement, a new tag and a move always need your own tick. A new tag is made in
+Homebox only when you tick it. If someone changes a field in Homebox after AI looked, that field
+can't be ticked. A save changes only what was ticked and keeps the rest of the item, including its
+place. **Undo** puts back the fields, takes off the tags the save added and moves the item back.
+It needs a connection and is held while AI is off or its monthly limit is reached.
+
 **Auto-save and undo.** **Auto-save** on the sheet asks first, then saves sure items by themselves,
 under your Homebox key, as they are read. Only items read after you switch it on and that nobody has
 touched are saved; the rest wait for you. The sheet lists them under **Auto-saved**, each with
