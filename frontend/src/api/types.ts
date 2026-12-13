@@ -254,6 +254,10 @@ export interface Draft {
   correcting: boolean;
   /** Saved by whatsit and nobody has changed the item since: it can still be taken back. */
   can_undo: boolean;
+  /** Saved by auto-save, not by a person's approval. */
+  auto: boolean;
+  /** The barcode and QR texts read from this item's photos, without repeats. */
+  codes: string[];
 }
 export interface ItemHit {
   id: string;
@@ -297,4 +301,17 @@ export interface DraftsOut {
 export interface MergeIn {
   keep: { id: string; revision: number };
   others: { id: string; revision: number }[];
+}
+
+/** What changed in Homebox after whatsit saved an item. */
+export interface UndoChange {
+  field: string;
+  saved: unknown;
+  now: unknown;
+}
+/** What a scanned label named: a place, an item, or neither. */
+export interface Scan {
+  codes: string[];
+  place: Place | null;
+  item: ItemHit | null;
 }

@@ -55,6 +55,7 @@ export function DraftEditor({
   draft,
   photos,
   sessionId,
+  collectionId,
   recent,
   stale,
   followId,
@@ -64,6 +65,7 @@ export function DraftEditor({
   draft: Draft;
   photos: Photo[];
   sessionId: string;
+  collectionId?: string;
   recent: string[];
   stale?: boolean;
   followId?: string;
@@ -382,7 +384,7 @@ export function DraftEditor({
         )}
         {!locked && !draft.target_id && state === "ready" && !picker && <Button data-opener="add" onClick={() => setPicker({ from: "add" })}>Add to an item in Homebox</Button>}
         {!locked && picker && (
-          <ItemPicker sessionId={sessionId} quantity={draft.quantity} suggested={picker.suggested} onPick={(item, add) => aim(item, add)} onClose={() => closePicker(picker.from)} />
+          <ItemPicker sessionId={sessionId} collectionId={collectionId} quantity={draft.quantity} suggested={picker.suggested} onPick={(item, add) => aim(item, add)} onClose={() => closePicker(picker.from)} />
         )}
         {state === "saved" && draft.homebox_url && (
           <a className="btn" href={draft.homebox_url} target="_blank" rel="noopener noreferrer">Open in Homebox</a>

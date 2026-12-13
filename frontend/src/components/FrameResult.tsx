@@ -65,6 +65,11 @@ export function StateMarks({ drafts }: { drafts: Draft[] }) {
             <Grease>{STATE_TEXT[st]}</Grease>
           </li>
         ))}
+        {drafts.some((d) => d.state === "saved" && d.auto) && (
+          <li data-state="auto">
+            <Grease>Auto-saved</Grease>
+          </li>
+        )}
       </ul>
       {drafts.filter((d) => d.state === "saved" && d.note).map((d) => (
         <p key={d.id} className="state-note">{d.note}</p>

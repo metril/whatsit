@@ -4,6 +4,7 @@ import type { ChangeEvent } from "react";
 import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, ApiError, loginUrl } from "../api/client.ts";
 import { useDrafts } from "../api/query.ts";
+import type { Scan } from "../api/types.ts";
 import { chooseCamera, chosenCamera } from "../capture/camera.ts";
 import type { Camera } from "../capture/camera.ts";
 import { newId, outbox } from "../capture/outbox.ts";
@@ -18,9 +19,10 @@ import { Dialog } from "../components/Dialog.tsx";
 import { Notice } from "../components/Notice.tsx";
 import { PlacePicker } from "../components/PlacePicker.tsx";
 import type { PickedPlace } from "../components/PlacePicker.tsx";
+import { ScanButton } from "../components/ScanButton.tsx";
 import { Tray } from "../components/Tray.tsx";
 import type { Frame, Safety } from "../components/Tray.tsx";
-import { showPath } from "../lib/places.ts";
+import { pathOf, showPath } from "../lib/places.ts";
 
 export interface ShootWho {
   id: number;
@@ -147,6 +149,12 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
     setHasGroup(false);
     remember({ collectionId, placeId: p?.id ?? null, placePath: p?.path ?? [] });
     setPicking(false);
+  }
+  async function scanned(scan: Scan) {
+    if (!scan.place || collectionId === null) throw new Error("That label is for an item, not a place.");
+    const tree = await api.places(collectionId).catch(() => []);
+    const path = pathOf(tree, scan.place.id);
+    pickPlace({ id: scan.place.id, path: path.length > 0 ? path : [scan.place.name] });
   }
   function pickCollection(id: string) {
     if (exposedRef.current) return setAfter(() => () => pickCollection(id)); // photos only in memory: wait, or save them
@@ -457,6 +465,7 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
         </button>
         <div className="shoot-tools">
           <Button variant="quiet" onClick={switchCamera}>{live ? "Use the phone's camera" : "Show camera here"}</Button>
+          {collectionId && <ScanButton collectionId={collectionId} label="Scan bin" takeStill={live ? cam.takeStill : undefined} onFound={scanned} />}
           <Button variant="quiet" onClick={() => libraryInput.current?.click()} unavailable={!ready}>Add photos</Button>
           {list && list.length > 1 && collectionId && (
             <Button variant="quiet" onClick={() => setChoosing(true)} aria-label="Change collection">

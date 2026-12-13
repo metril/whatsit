@@ -9,6 +9,8 @@ import type { Draft, Group, Photo, User } from "../api/types.ts";
 import { loadPrefs, savePrefs } from "../capture/shoot.ts";
 import { AiBanner } from "../components/AiBanner.tsx";
 import { DraftEditor } from "../components/DraftEditor.tsx";
+import { AutoSaveSwitch } from "../components/AutoSaveSwitch.tsx";
+import { AutoSavedList } from "../components/AutoSavedList.tsx";
 import { SaveBar } from "../components/SaveBar.tsx";
 import { MergeBar } from "../components/MergeBar.tsx";
 import { SureBar } from "../components/SureBar.tsx";
@@ -247,6 +249,9 @@ export function Sheet({ user }: { user: User }) {
     await api.saveSession(sessionId);
     refreshResults();
   }
+  async function setAutoSave(on: boolean) {
+    client.setQueryData(["session", sessionId], await api.setAutoSave(sessionId, on));
+  }
   async function approveSure() {
     try {
       return await api.approveSure(sessionId);
@@ -322,7 +327,7 @@ export function Sheet({ user }: { user: User }) {
     return (
       <div className="editors">
         {mine.map((d) => (
-          <DraftEditor key={d.id} draft={d} photos={g.photos.filter((p) => p.state === "ready" || p.id === d.photo_id)} sessionId={sessionId} recent={recentSizes(all, d.id)} stale={stale} followId={followId} onLost={onLost} guard={guard} />
+          <DraftEditor key={d.id} draft={d} photos={g.photos.filter((p) => p.state === "ready" || p.id === d.photo_id)} sessionId={sessionId} collectionId={session.collection.id} recent={recentSizes(all, d.id)} stale={stale} followId={followId} onLost={onLost} guard={guard} />
         ))}
       </div>
     );
@@ -342,6 +347,7 @@ export function Sheet({ user }: { user: User }) {
         <div className="row">
           <Link className="btn btn-primary" to={`/shoot/${session.id}`} onClick={addPhotos}>Add photos</Link>
           <Button busy={busy} onClick={() => void finish(!session.finished)}>{session.finished ? "Reopen" : "Finish"}</Button>
+          <AutoSaveSwitch auto={session.auto_save} onSet={setAutoSave} />
           {(groups.length > 1 || selecting) && <Button ref={selectButton} onClick={() => (selecting ? endSelecting() : setSelecting(true))}>{selecting ? "Stop selecting" : "Select"}</Button>}
         </div>
       </div>
@@ -414,6 +420,8 @@ export function Sheet({ user }: { user: User }) {
           )}
         </div>
       )}
+
+      <AutoSavedList drafts={all} onUndone={refreshResults} />
 
       {undo.length > 0 && (
         <div className="undo-bar" role="status">

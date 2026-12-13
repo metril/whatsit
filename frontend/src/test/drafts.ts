@@ -34,6 +34,8 @@ export function draft(group: string, name: string, over: Partial<Draft> = {}): D
     add_quantity: false,
     correcting: false,
     can_undo: false,
+    auto: false,
+    codes: [],
     ...over,
   };
 }
