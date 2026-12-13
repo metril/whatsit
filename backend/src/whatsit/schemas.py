@@ -112,13 +112,13 @@ def _one_line(value: str) -> str:
 
 
 def _rule_text(value: str) -> str:
-    from whatsit.compose import FENCE
+    from whatsit.compose import mentions_fence
 
     _encodable(value)
     text = _one_line(value)
     if len(text) > RULE_CHARS:
         raise ValueError(f"must be at most {RULE_CHARS} characters")
-    if FENCE.casefold() in text.casefold():
+    if mentions_fence(text):
         raise ValueError("must not contain the fixed sentence of the prompt")
     return text
 
@@ -970,3 +970,14 @@ class PromptVersionOut(BaseModel):
     text: str
     created_at: str
     user_id: int | None
+
+
+class PromptIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    text: str
+    version: int
+
+
+class VersionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    version: int

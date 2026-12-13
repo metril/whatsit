@@ -10,7 +10,7 @@ import unicodedata
 from dataclasses import dataclass
 
 from whatsit.chat import prompt as chat
-from whatsit.compose import FENCE, compose, custom_block, rules_block
+from whatsit.compose import FENCE, compose, custom_block, mentions_fence, rules_block
 from whatsit.db import Database, utcnow
 from whatsit.documents import prompt as documents
 from whatsit.errors import ApiError
@@ -165,7 +165,7 @@ class PromptStore:
             raise ApiError(
                 422, "prompt_blank", "A prompt can't be empty. Use Reset to default instead."
             )
-        if FENCE.casefold() in " ".join(text.casefold().split()):
+        if mentions_fence(text):
             raise ApiError(
                 422,
                 "prompt_fence",

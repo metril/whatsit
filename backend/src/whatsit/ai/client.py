@@ -76,6 +76,13 @@ class Ai:
         self._provider_for = provider_for
         self._prompts = prompts  # None: the defaults in code
 
+    @property
+    def prompts(self) -> "PromptStore":
+        """The store the settings screen edits."""
+        if self._prompts is None:
+            raise RuntimeError("no prompt store")
+        return self._prompts
+
     def field_rules(self) -> "FieldRules":
         """What the admin says about each field, now."""
         from whatsit.schemas import FieldRules

@@ -56,7 +56,7 @@ NO_NEW_TAGS = "new_tags: always []."
 SENDS = [
     "Your photos, made smaller, with no camera or place details.",
     "The names of your Homebox tags, if you leave that switched on in Settings.",
-    "The instructions for reading them.",
+    "The instructions for reading them, with any changes an admin has made to them in Settings.",
     "Barcode numbers, only if you leave the lookup switched on in Settings: Homebox asks public "
     "product databases about them.",
     "When you correct an item: your words and the item as it stands now, as text.",

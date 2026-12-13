@@ -22,6 +22,7 @@ from whatsit import (
     routes_drafts,
     routes_find,
     routes_labels,
+    routes_prompts,
     routes_scan,
     routes_sessions,
     routes_settings,
@@ -144,6 +145,7 @@ def _include_routers(app: FastAPI, extra: Sequence[APIRouter]) -> None:
     """The one place feature routers are added; it must run before the catch-alls below."""
     app.include_router(auth.router)
     app.include_router(routes_settings.router)
+    app.include_router(routes_prompts.router)
     app.include_router(routes_connections.router)
     app.include_router(routes_collections.router)
     app.include_router(routes_sessions.router)

@@ -1,0 +1,160 @@
+import logging
+
+import pytest
+from conftest import login_as
+
+from whatsit.compose import FENCE
+from whatsit.recognise import SENDS
+
+BASE = "/api/v1/settings/prompts"
+NAMES = ["recognise", "correct", "label", "match", "find_look", "find_rank", "tidy", "chat"]
+
+
+@pytest.fixture
+async def admin(make_client):
+    app, c = await make_client()
+    await login_as(c, admin=True)
+    return app, c
+
+
+def code(r):
+    return r.status_code, r.json()["error"]["code"]
+
+
+async def test_every_prompt_route_requires_admin(make_client):
+    _, c = await make_client()
+    routes = [
+        ("GET", BASE, {}),
+        ("PUT", f"{BASE}/chat", {"text": "x", "version": 0}),
+        ("POST", f"{BASE}/chat/reset", {"version": 0}),
+        ("POST", f"{BASE}/chat/restore/1", {"version": 0}),
+        ("POST", f"{BASE}/chat/keep", {"version": 0}),
+        ("GET", f"{BASE}/chat/history", {}),
+    ]
+    for method, path, body in routes:
+        assert (await c.request(method, path, json=body)).status_code == 401
+    await login_as(c, admin=False)
+    for method, path, body in routes:
+        r = await c.request(method, path, json=body)
+        assert code(r) == (403, "admin_required"), path
+    assert (await c.get(BASE)).text.count("sekret") == 0
+
+
+async def test_list_has_eight_with_fixed_text(admin):
+    _, c = admin
+    body = (await c.get(BASE)).json()
+    assert [p["name"] for p in body] == NAMES
+    for p in body:
+        assert p["fixed"].strip() and p["text"] == p["default"]
+        assert (p["edited"], p["version"]) == (False, 0)
+
+
+async def test_put_blank_422_prompt_blank(admin):
+    _, c = admin
+    r = await c.put(f"{BASE}/chat", json={"text": " \n\t ", "version": 0})
+    assert code(r) == (422, "prompt_blank")
+
+
+async def test_put_4001_422(admin):
+    _, c = admin
+    r = await c.put(f"{BASE}/chat", json={"text": "x" * 4001, "version": 0})
+    assert r.status_code == 422
+    r = await c.put(f"{BASE}/chat", json={"text": "x" * 4000, "version": 0})
+    assert r.status_code == 200
+
+
+async def test_stale_version_refused(admin):
+    _, c = admin
+    assert (await c.put(f"{BASE}/chat", json={"text": "one", "version": 0})).status_code == 200
+    r = await c.put(f"{BASE}/chat", json={"text": "two", "version": 0})
+    assert code(r) == (409, "prompt_changed")
+    for path in ("reset", "keep", "restore/1"):
+        r = await c.post(f"{BASE}/chat/{path}", json={"version": 0})
+        assert code(r) == (409, "prompt_changed"), path
+    assert (await c.get(BASE)).json()[-1]["text"] == "one"
+
+
+async def test_reset_restore_keep_round_trip(admin):
+    _, c = admin
+    v1 = (await c.put(f"{BASE}/chat", json={"text": "one", "version": 0})).json()
+    assert (v1["edited"], v1["version"]) == (True, 1)
+    v2 = (await c.put(f"{BASE}/chat", json={"text": "two", "version": 1})).json()
+    hist = (await c.get(f"{BASE}/chat/history")).json()
+    assert [h["text"] for h in hist] == ["two", "one"]
+    reset = (await c.post(f"{BASE}/chat/reset", json={"version": v2["version"]})).json()
+    assert (reset["edited"], reset["text"] == reset["default"]) == (False, True)
+    back = (
+        await c.post(f"{BASE}/chat/restore/{hist[1]['id']}", json={"version": reset["version"]})
+    ).json()
+    assert (back["text"], back["edited"]) == ("one", True)
+    kept = (await c.post(f"{BASE}/chat/keep", json={"version": back["version"]})).json()
+    assert kept["text"] == "one" and kept["version"] == back["version"] + 1
+    assert len((await c.get(f"{BASE}/chat/history")).json()) == 3
+
+
+async def test_restore_other_tasks_version_404(admin):
+    _, c = admin
+    await c.put(f"{BASE}/chat", json={"text": "one", "version": 0})
+    vid = (await c.get(f"{BASE}/chat/history")).json()[0]["id"]
+    r = await c.post(f"{BASE}/tidy/restore/{vid}", json={"version": 0})
+    assert code(r) == (404, "prompt_version")
+
+
+async def test_unknown_name_404(admin):
+    _, c = admin
+    for method, path, body in (
+        ("PUT", f"{BASE}/nope", {"text": "x", "version": 0}),
+        ("POST", f"{BASE}/nope/reset", {"version": 0}),
+        ("POST", f"{BASE}/nope/restore/1", {"version": 0}),
+        ("POST", f"{BASE}/nope/keep", {"version": 0}),
+        ("GET", f"{BASE}/nope/history", None),
+    ):
+        r = await c.request(method, path, json=body)
+        assert r.status_code == 404, path
+        assert r.json()["error"]["code"]
+
+
+async def test_prompt_text_never_logged(admin, caplog):
+    _, c = admin
+    caplog.set_level(logging.INFO)  # DEBUG is the sqlite driver echoing its own SQL
+    secret = "zebra-mango-9137"
+    await c.put(f"{BASE}/chat", json={"text": secret, "version": 0})
+    await c.put(f"{BASE}/chat", json={"text": secret, "version": 0})  # stale
+    await c.put(f"{BASE}/chat", json={"text": "x" * 4001 + secret, "version": 1})
+    await c.get(f"{BASE}/chat/history")
+    assert secret not in caplog.text
+
+
+async def test_sends_mentions_admin_changes():
+    line = [s for s in SENDS if "instructions" in s]
+    assert line and "admin" in line[0] and "changes" in line[0]
+
+
+async def test_saved_text_is_cleaned_and_member_name_not_leaked(admin):
+    _, c = admin
+    r = await c.put(f"{BASE}/chat", json={"text": "a​b", "version": 0})
+    assert r.json()["text"] == "ab"
+    hist = (await c.get(f"{BASE}/chat/history")).json()
+    assert set(hist[0]) == {"id", "text", "created_at", "user_id"}
+
+
+@pytest.mark.parametrize(
+    "disguise",
+    [
+        lambda s: s.replace("e", "ｅ").replace("a", "ａ"),  # fullwidth letters
+        lambda s: s.replace("'", "’"),  # curly apostrophe
+        lambda s: "".join(ch + "́" if ch == "e" else ch for ch in s),  # combining marks
+        lambda s: s.replace(" ", "  "),
+        lambda s: s.replace(",", "").replace(";", ""),
+    ],
+    ids=["fullwidth", "curly", "combining", "spaces", "punctuation"],
+)
+async def test_fence_disguises_refused(admin, disguise):
+    _, c = admin
+    r = await c.put(f"{BASE}/chat", json={"text": "Hi. " + disguise(FENCE), "version": 0})
+    assert code(r) == (422, "prompt_fence")
+    r = await c.put(
+        "/api/v1/settings",
+        json={"field_rules": {"fields": {"name": disguise(FENCE)}, "custom": []}},
+    )
+    assert r.status_code == 422
