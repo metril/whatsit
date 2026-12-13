@@ -101,6 +101,22 @@ instead of making a second one, and removes it once the item is complete. If Hom
 unreachable, saving tries again by itself, and an item that can't be saved says why and can be
 tried again.
 
+**Sure items.** After it is read, each item is checked against Homebox (by serial, model and
+name) and against the rest of the sheet. An item the AI was sure of, with a name, no size to
+settle, no new tag, no possible duplicate and no item it is aimed at, is marked **Sure**. **Approve N
+sure** approves exactly those and says how many still need a look; it saves nothing, and the
+server checks again when it is pressed and again when saving.
+
+**Duplicates and new tags.** An item that may already be in Homebox says why (same serial, same
+model, similar name) and offers **Add photos to it** or **It's different**. A tag the AI proposes
+that Homebox lacks shows as a dashed **new** chip you can remove; it is made once, when the item
+is saved.
+
+**Adding to an item that is already there.** **Add photos to it** (or **Add to an item in
+Homebox**) aims the item at one in Homebox. Saving then adds the crop and photos to that item
+without changing its main picture, and, if you ticked it, adds the quantity. Nothing else about the
+item changes. It can be changed back to a new item until saving starts.
+
 - **What is sent.** Only the photos, made smaller and with no camera or place details, the names
   of your Homebox tags (if you leave that on in Settings) and the instructions for reading them.
   Never place names, the collection's name, people's names, Homebox ids or keys. The same list is

@@ -29,6 +29,8 @@ export interface Env {
   logs: () => Promise<string>;
   setupCode: () => Promise<string>;
   restart: (afterStop?: () => void) => Promise<void>;
+  /** The save steps of a draft as the app's database holds them, for a failure report. */
+  saveSteps: (draftId: string) => Promise<string>;
   /** The test saves items to the stub Homebox, so its writes are expected; every other test fails on one. */
   allowSaves: () => void;
 }
@@ -131,6 +133,10 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox }>({
           const match = /Setup code: (\S+)/.exec(await logs());
           if (!match) throw new Error("no setup code in the container log");
           return match[1];
+        },
+        saveSteps: async (draftId) => {
+          const code = "import sqlite3,sys,json;c=sqlite3.connect('file:/data/whatsit.db?mode=ro',uri=True);print(json.dumps([dict(zip(['step','homebox_id','marker','outcome','attempts'],r)) for r in c.execute('select step,homebox_id,marker,outcome,attempts from save_steps where draft_id=? order by step',(sys.argv[1],))]))";
+          return (await docker("exec", name, "python", "-I", "-c", code, draftId)).stdout.trim();
         },
         restart: async (afterStop) => {
           await docker("stop", "--time", "2", name); // returns once the container has exited
