@@ -1,7 +1,7 @@
 import asyncio
 
 import pytest
-from conftest import new_client
+from conftest import layout, new_client
 
 from whatsit import cli, session
 from whatsit.main import create_app
@@ -18,7 +18,7 @@ async def test_reset_auth_returns_to_setup_and_keeps_tokens(activate, idp, data_
     assert await asyncio.to_thread(cli.main, ["reset-auth", "--data-dir", str(data_dir)]) == 0
     assert "restart" in capsys.readouterr().out.lower()
 
-    app2 = create_app(data_dir=data_dir, static_dir=None)
+    app2 = create_app(**layout(data_dir), static_dir=None)
     async with app2.router.lifespan_context(app2):
         values = app2.state.settings.get()
         assert not values.oidc_active and values.session_secret != old_secret
@@ -47,6 +47,20 @@ def test_serve_passes_options_to_uvicorn(tmp_path, monkeypatch):
     cli.main(["serve", "--data-dir", str(tmp_path), "--port", "9001"])
     assert (seen["host"], seen["port"]) == ("0.0.0.0", 9001)
     assert seen["app"].state.data_dir == tmp_path
+
+
+def test_serve_takes_photos_and_cache_dirs(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(cli.uvicorn, "run", lambda app, **kw: seen.update(app=app))
+    cli.main(
+        ["serve", "--data-dir", str(tmp_path / "d"), "--photos-dir", str(tmp_path / "p"),
+         "--cache-dir", str(tmp_path / "c")]
+    )  # fmt: skip
+    state = seen["app"].state
+    assert (state.data_dir, state.photos_dir, state.cache_dir) == (
+        tmp_path / "d", tmp_path / "p", tmp_path / "c")  # fmt: skip
+    args = cli.parse_args(["serve"])
+    assert (str(args.photos_dir), str(args.cache_dir)) == ("/photos", "/cache")
 
 
 def test_defaults_to_data_dir():

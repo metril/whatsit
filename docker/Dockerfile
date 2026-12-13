@@ -35,8 +35,8 @@ ENV PYTHONUNBUFFERED=1 \
     PATH=/opt/venv/bin:$PATH
 
 RUN useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin app \
-    && mkdir /data \
-    && chown app:app /data
+    && mkdir /data /photos /cache \
+    && chown app:app /data /photos /cache
 
 COPY --from=backend /opt/venv /opt/venv
 COPY --from=frontend /fe/dist /app/static
@@ -54,7 +54,8 @@ RUN if [ -n "$VERSION" ]; then printf '%s\n' "$VERSION" > /app/VERSION; fi
 
 USER app
 WORKDIR /data
-VOLUME /data
+# Three mounts, one per kind of data, so each can sit on a dataset tuned for it.
+VOLUME /data /photos /cache
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \

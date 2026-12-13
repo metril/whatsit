@@ -67,7 +67,10 @@ def sha(data: bytes) -> str:
 
 def files(app, suffix=""):
     return sorted(
-        p for p in (app.state.photos.root).rglob("*") if p.is_file() and p.name.endswith(suffix)
+        p
+        for root in (app.state.photos.root, app.state.photos.cache)
+        for p in root.rglob("*")
+        if p.is_file() and p.name.endswith(suffix)
     )
 
 

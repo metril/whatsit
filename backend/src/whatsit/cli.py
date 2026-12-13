@@ -14,6 +14,8 @@ from whatsit.secretbox import SecretBox
 from whatsit.settings import SettingsStore
 
 DEFAULT_DATA_DIR = Path("/data")
+DEFAULT_PHOTOS_DIR = Path("/photos")
+DEFAULT_CACHE_DIR = Path("/cache")
 
 
 async def reset_auth(data_dir: Path) -> None:
@@ -66,6 +68,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     check.add_argument("--yes", action="store_true", help="do not ask before spending")
     for p in (serve, reset, check):
         p.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
+    serve.add_argument("--photos-dir", type=Path, default=DEFAULT_PHOTOS_DIR)
+    serve.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR)
     return parser.parse_args(argv)
 
 
@@ -87,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     uvicorn.run(
-        create_app(data_dir=args.data_dir),
+        create_app(data_dir=args.data_dir, photos_dir=args.photos_dir, cache_dir=args.cache_dir),
         host=args.host,
         port=args.port,
         log_config=log_config(),

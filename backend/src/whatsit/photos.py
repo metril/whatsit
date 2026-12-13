@@ -10,8 +10,10 @@ earlier step leaves only things that are harmless and that a retry from the phon
 """
 
 import asyncio
+import contextlib
 import errno
 import hashlib
+import io
 import logging
 import os
 import secrets
@@ -23,6 +25,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
 from uuid import UUID
+
+from PIL import Image
 
 from whatsit.db import Database, utcnow
 from whatsit.errors import ApiError
@@ -153,14 +157,16 @@ def _checked_and_synced(path: Path, size: int, digest: str) -> bool:
 
 
 class PhotoStore:
-    """Files in `<root>/<session>/`: `<photo>.orig`, `.view.jpg` and `.thumb.jpg`.
+    """Originals in `<root>/<session>/<photo>.orig`; the pictures made from them, which can always
+    be made again, in `<cache>/<session>/<photo>.view.jpg` and `.thumb.jpg`.
 
-    Temporary files live beside them, never in /tmp, so a rename stays on one filesystem.
+    Temporary files live beside their target, never in /tmp, so a rename stays on one filesystem.
     """
 
-    def __init__(self, db: Database, root: Path) -> None:
+    def __init__(self, db: Database, root: Path, cache: Path | None = None) -> None:
         self._db = db
         self.root = root
+        self.cache = cache if cache is not None else root.parent / "cache"
         self._io = ThreadPoolExecutor(4, thread_name_prefix="whatsit-io")
         self._locks: dict[str, list[Any]] = {}  # photo id -> [lock, users]: one writer per photo
         self._settling: set[asyncio.Task[Any]] = set()
@@ -172,7 +178,8 @@ class PhotoStore:
 
     def path(self, row: PhotoRef, kind: Kind) -> Path:
         # Only canonical UUIDs reach a path: anything else raises here.
-        return self.root / str(UUID(row.session_id)) / (str(UUID(row.id)) + _SUFFIX[kind])
+        base = self.root if kind == "orig" else self.cache
+        return base / str(UUID(row.session_id)) / (str(UUID(row.id)) + _SUFFIX[kind])
 
     async def thread[T](self, fn: Callable[..., T], *args: Any) -> T:
         """Run blocking work on a writer thread. A cancel is held back until the work is done, so
@@ -241,7 +248,25 @@ class PhotoStore:
                     seen.add(key)
                     if key not in known:
                         orphans += 1
+        self.sweep_cache(parts=True)
         return parts, orphans, len(known - seen)
+
+    def sweep_cache(self, parts: bool = False) -> None:
+        """Drop what the cache holds for photos with no original: pictures of removed photos and
+        folders left empty (at start-up also unfinished temporaries, which nothing is writing
+        yet). Never touches an original."""
+        self.cache.mkdir(parents=True, exist_ok=True)
+        for folder in self.cache.iterdir():
+            if not folder.is_dir():
+                continue
+            home = self.root / folder.name
+            for entry in folder.iterdir():
+                name = entry.name
+                stem = name.split(".", 1)[0]
+                if (parts and name.endswith(".part")) or not (home / f"{stem}.orig").exists():
+                    entry.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                folder.rmdir()  # only when empty
 
     # -- keeping a photo --------------------------------------------------------------------
 
@@ -402,6 +427,7 @@ class PhotoStore:
 
     async def finish_purges(self, rows: list[PhotoRef] | None = None) -> None:
         """Delete the files of photos already marked as removed."""
+        full = rows is None
         if rows is None:
             found = await self._db.fetchall(
                 "SELECT id, session_id FROM photos WHERE purged_at IS NOT NULL"
@@ -409,9 +435,45 @@ class PhotoStore:
             rows = [_Ref(r["id"], r["session_id"]) for r in found]
         paths = [self.path(r, kind) for r in rows for kind in _SUFFIX]
         await self.thread(_unlink_all, paths)
+        if full:
+            await self.thread(self.sweep_cache)
 
-    async def read_picture(self, row: PhotoRef, kind: Kind) -> bytes | None:
-        return await self.thread(_read, self.path(row, kind))
+    async def read_picture(
+        self, row: PhotoRef, kind: Kind, *, rebuild: bool = True
+    ) -> bytes | None:
+        """The picture, made again from the original when it is missing, empty or torn (the cache
+        may lose its latest writes in a crash). None when there is no usable original."""
+        path = self.path(row, kind)
+        data = await self.thread(_read, path)
+        if _sound(data) or not rebuild:
+            return data if _sound(data) else None
+        async with self._lock(row.id):  # one rebuild per photo: later readers find it made
+            data = await self.thread(_read, path)
+            if _sound(data):
+                return data
+            if not await self.thread(self._rebuild, row):
+                return None
+            data = await self.thread(_read, path)
+        return data if _sound(data) else None
+
+    def _rebuild(self, row: PhotoRef) -> bool:
+        from whatsit import pictures  # late: pictures needs this module
+
+        orig = self.path(row, "orig")
+        if not orig.exists():
+            return False
+        view, thumb = self.path(row, "view"), self.path(row, "thumb")
+        for target in (view, thumb):
+            target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            made = pictures.make_pictures(orig, view, thumb)
+        except OSError:
+            log.warning("could not make pictures again for photo %s", row.id, exc_info=True)
+            return False
+        if made is None:
+            return False
+        log.warning("pictures of photo %s were missing or damaged; made again", row.id)
+        return True
 
 
 @dataclass(frozen=True)
@@ -423,6 +485,17 @@ class _Ref:
 def _unlink_all(paths: list[Path]) -> None:
     for path in paths:
         path.unlink(missing_ok=True)
+
+
+def _sound(data: bytes | None) -> bool:
+    """A whole JPEG: a torn or zero-length file (from a crash) is not, so it is made again."""
+    if not data or len(data) < 4 or data[:2] != b"\xff\xd8" or data[-2:] != b"\xff\xd9":
+        return False
+    try:
+        with Image.open(io.BytesIO(data), formats=("JPEG",)) as im:
+            return im.width > 0 and im.height > 0
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _read(path: Path) -> bytes | None:

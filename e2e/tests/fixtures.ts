@@ -122,7 +122,7 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox; realLa
   env: async ({}, use, testInfo) => {
     const id = randomBytes(5).toString("hex");
     const name = `whatsit-e2e-${id}`;
-    const volume = `whatsit-e2e-${id}`;
+    const volumes = ["data", "photos", "cache"].map((kind) => `whatsit-e2e-${id}-${kind}`);
     const stubs: Stub[] = [];
     const port = await freePort();
     const url = `http://127.0.0.1:${port}`;
@@ -137,12 +137,13 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox; realLa
       stubs.push(labelmaker);
       const oidc = await startOidc();
       stubs.push(oidc);
-      await docker("volume", "create", volume);
+      for (const volume of volumes) await docker("volume", "create", volume);
       // Host networking lets the container reach the loopback stubs and the browser reach the
       // app at the same address, which the sign-in redirect needs. The port is the app's own flag.
       await docker(
         "run", "-d", "--name", name, "--network", "host", "--read-only", "--tmpfs", "/tmp",
-        "--user", "1000:1000", "-v", `${volume}:/data`, IMAGE, "whatsit", "serve",
+        "--user", "1000:1000", "-v", `${volumes[0]}:/data`,
+        "-v", `${volumes[1]}:/photos`, "-v", `${volumes[2]}:/cache`, IMAGE, "whatsit", "serve",
         "--host", "127.0.0.1", "--port", String(port),
       );
       await waitHealthy(url);
@@ -193,7 +194,7 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox; realLa
       if (!prints) expect(labelmaker.prints, "whatsit printed without a test allowing it").toEqual([]);
     } finally {
       await docker("rm", "-f", name).catch(() => {});
-      await docker("volume", "rm", "-f", volume).catch(() => {});
+      await docker("volume", "rm", "-f", ...volumes).catch(() => {});
       await Promise.all(stubs.map((s) => s.close()));
     }
   },

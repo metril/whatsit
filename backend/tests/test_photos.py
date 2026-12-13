@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from conftest import session_cookie
+from conftest import layout, session_cookie
 from kill_child import IDS
 from pictures import jpeg
 from shoot import (
@@ -673,7 +673,7 @@ async def _setup(data_dir, sid, gid) -> str:
     from whatsit.pictures import PictureWorker
     from whatsit.users import LOCAL_ISSUER, upsert_user
 
-    app = create_app(data_dir=data_dir, static_dir=None)
+    app = create_app(**layout(data_dir), static_dir=None)
     # Only the server may work on the photos, so this setup must not make their pictures.
     with patch.object(PictureWorker, "start", AsyncMock()):
         async with app.router.lifespan_context(app):
@@ -701,6 +701,8 @@ async def _server(data_dir, script=None, ids=None, cookie=None):
     command = ["-m", "whatsit.cli"] if script is None else [str(script)]
     proc = await asyncio.create_subprocess_exec(
         sys.executable, *command, "serve", "--data-dir", str(data_dir),
+        "--photos-dir", str(data_dir.parent / "photos"),
+        "--cache-dir", str(data_dir.parent / "cache"),
         "--host", "127.0.0.1", "--port", "0",
         stderr=asyncio.subprocess.PIPE,
     )  # fmt: skip
@@ -878,13 +880,13 @@ async def test_a_real_sigterm_during_a_decode_puts_the_marker_back(data_dir):
         async with asyncio.timeout(60):
             while not (data_dir / f"started.{proc.pid}").exists():  # the decode has started
                 await asyncio.sleep(0.02)
-        assert (data_dir / "photos" / sid / f"{pid}.work").read_text() == "0"
+        assert (data_dir.parent / "photos" / sid / f"{pid}.work").read_text() == "0"
         assert await _stops_within(proc, 20)  # the process ends in the middle of the decode
     finally:
         if proc.returncode is None:
             proc.kill()
             await proc.wait()
-    assert not (data_dir / "photos" / sid / f"{pid}.work").exists()  # as before the start
+    assert not (data_dir.parent / "photos" / sid / f"{pid}.work").exists()  # as before the start
     assert _state(data_dir, pid) == "stored"
 
 
@@ -912,10 +914,7 @@ async def test_clean_restarts_during_a_decode_do_not_condemn_the_photo(
         await app.state.pictures.stop()
         if round_ < 2:
             app, _ = await make_client()
-    assert (
-        await _row(hb.app, pid) is not None
-        and _state(hb.app.state.photos.root.parent, pid) == "stored"
-    )
+    assert await _row(hb.app, pid) is not None and _state(hb.app.state.data_dir, pid) == "stored"
     gate.set()  # the old threads finish late and must leave their markers alone
     monkeypatch.undo()
     app, _ = await make_client()  # now the real decode

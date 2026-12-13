@@ -46,6 +46,7 @@ from whatsit.secretbox import SecretBox
 from whatsit.session import SessionMiddleware
 from whatsit.settings import SettingsStore
 from whatsit.spending import Spending
+from whatsit.storage import migrate_layout
 from whatsit.tidy.suggest import Tidier
 
 log = logging.getLogger(__name__)
@@ -164,6 +165,8 @@ def _include_routers(app: FastAPI, extra: Sequence[APIRouter]) -> None:
 
 def create_app(
     data_dir: Path = Path("/data"),
+    photos_dir: Path = Path("/photos"),
+    cache_dir: Path = Path("/cache"),
     static_dir: Path | None = DEFAULT_STATIC_DIR,
     extra_routers: Sequence[APIRouter] = (),
     print_mover_s: float | None = 5.0,
@@ -181,7 +184,8 @@ def create_app(
             app.state.box = box
             app.state.settings = await SettingsStore.load(db, box)
             app.state.memberships = Memberships(db, box, app.state.settings)
-            app.state.photos = PhotoStore(db, data_dir / "photos")
+            await asyncio.to_thread(migrate_layout, data_dir / "photos", photos_dir, cache_dir)
+            app.state.photos = PhotoStore(db, photos_dir, cache_dir)
             app.state.pictures = PictureWorker(db, app.state.photos)
             app.state.spending = Spending(db, app.state.settings)
             prompts = await PromptStore.load(db)
@@ -231,6 +235,8 @@ def create_app(
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.data_dir = data_dir
+    app.state.photos_dir = photos_dir
+    app.state.cache_dir = cache_dir
     app.state.oidc_tests = {}
     app.state.activation_lock = asyncio.Lock()
     app.state.finding = set()  # people with a find under way: one at a time

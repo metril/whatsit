@@ -17,6 +17,15 @@ from whatsit.users import LOCAL_ISSUER, upsert_user
 PUBLIC_URL = "https://whatsit.example.com"
 
 
+def layout(data_dir):
+    """The three folders beside each other: database, originals, pictures."""
+    return {
+        "data_dir": data_dir,
+        "photos_dir": data_dir.parent / "photos",
+        "cache_dir": data_dir.parent / "cache",
+    }
+
+
 @pytest.fixture
 def data_dir(tmp_path):
     d = tmp_path / "data"
@@ -78,7 +87,7 @@ async def make_client(data_dir):
 
     async def make(static_dir=None, routers=(), print_mover_s=None):
         app = create_app(
-            data_dir=data_dir,
+            **layout(data_dir),
             static_dir=static_dir,
             extra_routers=routers,
             print_mover_s=print_mover_s,

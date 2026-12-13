@@ -49,7 +49,12 @@ async def finish_reading(hb):
 
 
 def on_disk(hb, pid):
-    return [p for p in hb.app.state.photos.root.rglob(f"{pid}*") if p.is_file()]
+    return [
+        p
+        for root in (hb.app.state.photos.root, hb.app.state.photos.cache)
+        for p in root.rglob(f"{pid}*")
+        if p.is_file()
+    ]
 
 
 async def purged(hb, pid):

@@ -112,11 +112,18 @@ def _save(im: Image.Image, target: Path, quality: int) -> None:
     im.info = {}
     tmp = target.with_name(f"{target.name}.{secrets.token_hex(6)}.part")
     try:
-        with open(tmp, "wb") as f:
-            im.save(f, "JPEG", quality=quality, optimize=True)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, target)
+        for attempt in (1, 2):  # a clean-up may remove the empty folder just made
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with open(tmp, "wb") as f:
+                    im.save(f, "JPEG", quality=quality, optimize=True)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, target)
+                break
+            except FileNotFoundError:
+                if attempt == 2:
+                    raise
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -480,7 +487,7 @@ class PictureWorker:
         """The barcodes on the view, on a writer thread. Any trouble means none: the photo is
         ready either way."""
         try:
-            data = await self._store.read_picture(ref, "view")
+            data = await self._store.read_picture(ref, "view", rebuild=False)
             if data is None:
                 return []
             return [

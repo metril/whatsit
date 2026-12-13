@@ -1,7 +1,7 @@
 import logging
 import re
 
-from conftest import new_client, session_cookie
+from conftest import layout, new_client, session_cookie
 
 from whatsit import session
 
@@ -27,7 +27,7 @@ async def test_me_reports_setup_then_signed_in(make_client):
 async def test_setup_code_is_logged_in_the_documented_format(data_dir, caplog):
     from whatsit.main import create_app
 
-    app = create_app(data_dir=data_dir, static_dir=None)
+    app = create_app(**layout(data_dir), static_dir=None)
     with caplog.at_level(logging.INFO, logger="whatsit"):
         async with app.router.lifespan_context(app):
             code = app.state.setup.code
@@ -68,7 +68,7 @@ async def test_code_is_new_each_start(data_dir):
 
     codes = []
     for _ in range(2):
-        app = create_app(data_dir=data_dir, static_dir=None)
+        app = create_app(**layout(data_dir), static_dir=None)
         async with app.router.lifespan_context(app):
             codes.append(app.state.setup.code)
     assert codes[0] != codes[1]
