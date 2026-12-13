@@ -18,6 +18,7 @@ from whatsit.homebox_client import (
     HomeboxError,
     HomeboxForbidden,
     HomeboxNotFound,
+    HomeboxUnauthorized,
     HomeboxUnavailable,
 )
 from whatsit.recognise.rules import LIMITS, clean_text
@@ -266,10 +267,16 @@ class Tidier:
             lost = isinstance(exc, HomeboxForbidden) or (
                 isinstance(exc, ApiError) and exc.status == 404
             )
-            unreachable = isinstance(exc, HomeboxUnavailable) and exc.status is None
+            # Not this person's doing and bound to pass: an expired key (until they reconnect), a
+            # short outage, or Homebox out of reach. These wait and count no try.
+            waits = (
+                isinstance(exc, HomeboxUnauthorized)
+                or (isinstance(exc, ApiError) and exc.status in (409, 503))
+                or (isinstance(exc, HomeboxUnavailable) and exc.status in (None, 502, 503, 504))
+            )
             if lost:  # no longer this person's collection: never going to work
                 await self._release(tidy_item_id, now=True, problem=LOST)
-            elif unreachable:  # a wait, not a try
+            elif waits:
                 await self._release(tidy_item_id)
             else:  # answered, but not usably: three tries, like documents
                 await self._release(tidy_item_id, attempt=True, problem=UNREAD)

@@ -4,6 +4,7 @@ import ast
 import json
 from pathlib import Path
 
+import pytest
 from conftest import age_memberships
 from fake_ai import FindFake, said, tidy_reply
 from fake_homebox import new_id
@@ -11,7 +12,8 @@ from jobs_kit import jpeg
 from test_tidy_pick import put
 
 from whatsit.ai.types import AiError
-from whatsit.homebox_client import HomeboxUnavailable
+from whatsit.errors import ApiError
+from whatsit.homebox_client import HomeboxUnauthorized, HomeboxUnavailable
 from whatsit.schemas import TidyIn
 from whatsit.tidy.pick import start
 from whatsit.tidy.prompt import tidy_prompt
@@ -329,13 +331,25 @@ async def test_homebox_answering_badly_fails_after_three_tries(hb, monkeypatch):
     assert r["problem"] == "Homebox couldn't be read for this item. Try again."
 
 
-async def test_homebox_out_of_reach_waits_and_changes_nothing(hb, monkeypatch):
+@pytest.mark.parametrize(
+    "error",
+    [
+        HomeboxUnavailable("could not connect"),
+        HomeboxUnauthorized("Homebox no longer accepts the key."),
+        HomeboxUnavailable("Homebox answered HTTP 503.", status=503),
+        HomeboxUnavailable("Homebox answered HTTP 502.", status=502),
+        ApiError(409, "reconnect", "Connect Homebox again."),
+        ApiError(503, "homebox_unavailable", "Homebox can't be reached."),
+    ],
+    ids=["unreachable", "401", "503", "502", "reconnect", "unavailable"],
+)
+async def test_an_expired_key_or_outage_waits_and_changes_nothing(hb, monkeypatch, error):
     item = put(hb, "IMG_1")
     await world(hb, item)
     before = await _touched(hb)
 
     async def down(user, collection_id):
-        raise HomeboxUnavailable("could not connect")
+        raise error
 
     monkeypatch.setattr(hb.app.state.tidier, "_client", down)
     for _ in range(4):

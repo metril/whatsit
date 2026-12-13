@@ -415,13 +415,16 @@ test("tidy failed screen", async ({ page, env }, info) => {
 // ---- the phone's nav with six items ------------------------------------------------------------
 
 for (const width of [360, 390]) {
-  test(`phone nav labels fit at ${width}px @phone`, async ({ page, env }) => {
+  test(`phone nav labels fit at ${width}px @phone`, async ({ page, env }, info) => {
     await ready(page, env);
     await suggested(page); // a ready item puts a count on the Tidy entry
     await page.setViewportSize({ width, height: 844 });
     await page.reload();
     const nav = page.getByRole("navigation", { name: "Main" });
     await expect(nav.getByRole("link", { name: /Tidy\s*, \d+ ready/ })).toBeVisible();
+    const shot = info.outputPath(`${info.project.name}-nav-${width}.png`);
+    await nav.screenshot({ path: shot });
+    await info.attach(`nav-${width}`, { path: shot, contentType: "image/png" });
     const cells = await nav.locator("a").evaluateAll((links) =>
       links.map((a) => {
         const r = a.getBoundingClientRect();
