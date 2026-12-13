@@ -1,4 +1,5 @@
 import ast
+import dataclasses
 from pathlib import Path
 
 import httpx
@@ -372,3 +373,22 @@ async def test_saving_receipt_keeps_link_after_address_change(world):  # noqa: F
     assert r.json()["state"] == "saved"
     assert {link["external_id"] for link in world.hb.links} == {first}
     assert len(world.hb.items[world.cid][drill]["attachments"]) == 1
+
+
+async def test_the_page_link_follows_the_current_address(world):  # noqa: F811
+    drill = world.item("Drill", attachments=[])
+    rid, _ = await world.receipt(world.alex, lines=[("Drill", drill, 5)])
+    assert (await approve(world, rid)).json()["state"] == "saved"
+    await world.app.state.settings.update({"paperless_url": "https://moved.example.com"})
+    r = await world.alex_client.get(f"/api/v1/documents/{rid}")
+    assert r.json()["link"] == "https://moved.example.com/documents/1/details"
+
+
+async def test_approve_without_an_address_stores_no_link(world):  # noqa: F811
+    drill = world.item("Drill", attachments=[])
+    rid, _ = await world.receipt(world.alex, lines=[("Drill", drill, 5)])
+    settings = world.app.state.settings
+    settings._values = dataclasses.replace(settings.get(), paperless_url=None)  # not set
+    world.hb.fail_after_write = True
+    await approve(world, rid)
+    assert (await world.row(rid))["link_url"] is None

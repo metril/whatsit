@@ -36,7 +36,7 @@ describe("a receipt", () => {
     const f = fakeDocs([receipt({ lines: [line(1, { proposals: [date, { field: "purchase_from", value: "Tool Shop", current: "Old shop", replace: false }] })] })]);
     open();
     const user = userEvent.setup();
-    expect(await screen.findByText("Purchase date: 2026-11-02")).toBeInTheDocument();
+    expect(await screen.findByText("Purchase date: 2 November 2026")).toBeInTheDocument();
     expect(screen.getByText("Purchase from: Tool Shop")).toBeInTheDocument();
     expect(screen.getByText(/Now: Old shop/)).toBeInTheDocument();
     const box = screen.getByRole("checkbox", { name: /Replace/ });
@@ -181,5 +181,24 @@ describe("a receipt", () => {
     await user.click(box);
     expect(await screen.findByText("Changed elsewhere")).toBeInTheDocument();
     expect(f.calls.filter((c) => c.path === "get").length).toBeGreaterThan(before);
+  });
+
+  it("dates are written out, and only a warranty can be Lifetime", async () => {
+    fakeDocs([
+      receipt({
+        lines: [
+          line(1, {
+            proposals: [
+              { field: "warranty_expires", value: "2028-01-05", current: "2027-03-01", replace: false },
+              { field: "warranty_details", value: "Parts only", current: "lifetime", replace: false },
+            ],
+          }),
+        ],
+      }),
+    ]);
+    open();
+    expect(await screen.findByText("Warranty expires: 5 January 2028")).toBeInTheDocument();
+    expect(screen.getByText("Now: 1 March 2027 ·")).toBeInTheDocument();
+    expect(screen.getByText("Now: lifetime ·")).toBeInTheDocument();
   });
 });

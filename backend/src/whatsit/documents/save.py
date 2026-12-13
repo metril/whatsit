@@ -59,6 +59,12 @@ class _NotKept(Exception):
     """Homebox answered the link and does not list it."""
 
 
+def _frozen_link(state: Any, doc_id: int) -> str | None:
+    """The address written to Homebox, kept as it was at approval. None when there is none."""
+    base = state.settings.get().paperless_url
+    return detail_link(base, doc_id) if base else None
+
+
 def has_link(item: dict, url: str) -> bool:
     rows = item.get("attachments")
     if not isinstance(rows, list):
@@ -91,7 +97,7 @@ async def approve(
             (
                 request_id,
                 utcnow(),
-                detail_link(state.settings.get().paperless_url or "", row["doc_id"]),
+                _frozen_link(state, row["doc_id"]),
                 receipt_id,
                 revision,
             ),

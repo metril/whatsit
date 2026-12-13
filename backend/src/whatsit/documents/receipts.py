@@ -40,7 +40,7 @@ async def own_receipt(db: Any, user: User, receipt_id: str) -> Any:
 
 
 def _link(state: Any, row: Any) -> str:
-    return row["link_url"] or detail_link(state.settings.get().paperless_url or "", row["doc_id"])
+    return detail_link(state.settings.get().paperless_url or "", row["doc_id"])
 
 
 async def receipt_list(state: Any, user: User) -> ReceiptList:

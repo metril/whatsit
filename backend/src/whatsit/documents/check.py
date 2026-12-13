@@ -66,7 +66,7 @@ class DocumentChecker:
 
     async def drain(self) -> None:
         """For tests: one round over everyone, now."""
-        await self._round(None)
+        await self._round(True)
 
     def checking(self, user_id: int) -> bool:
         lock = self._busy.get(user_id)
@@ -95,9 +95,8 @@ class DocumentChecker:
             if everyone:
                 self._all = False
                 self._next = time.monotonic() + self._period + random.uniform(-JITTER_S, JITTER_S)
-            asked, self._asked = self._asked, set()
             try:
-                await self._round(None if everyone else asked)
+                await self._round(everyone)
             except Exception:
                 log.exception("The document check could not run")
             wait = max(0.05, self._next - time.monotonic())
@@ -106,11 +105,14 @@ class DocumentChecker:
             except TimeoutError:
                 pass
 
-    async def _round(self, only: set[int] | None) -> None:
+    async def _round(self, everyone: bool) -> None:
+        # No await between leaving `_asked` and entering `_serving`: `checking` never blinks off.
+        asked, self._asked = self._asked, set()
+        self._serving.update(asked)
         rows = await self._db.fetchall(
             f"SELECT user_id FROM document_choices WHERE {_ON} AND problem IS NULL ORDER BY user_id"
         )
-        people = [r["user_id"] for r in rows if only is None or r["user_id"] in only]
+        people = [r["user_id"] for r in rows if everyone or r["user_id"] in asked]
         self._serving.update(people)
         try:
             for user_id in people:
@@ -121,7 +123,7 @@ class DocumentChecker:
             await self._resume()  # a save waiting on Homebox goes first
             await self._match()
         finally:
-            self._serving.difference_update(people)
+            self._serving.difference_update(people, asked)
 
     async def _resume(self) -> None:
         """Receipts that were approved and are still saving (Homebox was away, or the app
