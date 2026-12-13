@@ -458,6 +458,8 @@ async def _approved(
         also, params = STILL_PHOTO, ()
     else:
         also, params = STILL, (draft.place_id,)
+    if how == "auto":
+        also += " AND touched_at IS NULL"
     return await _change(
         db,
         draft,
@@ -487,12 +489,13 @@ async def approve_sure(
     await memberships.client(user, session.collection_id)
     shown = await drafts_view(db, jobs, session)  # exactly what the sheet shows
     rows = [{"id": d.id} for d in shown.drafts if d.state == "ready"]
+    correcting = {d.id for d in shown.drafts if d.correcting}
     approved = left = 0
     for r in rows:
         draft = await find_draft(db, r["id"])
         if draft is None or draft.state != "ready":
             continue
-        if draft.place_id is None or not sure_row(draft):
+        if draft.place_id is None or not sure_row(draft) or draft.id in correcting:
             left += 1
             continue
         try:
@@ -662,10 +665,11 @@ async def ask_correction(
     text = clean_text(words, 500)
     if not text:
         raise ApiError(422, "no_words", "Say what is wrong with it.")
-    open_now = await db.fetchone(
-        f"SELECT 1 FROM drafts WHERE id = ? AND revision = ? AND {PARTLY} "
-        f"AND state IN ({', '.join('?' for _ in OPEN)})",
-        (draft.id, revision, *OPEN),
+    open_now = await db.fetchone(  # a person asked for a change: auto-save must leave it alone
+        "UPDATE drafts SET touched_at = COALESCE(touched_at, ?) "
+        f"WHERE id = ? AND revision = ? AND {PARTLY} "
+        f"AND state IN ({', '.join('?' for _ in OPEN)}) RETURNING 1",
+        (utcnow(), draft.id, revision, *OPEN),
     )
     if open_now is None:
         raise await _refusal(db, draft.id, revision)

@@ -10,7 +10,7 @@ import respx
 from save_kit import KEYS, SESSION, open_world
 from test_approve_sure import sure_draft
 from test_drafts_review import draft_row, seed
-from test_saving import kill_at
+from test_saving import RECONNECT, kill_at
 
 import whatsit
 from whatsit.autosave import consider
@@ -221,6 +221,26 @@ async def test_auto_save_uses_only_switchers_key(world, monkeypatch):
     await w.state.saver.drain()
     assert keys == [KEYS["Bea"]]
     assert (await w.draft(did))["approved_by"] == w.people["Bea"]
+
+
+async def test_expired_switcher_key_waits_and_nobody_elses_is_used(world):
+    w = world
+    (did,) = await w.seed()
+    await arm(w, did, by="Bea")
+    w.fake.keys.pop(KEYS["Bea"])  # Homebox turns Bea's key down; Alex's still works
+    assert await consider(w.state, did)
+    await w.state.saver.drain()
+    row = await w.draft(did)
+    assert row["state"] == "saving" and row["problem"] == RECONNECT.format(name="Bea")
+    assert w.fake.posts == [] and w.items() == []
+    assert not [c for c in w.fake.calls if c[2] == KEYS["Alex"] and c[0] != "GET"]
+    w.fake.keys[KEYS["Bea"]] = w.fake.keys[KEYS["Alex"]]  # she reconnects
+    w.clock.advance(10_000)
+    w.state.saver.wake()
+    await w.state.saver.drain()
+    row = await w.draft(did)
+    assert row["state"] == "saved" and row["approved_by"] == w.people["Bea"]
+    assert len(w.items()) == 1
 
 
 async def test_auto_save_survives_restart_once(world, monkeypatch):

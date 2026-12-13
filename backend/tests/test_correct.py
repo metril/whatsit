@@ -264,3 +264,29 @@ async def test_correction_sends_text_only_never_tag_ids_or_names(make):
     await settle(w)
     user = w.provider.prompts[-1][1]
     assert "hb-tag-id-123" not in user and "Garage" not in user and "Hammer" in user
+
+
+async def test_pending_correction_stops_auto_save(make):
+    from types import SimpleNamespace
+
+    from whatsit.autosave import consider
+
+    w = await make(Fake([found()], [found(name="Mallet")]))
+    gid, did = await read(w)
+    await w.db.execute(
+        "UPDATE sessions SET auto_save_by = ?, auto_save_at = '2026-12-12T00:00:00.000000Z'",
+        (w.user.id,),
+    )
+    await w.db.execute("UPDATE photo_groups SET place_id = 'pl1'")
+    await w.db.execute(
+        "UPDATE drafts SET created_at = '2026-12-12T01:00:00.000000Z', state = 'ready', "
+        "checks = '[]', checked_rev = revision WHERE id = ?",
+        (did,),
+    )
+    await correct(w, did)  # asked, not answered yet
+    await w.db.execute(  # the duplicate check lands and finds it sure
+        "UPDATE drafts SET checks = '[]', checked_rev = revision WHERE id = ?", (did,)
+    )
+    assert await consider(SimpleNamespace(db=w.db), did) is False
+    row = await w.db.fetchone("SELECT state, touched_at FROM drafts WHERE id = ?", (did,))
+    assert row["state"] == "ready" and row["touched_at"] is not None

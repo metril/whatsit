@@ -144,6 +144,22 @@ async def test_undone_draft_not_auto_saved_again(world):
     assert (await w.draft(did))["state"] == "ready" and w.items() == []
 
 
+async def test_saved_again_after_undo_can_be_undone_again(world):
+    w = world
+    did = await saved(w)
+    await run(w, did)
+    await w.db.execute(
+        "UPDATE drafts SET state = 'approved', approved_by = ?, approved_at = ?, "
+        "approved_how = 'one' WHERE id = ?",
+        (w.people["Alex"], "2026-12-12T10:00:00.000000Z", did),
+    )
+    await w.state.saver.save_session(SESSION)
+    await w.state.saver.drain()
+    assert (await w.draft(did))["state"] == "saved" and len(w.items()) == 1
+    out = await run(w, did)
+    assert out.state == "ready" and w.items() == []
+
+
 async def test_undo_stale_revision_is_refused(world):
     w = world
     did = await saved(w)

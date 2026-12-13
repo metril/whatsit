@@ -173,3 +173,13 @@ async def test_approve_sure_ignores_drafts_the_sheet_hides(hb):
     r = await sure_all(hb, sid)
     assert r.json() == {"approved": 0, "left": 0}
     assert (await draft_row(hb, hand))["state"] == "ready"
+
+
+async def test_approve_sure_skips_a_draft_being_corrected(hb):
+    sid, _, _, did = await seed(hb)
+    await hb.app.state.db.execute("UPDATE drafts SET checked_rev = 1 WHERE id = ?", (did,))
+    r = await hb.client.post(f"/api/v1/drafts/{did}/correct", json={"revision": 1, "words": "A."})
+    assert r.status_code == 202, r.text
+    r = await sure_all(hb, sid)
+    assert r.json() == {"approved": 0, "left": 1}
+    assert (await draft_row(hb, did))["state"] == "ready"

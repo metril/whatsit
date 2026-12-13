@@ -115,9 +115,11 @@ async def merge_drafts(sid: UUID, body: MergeIn, request: Request, user: Current
 @router.post("/drafts/{did}/split", status_code=201)
 async def split_draft(did: UUID, body: RevisionIn, request: Request, user: CurrentUser) -> Draft:
     draft = await require_draft(request, did, user)
-    return await drafts.split(
+    made = await drafts.split(
         request.app.state.db, draft, body.revision, homebox_url=_link(request)
     )
+    _wake(request)
+    return made
 
 
 @router.post("/drafts/{did}/undo")

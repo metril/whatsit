@@ -949,7 +949,7 @@ class Saver:
         # that was there already has no place to keep.
         done = await self._db.fetchone(
             "UPDATE drafts SET state = 'saved', saved_at = ?, homebox_id = ?, problem = NULL, "
-            "note = ?, saved_item = ?, revision = revision + 1, touched_at = ? "
+            "note = ?, saved_item = ?, undone_at = NULL, revision = revision + 1, touched_at = ? "
             "WHERE id = ? AND state = 'saving' "
             "AND (? OR (SELECT place_id FROM photo_groups g WHERE g.id = drafts.group_id) = ?) "
             "RETURNING id",
