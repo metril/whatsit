@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import random
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -17,7 +18,10 @@ from uuid import uuid4
 
 from whatsit.ai import AiError, Pause
 from whatsit.ai.client import finish
+from whatsit.db import utcnow
+from whatsit.errors import ApiError
 from whatsit.recognise import Item, read, tags_for
+from whatsit.recognise.correct import correct
 from whatsit.services.ai import NAMES
 from whatsit.sessions import find_group, find_photo, find_session, order_photos
 from whatsit.spending import Paused, stamp, utc_now
@@ -51,7 +55,103 @@ FAILURES = {
     "refusal": "AI declined to read this photo.",
     "truncated": "Too many things in one photo. Take it in parts.",
 }
+OPEN = ("ready", "approved", "save_failed")  # states a person may still change
+PARTLY = (
+    "NOT EXISTS (SELECT 1 FROM save_steps s WHERE s.draft_id = drafts.id "
+    "AND s.step = 'create' AND s.outcome = 'done')"
+)
+CHANGED_WHILE = "Changed while correcting. Try again."
+NOTHING_TO_CHANGE = "AI found nothing to change."
 TOUCHED = "EXISTS (SELECT 1 FROM drafts WHERE group_id = ? AND touched_at IS NOT NULL)"
+
+
+def value_of(item: Item) -> str:
+    """What a draft keeps of an item the AI found."""
+    return json.dumps(
+        {
+            "name": item.name,
+            "description": item.description,
+            "manufacturer": item.manufacturer,
+            "model_number": item.model_number,
+            "serial_number": item.serial_number,
+            "size": item.size,
+            "quantity": item.quantity,
+            "tags": [{"id": t.id, "name": t.name} for t in item.tags],
+            "new_tags": item.new_tags,
+            "notes": item.notes,
+        }
+    )
+
+
+async def apply_correction(
+    db, draft_id: str, revision: int, items: list[Item], *, now: str | None = None
+) -> list[str]:
+    """One transaction: the first item replaces the draft, the rest follow it as new drafts, all
+    touched, none checked. Only if nobody changed the draft since `revision` and a person may
+    still change it; otherwise nothing happens and the list is empty. Returns the draft ids."""
+    now = now or utcnow()
+    first, rest = items[0], items[1:]
+    value = value_of(first)
+    ai_value = json.dumps({**json.loads(value), "correction": str(uuid4())})  # marks this change
+    marks = ", ".join("?" for _ in OPEN)
+    ours = "id = ? AND ai_value = ?"
+    made = [str(uuid4()) for _ in rest]
+    statements: list[tuple[str, tuple]] = [
+        (
+            "UPDATE drafts SET value = ?, ai_value = ?, photo_id = ?, box = ?, crop = NULL, "
+            "checks = ?, checked_rev = NULL, duplicates = '[]', state = 'ready', problem = NULL, "
+            "approved_by = NULL, approved_at = NULL, approved_how = NULL, "
+            "revision = revision + 1, touched_at = ? "
+            f"WHERE id = ? AND revision = ? AND state IN ({marks}) AND {PARTLY}",
+            (
+                value,
+                ai_value,
+                first.photo_id,
+                None if first.box is None else json.dumps(first.box),
+                json.dumps([*first.checks, "unchecked"]),
+                now,
+                draft_id,
+                revision,
+                *OPEN,
+            ),
+        )
+    ]
+    if rest:
+        statements.append(
+            (
+                "UPDATE drafts SET position = position + ? WHERE group_id = "
+                "(SELECT group_id FROM drafts WHERE id = ?) AND id != ? AND position > "
+                f"(SELECT position FROM drafts WHERE {ours}) "
+                f"AND EXISTS (SELECT 1 FROM drafts WHERE {ours})",
+                (len(rest), draft_id, draft_id, draft_id, ai_value, draft_id, ai_value),
+            )
+        )
+    for n, (new_id, item) in enumerate(zip(made, rest, strict=True), 1):
+        text = value_of(item)
+        statements.append(
+            (
+                "INSERT INTO drafts (id, session_id, group_id, job_id, position, ai_value, value, "
+                "photo_id, box, checks, touched_at, created_at) "
+                "SELECT ?, session_id, group_id, job_id, position + ?, ?, ?, ?, ?, ?, ?, ? "
+                f"FROM drafts WHERE {ours}",
+                (
+                    new_id,
+                    n,
+                    text,
+                    text,
+                    item.photo_id,
+                    None if item.box is None else json.dumps(item.box),
+                    json.dumps([*item.checks, "unchecked"]),
+                    now,
+                    now,
+                    draft_id,
+                    ai_value,
+                ),
+            )
+        )
+    await db.execute_atomic(statements)
+    row = await db.fetchone(f"SELECT 1 FROM drafts WHERE {ours}", (draft_id, ai_value))
+    return [draft_id, *made] if row else []
 
 
 class Shot(NamedTuple):
@@ -379,6 +479,37 @@ class Jobs:
                     self._tapped = True
         self._wake.set()
 
+    async def queue_correction(
+        self, draft_id: str, group_id: str, revision: int, words: str, person_id: int
+    ) -> None:
+        """A person's words about one draft: read the group's photos again with them, now. One at
+        a time for a group. Raises 409 `busy`, or 422 when there is nothing to read."""
+        async with self._lock:
+            shots = await self._ready(group_id)
+            if not shots:
+                raise ApiError(422, "no_photos", "There are no photos to read yet.")
+            now = self._clock()
+            try:
+                await self._db.execute(
+                    "INSERT INTO jobs (id, kind, group_id, version, person_id, state, asked, "
+                    "attempts, run_after, photo_ids, created_at, draft_id, words, draft_rev) "
+                    "VALUES (?, 'correct', ?, ?, ?, 'queued', 1, 0, ?, '[]', ?, ?, ?, ?)",
+                    (
+                        str(uuid4()),
+                        group_id,
+                        version_of(shots),
+                        person_id,
+                        stamp(now),
+                        stamp(now),
+                        draft_id,
+                        words,
+                        revision,
+                    ),
+                )
+            except sqlite3.IntegrityError:
+                raise ApiError(409, "busy", "Wait for the last correction in this photo.") from None
+        self._wake.set()
+
     async def _sweep(self) -> None:
         now = self._clock()
         self._next_sweep = now + SWEEP_EVERY
@@ -486,7 +617,8 @@ class Jobs:
         for _ in range(5):
             row = await self._db.fetchone(
                 "SELECT j.id FROM jobs j JOIN photo_groups g ON g.id = j.group_id "
-                "WHERE j.state = 'queued' AND j.kind = 'recognise' AND j.attempts < ? "
+                "WHERE j.state = 'queued' AND j.kind IN ('recognise', 'correct') "
+                "AND j.attempts < ? "
                 "AND (j.run_after IS NULL OR j.run_after <= ?) "
                 f"AND (j.asked = 1 OR g.created_at >= ?){' AND j.asked = 1' if asked_only else ''} "
                 f"ORDER BY j.created_at {'DESC' if asked_only else ''}, "
@@ -533,6 +665,12 @@ class Jobs:
             "WHERE id = ? AND state = 'running'",
             (state, problem, stamp(self._clock()), job_id),
         )
+        if problem is not None:  # a correction says why it changed nothing, on its draft
+            await self._db.execute(
+                "UPDATE drafts SET problem = ? WHERE state = 'ready' AND id = "
+                "(SELECT draft_id FROM jobs WHERE id = ? AND kind = 'correct')",
+                (problem, job_id),
+            )
 
     async def _glitch(self, job: Any) -> None:
         n = self._glitches[job["id"]] = self._glitches.get(job["id"], 0) + 1
@@ -577,17 +715,42 @@ class Jobs:
         )
         person = await get_user(db, job["person_id"]) if job["person_id"] is not None else None
         tags = await tags_for(state, person, session.collection_id) if person else None
-        try:
-            items = await read(
-                state.ai, pictures, tags, person_id=job["person_id"], group_id=group.id
+        draft = None
+        if job["kind"] == "correct":
+            draft = await db.fetchone(
+                "SELECT value, revision, state FROM drafts WHERE id = ?", (job["draft_id"],)
             )
+            if draft is None or person is None:
+                await self._end(job["id"], "superseded")
+                return
+            if draft["revision"] != job["draft_rev"] or draft["state"] not in OPEN:
+                await self._end(job["id"], "superseded", CHANGED_WHILE)  # no money for a dead end
+                return
+        try:
+            if draft is not None:
+                items = await correct(
+                    state.ai,
+                    pictures,
+                    tags,
+                    json.loads(draft["value"]),
+                    job["words"],
+                    person_id=person.id,
+                    group_id=group.id,
+                )
+            else:
+                items = await read(
+                    state.ai, pictures, tags, person_id=job["person_id"], group_id=group.id
+                )
         except AiError as exc:
             await self._failed_call(job, exc, fp)
             return
         except Paused as stop:
             await self._paused(job, stop, fp)
             return
-        await self._finish(job, group.id, group.session_id, items)
+        if draft is not None:
+            await self._finish_correction(job, items)
+        else:
+            await self._finish(job, group.id, group.session_id, items)
         self._glitches.pop(job["id"], None)
         self._contact(rejected=False)
         if self._gate and self._gate.reason == "limit":
@@ -663,6 +826,20 @@ class Jobs:
             self._close("no_price", None, fp)
         await self._requeue(job["id"])  # ai_off needs no gate: it is read from the settings
 
+    async def _finish_correction(self, job: Any, items: list[Item]) -> None:
+        if not items:
+            await self._end(job["id"], "done", NOTHING_TO_CHANGE)
+            return
+        made = await apply_correction(
+            self._db, job["draft_id"], job["draft_rev"], items, now=stamp(self._clock())
+        )
+        if made:
+            await self._end(job["id"], "done")
+            if checker := getattr(self._state, "checker", None):
+                checker.wake()
+        else:  # a person got there first, or merged or skipped it: theirs stands
+            await self._end(job["id"], "superseded", CHANGED_WHILE)
+
     async def _finish(self, job: Any, group_id: str, session_id: str, items: list[Item]) -> None:
         """One transaction: drafts go in only while the job is still `running` and, for a job
         nobody asked for, no person has touched a draft here. Then the job is done."""
@@ -679,20 +856,7 @@ class Jobs:
             )
         ]
         for item in items:
-            value = json.dumps(
-                {
-                    "name": item.name,
-                    "description": item.description,
-                    "manufacturer": item.manufacturer,
-                    "model_number": item.model_number,
-                    "serial_number": item.serial_number,
-                    "size": item.size,
-                    "quantity": item.quantity,
-                    "tags": [{"id": t.id, "name": t.name} for t in item.tags],
-                    "new_tags": item.new_tags,
-                    "notes": item.notes,
-                }
-            )
+            value = value_of(item)
             statements.append(
                 (
                     "INSERT INTO drafts (id, session_id, group_id, job_id, position, ai_value, "

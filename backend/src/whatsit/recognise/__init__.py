@@ -35,13 +35,14 @@ async def read_pairs(
     person_id: int | None,
     group_id: str | None,
     task: str = "recognise",
+    correction: tuple[dict, str] | None = None,
 ) -> list[tuple[Found, Item]]:
     """`read`, with what the AI said before our rules beside what is kept. The photo check uses
-    it, with its own `task` name in the usage table."""
+    it, with its own `task` name in the usage table. `correction`: see `prompt.build`."""
     provider = ai.provider()
     images = [await asyncio.to_thread(prepare, view, provider) for _, view in photos]
     images = [label(n, i) for n, i in enumerate(images, 1)]
-    prompt, codes = build(tags)
+    prompt, codes = build(tags, correction)
     got = await ai.generate(
         task,
         images,

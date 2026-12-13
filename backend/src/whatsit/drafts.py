@@ -9,7 +9,7 @@ from whatsit.crops import crop_of
 from whatsit.db import Database, utcnow
 from whatsit.errors import ApiError
 from whatsit.homebox_client import HomeboxClient, HomeboxNotFound
-from whatsit.jobs import YOUNG, in_order, version_of
+from whatsit.jobs import OPEN, PARTLY, YOUNG, in_order, version_of
 from whatsit.recognise.rules import clean_text
 from whatsit.recognise.sizes import is_fastener
 from whatsit.saving import TARGET_GONE
@@ -28,18 +28,12 @@ from whatsit.spending import stamp
 FIELDS = ("name", "description", "manufacturer", "model_number", "serial_number", "size", "notes")
 IDENTITY = ("name", "manufacturer", "model_number", "serial_number", "size")  # edit: check again
 __all__ = ["BLOCKERS", "is_sure"]  # the rule lives in sessions.py; the saver cannot reach this file
-OPEN = ("ready", "approved", "save_failed")  # states a person may still change
-
 WITH_APPROVER = (
     "SELECT d.*, u.name AS approver FROM drafts d LEFT JOIN users u ON u.id = d.approved_by"
 )
-PARTLY = (
-    "NOT EXISTS (SELECT 1 FROM save_steps s WHERE s.draft_id = drafts.id "
-    "AND s.step = 'create' AND s.outcome = 'done')"
-)
 
 
-def draft_of(row: Any, homebox_url: str | None = None) -> Draft:
+def draft_of(row: Any, homebox_url: str | None = None, *, correcting: bool = False) -> Draft:
     value = json.loads(row["value"])
     box = None if row["box"] is None else tuple(json.loads(row["box"]))
     crop = None if row["crop"] is None else tuple(json.loads(row["crop"]))
@@ -74,6 +68,7 @@ def draft_of(row: Any, homebox_url: str | None = None) -> Draft:
         target_id=row["target_id"],
         target_name=row["target_name"],
         add_quantity=bool(row["add_quantity"]),
+        correcting=correcting,
     )
 
 
@@ -122,10 +117,18 @@ async def drafts_view(
     job_rows: dict[str, list[Any]] = {}
     for j in await db.fetchall(
         "SELECT j.* FROM jobs j JOIN photo_groups g ON g.id = j.group_id "
-        "WHERE g.session_id = ? ORDER BY j.created_at, j.rowid",
+        "WHERE g.session_id = ? AND j.kind = 'recognise' ORDER BY j.created_at, j.rowid",
         (session.id,),
     ):
         job_rows.setdefault(j["group_id"], []).append(j)
+    correcting = {
+        r["draft_id"]
+        for r in await db.fetchall(
+            "SELECT j.draft_id FROM jobs j JOIN photo_groups g ON g.id = j.group_id "
+            "WHERE g.session_id = ? AND j.kind = 'correct' AND j.state IN ('queued', 'running')",
+            (session.id,),
+        )
+    }
     draft_rows = await db.fetchall(
         "SELECT d.*, u.name AS approver FROM drafts d JOIN photo_groups g ON g.id = d.group_id "
         "LEFT JOIN users u ON u.id = d.approved_by WHERE d.session_id = ? "
@@ -177,7 +180,7 @@ async def drafts_view(
             photos_read=len(json.loads(pick["photo_ids"])) if pick else 0,
         )
     drafts = [
-        draft_of(d, homebox_url)
+        draft_of(d, homebox_url, correcting=d["id"] in correcting)
         for d in draft_rows
         if d["group_id"] in groups
         and d["photo_id"] not in gone
@@ -199,7 +202,12 @@ async def _fresh(db: Database, draft_id: str, homebox_url: str | None) -> Draft:
     row = await db.fetchone(f"{WITH_APPROVER} WHERE d.id = ?", (draft_id,))
     if row is None:
         raise NOT_FOUND
-    return draft_of(row, homebox_url)
+    live = await db.fetchone(
+        "SELECT 1 FROM jobs WHERE kind = 'correct' AND draft_id = ? "
+        "AND state IN ('queued', 'running')",
+        (draft_id,),
+    )
+    return draft_of(row, homebox_url, correcting=live is not None)
 
 
 NEEDS_PLACE = ApiError(422, "needs_place", "Choose a place for this item first.")
@@ -612,3 +620,30 @@ async def reopen(
         also=waiting,
         homebox_url=homebox_url,
     )
+
+
+async def ask_correction(
+    db: Database,
+    jobs,
+    draft: DraftRow,
+    revision: int,
+    words: str,
+    user: User,
+    *,
+    homebox_url: str | None = None,
+) -> Draft:
+    """A person says in words what is wrong with a draft. The photos are read again with the
+    words in the job queue, so the spending limit applies and shooting never waits. Nothing
+    changes now; the draft says `correcting` until the answer is in or dropped."""
+    text = clean_text(words, 500)
+    if not text:
+        raise ApiError(422, "no_words", "Say what is wrong with it.")
+    open_now = await db.fetchone(
+        f"SELECT 1 FROM drafts WHERE id = ? AND revision = ? AND {PARTLY} "
+        f"AND state IN ({', '.join('?' for _ in OPEN)})",
+        (draft.id, revision, *OPEN),
+    )
+    if open_now is None:
+        raise await _refusal(db, draft.id, revision)
+    await jobs.queue_correction(draft.id, draft.group_id, revision, text, user.id)
+    return await _fresh(db, draft.id, homebox_url)

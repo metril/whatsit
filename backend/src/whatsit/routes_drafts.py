@@ -7,7 +7,7 @@ from whatsit import drafts
 from whatsit.auth import CurrentUser
 from whatsit.errors import ApiError
 from whatsit.recognise.tags import tags_for
-from whatsit.schemas import Draft, DraftEdit, ItemHit, RevisionIn, SureOut, Tag, TargetIn
+from whatsit.schemas import CorrectIn, Draft, DraftEdit, ItemHit, RevisionIn, SureOut, Tag, TargetIn
 from whatsit.sessions import DraftRow, require_draft, require_session
 
 router = APIRouter(prefix="/api/v1")
@@ -55,6 +55,21 @@ async def approve_draft(did: UUID, body: RevisionIn, request: Request, user: Cur
         request.app.state.memberships,
         draft,
         body.revision,
+        user,
+        homebox_url=_link(request),
+    )
+
+
+@router.post("/drafts/{did}/correct", status_code=202)
+async def correct_draft(did: UUID, body: CorrectIn, request: Request, user: CurrentUser) -> Draft:
+    """Say in words what is wrong: the photos are read again with the words, as a queued job."""
+    draft = await require_draft(request, did, user)
+    return await drafts.ask_correction(
+        request.app.state.db,
+        request.app.state.jobs,
+        draft,
+        body.revision,
+        body.words,
         user,
         homebox_url=_link(request),
     )

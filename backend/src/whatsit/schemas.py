@@ -490,6 +490,7 @@ class Draft(BaseModel):
     target_id: str | None
     target_name: str | None
     add_quantity: bool
+    correcting: bool
 
 
 class TargetIn(BaseModel):
@@ -576,6 +577,13 @@ class DraftEdit(BaseModel):
     size_action: Literal["confirm", "no_size"] | None = None
     new_tags: list[NewTag] = Field(default_factory=list, max_length=10)
     dup_action: Literal["different"] | None = None
+
+
+class CorrectIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revision: Annotated[int, Field(ge=1, le=2**31)]
+    words: Annotated[str, Field(min_length=1, max_length=500)]
 
 
 class RevisionIn(BaseModel):
