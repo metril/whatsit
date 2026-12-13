@@ -489,6 +489,23 @@ describe("the shoot screen", () => {
     expect(JSON.parse(localStorage.getItem("whatsit.shoot.1")!)).toMatchObject({ collectionId: CID, placeId: GARAGE });
   });
 
+  it("scan bin sets the place from a label, and says what to do with an item label", async () => {
+    fakeCamera();
+    online();
+    const answer = (body: object) => server.use(http.post("/api/v1/collections/:cid/scan", () => HttpResponse.json(body)));
+    answer({ codes: ["x"], place: { id: GARAGE, name: "Garage", children: [] }, item: null });
+    const user = userEvent.setup();
+    renderApp("/shoot");
+    await screen.findByLabelText("Camera");
+    await waitFor(() => expect(isOff(shutter())).toBe(false));
+    await user.click(screen.getByRole("button", { name: "Scan bin" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Place/ })).toHaveTextContent("Garage"));
+    expect(JSON.parse(localStorage.getItem("whatsit.shoot.1")!)).toMatchObject({ placeId: GARAGE, placePath: ["Garage"] });
+    answer({ codes: ["x"], place: null, item: { id: "i1", name: "Hammer", place: "", url: null } });
+    await user.click(screen.getByRole("button", { name: "Scan bin" }));
+    expect(await screen.findByText(`That's an item label. To add photos to it, choose it under "Add to an item in Homebox" on the sheet.`)).toBeInTheDocument();
+  });
+
   it("starts and shoots a session with no signal", async () => {
     fakeCamera();
     noSignal();

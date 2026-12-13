@@ -15,6 +15,7 @@ import { Marks } from "./FrameResult.tsx";
 import { Notice } from "./Notice.tsx";
 import { SizeButtons } from "./SizeButtons.tsx";
 import { TagPicker } from "./TagPicker.tsx";
+import { useUndo } from "./useUndo.tsx";
 
 type Text = "name" | "description" | "manufacturer" | "model_number" | "serial_number" | "size" | "notes";
 /** Only what the person touched: `quantity` stays text until it is checked. */
@@ -133,6 +134,7 @@ export function DraftEditor({
     return () => guard(id, null);
   }, [guard, draft.id]);
 
+  const undoing = useUndo(() => void client.invalidateQueries({ queryKey: ["drafts", sessionId] }));
   const locked = draft.state === "saving" || draft.state === "saved" || draft.state === "skipped" || draft.correcting;
   const value = (k: Text) => touched[k] ?? draft[k];
   const crop = "crop" in touched ? (touched.crop ?? null) : draft.crop;
@@ -388,6 +390,13 @@ export function DraftEditor({
         )}
         {state === "saved" && draft.homebox_url && (
           <a className="btn" href={draft.homebox_url} target="_blank" rel="noopener noreferrer">Open in Homebox</a>
+        )}
+        {state === "saved" && draft.can_undo && (
+          <>
+            <Button busy={undoing.busy === draft.id} onClick={() => void undoing.undo(draft)}>Undo</Button>
+            {undoing.problem && <p className="field-error" role="alert">{undoing.problem}</p>}
+            {undoing.dialog}
+          </>
         )}
         {(state === "ready" || draft.correcting) && <CorrectBox draft={draft} onSend={correct} />}
         <div className="row">

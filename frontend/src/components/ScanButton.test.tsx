@@ -66,4 +66,13 @@ describe("scan", () => {
     await user.click(screen.getByRole("button", { name: "Scan bin" }));
     expect(await screen.findByText("That picture is over 10 MB.")).toBeInTheDocument();
   });
+
+  it("a second tap while a scan is in flight does nothing", async () => {
+    const user = userEvent.setup();
+    const takeStill = vi.fn(() => new Promise<Blob>(() => {})); // the camera is still taking it
+    render(<ScanButton collectionId={CID} label="Scan bin" takeStill={takeStill} onFound={() => {}} />);
+    await user.click(screen.getByRole("button", { name: "Scan bin" }));
+    await user.click(screen.getByRole("button", { name: "Scan bin" }));
+    expect(takeStill).toHaveBeenCalledTimes(1);
+  });
 });

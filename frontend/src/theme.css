@@ -572,4 +572,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .auto-saved ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .auto-saved li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .undo-changes { padding-left: 18px; overflow-wrap: anywhere; }
-.scan p:empty { display: none; }
+.scan p:empty { margin: 0; min-height: 0; }
+.shoot .scan .field-error { color: #ffb4ad; }
+.shoot .scan { display: inline-block; }

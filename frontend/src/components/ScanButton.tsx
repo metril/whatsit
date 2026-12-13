@@ -7,7 +7,7 @@ import { Button } from "./Button.tsx";
  * Reads one label. With a live camera the still comes from `takeStill`; without one the phone's own
  * camera takes it. A refusal in `onFound` (it throws) is said in words under the button.
  */
-export function ScanButton({ collectionId, label, takeStill, onFound }: { collectionId: string; label: string; takeStill?: () => Promise<Blob>; onFound: (scan: Scan) => void | Promise<void> }) {
+export function ScanButton({ collectionId, label, variant, takeStill, onFound }: { collectionId: string; label: string; variant?: "quiet"; takeStill?: () => Promise<Blob>; onFound: (scan: Scan) => void | Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState("");
   const input = useRef<HTMLInputElement>(null);
@@ -25,11 +25,15 @@ export function ScanButton({ collectionId, label, takeStill, onFound }: { collec
     setBusy(false);
   }
   async function press() {
+    if (busy) return;
     if (!takeStill) return input.current?.click();
+    setBusy(true); // a second tap while the picture is being taken does nothing
+    setSaid("");
     let still: Blob;
     try {
       still = await takeStill();
     } catch {
+      setBusy(false);
       return setSaid("The camera isn't ready.");
     }
     await read(still);
@@ -37,7 +41,7 @@ export function ScanButton({ collectionId, label, takeStill, onFound }: { collec
 
   return (
     <div className="scan">
-      <Button busy={busy} onClick={() => void press()}>{label}</Button>
+      <Button variant={variant} busy={busy} onClick={() => void press()}>{label}</Button>
       {!takeStill && (
         <input
           ref={input}
@@ -45,6 +49,7 @@ export function ScanButton({ collectionId, label, takeStill, onFound }: { collec
           accept="image/*"
           capture="environment"
           className="sr-only"
+          data-testid="scan-camera"
           tabIndex={-1}
           aria-hidden="true"
           onChange={(e) => {

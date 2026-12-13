@@ -201,6 +201,14 @@ export function fakeDrafts() {
       s.drafts.splice(s.drafts.indexOf(d) + 1, 0, made);
       return HttpResponse.json(made, { status: 201 });
     }),
+    http.post(`${base}/drafts/:did/undo`, async ({ request, params }) => {
+      await note(request, `undo ${String(params.did)}`);
+      const d = find(params.did);
+      d.state = "ready";
+      d.can_undo = false;
+      d.revision++;
+      return HttpResponse.json(structuredClone(d));
+    }),
     http.get(`${base}/sessions/:sid/items`, async ({ request }) => {
       const q = new URL(request.url).searchParams.get("q") ?? "";
       await note(request, `items ${q}`);

@@ -151,7 +151,7 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
     setPicking(false);
   }
   async function scanned(scan: Scan) {
-    if (!scan.place || collectionId === null) throw new Error("That label is for an item, not a place.");
+    if (!scan.place || collectionId === null) throw new Error(`That's an item label. To add photos to it, choose it under "Add to an item in Homebox" on the sheet.`);
     const tree = await api.places(collectionId).catch(() => []);
     const path = pathOf(tree, scan.place.id);
     pickPlace({ id: scan.place.id, path: path.length > 0 ? path : [scan.place.name] });
@@ -465,7 +465,7 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
         </button>
         <div className="shoot-tools">
           <Button variant="quiet" onClick={switchCamera}>{live ? "Use the phone's camera" : "Show camera here"}</Button>
-          {collectionId && <ScanButton collectionId={collectionId} label="Scan bin" takeStill={live ? cam.takeStill : undefined} onFound={scanned} />}
+          {collectionId && <ScanButton collectionId={collectionId} label="Scan bin" variant="quiet" takeStill={live ? cam.takeStill : undefined} onFound={scanned} />}
           <Button variant="quiet" onClick={() => libraryInput.current?.click()} unavailable={!ready}>Add photos</Button>
           {list && list.length > 1 && collectionId && (
             <Button variant="quiet" onClick={() => setChoosing(true)} aria-label="Change collection">
