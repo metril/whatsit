@@ -1,0 +1,191 @@
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { tidyPoll } from "../api/query.ts";
+import { fakeBackend } from "../test/backend.ts";
+import { fakeTidy, tidyItem, TID } from "../test/tidy.ts";
+import { isOff, renderApp } from "../test/utils.tsx";
+
+const online = (v: boolean) => Object.defineProperty(navigator, "onLine", { configurable: true, get: () => v });
+beforeEach(() => {
+  tidyPoll.ms = 3_600_000;
+  fakeBackend();
+});
+afterEach(() => {
+  tidyPoll.ms = 5000;
+  online(true);
+});
+const open = () => renderApp(`/tidy/${TID}`);
+const box = (name: RegExp | string) => screen.findByRole("checkbox", { name });
+const last = (f: ReturnType<typeof fakeTidy>, path: string) => f.calls.filter((c) => c.path === path).at(-1)?.body as Record<string, unknown>;
+
+describe("the tidy run", () => {
+  it("suggestions start unticked, with now and suggested", async () => {
+    fakeTidy();
+    open();
+    await screen.findByRole("heading", { name: "Thing 1" });
+    for (const c of screen.getAllByRole("checkbox")) expect(c).not.toBeChecked();
+    expect(screen.getByText("A red steel toolbox")).toBeInTheDocument();
+    expect(screen.getByText("Seen in the photo")).toBeInTheDocument();
+    expect(screen.getByText("Garage › Shelf A")).toBeInTheDocument();
+    expect(screen.getByText("Garage › Shelf B")).toBeInTheDocument();
+    expect(screen.getByText("new")).toBeInTheDocument();
+  });
+
+  it("tick all sure skips replacements new tags and place", async () => {
+    fakeTidy();
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: "Tick all sure" }));
+    expect(await box(/Description/)).toBeChecked(); // fills an empty field
+    expect(screen.getByRole("checkbox", { name: /^Name/ })).not.toBeChecked(); // replaces one
+    expect(screen.getByRole("checkbox", { name: /tools/ })).toBeChecked(); // existing tag
+    expect(screen.getByRole("checkbox", { name: /red things/ })).not.toBeChecked(); // new tag
+    expect(screen.getByRole("checkbox", { name: /Place/ })).not.toBeChecked();
+  });
+
+  it("changed field cannot be ticked", async () => {
+    const suggestions = [{ field: "description" as const, now: "Edited", value: "A box", reason: "r", sure: true, fills: false, changed: true }];
+    fakeTidy([tidyItem(1, { suggestions, tags: [], place: null })]);
+    const user = userEvent.setup();
+    open();
+    expect(await screen.findByText("Changed in Homebox")).toBeInTheDocument();
+    expect(await box(/Description/)).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Tick all sure" }));
+    expect(screen.getByRole("checkbox", { name: /Description/ })).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Suggest again" })).toBeInTheDocument();
+  });
+
+  it("Suggest again asks again with the revision", async () => {
+    const suggestions = [{ field: "description" as const, now: "Edited", value: "A box", reason: "r", sure: true, fills: false, changed: true }];
+    const f = fakeTidy([tidyItem(1, { suggestions, tags: [], place: null })]);
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: "Suggest again" }));
+    await waitFor(() => expect(last(f, "again")).toEqual({ revision: 2 }));
+  });
+
+  it("save sends only ticked fields and one request id", async () => {
+    const f = fakeTidy();
+    f.approveFails = [{ status: 500, code: "server_error", message: "Homebox hiccup." }];
+    const user = userEvent.setup();
+    open();
+    await user.click(await box(/Description/));
+    await user.click(screen.getByRole("checkbox", { name: /red things/ }));
+    await user.click(screen.getByRole("button", { name: "Save ticked" }));
+    expect(await screen.findByText("Homebox hiccup.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save ticked" }));
+    await waitFor(() => expect(f.calls.filter((c) => c.path === "approve")).toHaveLength(2));
+    const [a, b] = f.calls.filter((c) => c.path === "approve").map((c) => c.body as Record<string, unknown>);
+    expect(a).toMatchObject({ revision: 2, fields: ["description"], tags: ["red things"], place: false });
+    expect(typeof a.request_id).toBe("string");
+    expect(b.request_id).toBe(a.request_id);
+    expect(await screen.findByText(/Saved/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+  });
+
+  it("save needs something ticked", async () => {
+    const f = fakeTidy();
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: "Save ticked" }));
+    expect(f.calls.some((c) => c.path === "approve")).toBe(false);
+    expect(isOff(screen.getByRole("button", { name: "Save ticked" }))).toBe(true);
+  });
+
+  it("a stale save says so and reads the item again", async () => {
+    const f = fakeTidy();
+    f.approveFails = [{ status: 409, code: "stale", message: "This changed. Have another look." }];
+    const user = userEvent.setup();
+    open();
+    await user.click(await box(/Description/));
+    await user.click(screen.getByRole("button", { name: "Save ticked" }));
+    expect(await screen.findByText("This changed. Have another look.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: /Description/ })).not.toBeChecked());
+  });
+
+  it("not now dismisses the item", async () => {
+    const f = fakeTidy();
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(last(f, "dismiss")).toEqual({ revision: 2 }));
+  });
+
+  it("undo asks when changed", async () => {
+    const f = fakeTidy([tidyItem(1, { state: "saved", applied: ["description"], saved_at: "2026-12-10T11:00:00Z" })]);
+    f.undoFails = [{ status: 409, code: "item_changed", message: "Changed in Homebox since saving: description.", changes: ["description"] }];
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: "Undo" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getAllByText(/description/).length).toBeGreaterThan(0);
+    await user.click(within(dialog).getByRole("button", { name: "Undo anyway" }));
+    await waitFor(() => expect(f.calls.filter((c) => c.path === "undo")).toHaveLength(2));
+    expect(f.calls.filter((c) => c.path === "undo").map((c) => c.body)).toEqual([{ revision: 2 }, { revision: 2, anyway: true }]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("undo with no place to go back to says what is left", async () => {
+    const f = fakeTidy([tidyItem(1, { state: "saved", applied: ["place"], saved_at: "2026-12-10T11:00:00Z" })]);
+    f.undoProblem = "Everything else is back. Move it back in Homebox.";
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: "Undo" }));
+    expect(await screen.findByText("Everything else is back. Move it back in Homebox.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
+  });
+
+  it("hostile suggestion is plain text", async () => {
+    const evil = '<img src=x onerror="alert(1)"><b>bold</b>';
+    const suggestions = [{ field: "description" as const, now: null, value: evil, reason: "<script>x</script>", sure: true, fills: true, changed: false }];
+    fakeTidy([tidyItem(1, { suggestions, tags: [{ id: null, name: "<i>x</i>", new: true, sure: false }], place: null })]);
+    const { container } = open();
+    expect(await screen.findByText(evil)).toBeInTheDocument();
+    expect(screen.getByText("<script>x</script>")).toBeInTheDocument();
+    expect(container.querySelector("img[onerror], script, b, i")).toBeNull();
+  });
+
+  it("shows the pause reason while items wait", async () => {
+    const b = fakeBackend();
+    b.aiStatus = { ...b.aiStatus, paused: { reason: "limit", message: "The monthly AI limit is reached." } };
+    fakeTidy([tidyItem(1, { state: "queued", suggestions: [], tags: [], place: null })]);
+    open();
+    expect(await screen.findByText("The monthly AI limit is reached.")).toBeInTheDocument();
+    expect(screen.getByText("Waiting its turn.")).toBeInTheDocument();
+  });
+
+  it("polls while something is queued", async () => {
+    tidyPoll.ms = 30;
+    const f = fakeTidy([tidyItem(1, { state: "queued", suggestions: [], tags: [], place: null })]);
+    open();
+    await screen.findByText("Waiting its turn.");
+    Object.assign(f.tidy.items[0], tidyItem(1));
+    expect(await screen.findByRole("button", { name: "Save ticked" }, { timeout: 3000 })).toBeInTheDocument();
+  });
+
+  it("offline disables the page", async () => {
+    fakeTidy();
+    open();
+    await screen.findByRole("button", { name: "Save ticked" });
+    act(() => {
+      online(false);
+      window.dispatchEvent(new Event("offline"));
+    });
+    expect(await screen.findByText("Tidy needs a connection.")).toBeInTheDocument();
+    expect(isOff(screen.getByRole("button", { name: "Tick all sure" }))).toBe(true);
+    expect(screen.getByRole("checkbox", { name: /Description/ })).toBeDisabled();
+  });
+
+  it("focus goes to the heading for the state", async () => {
+    fakeTidy();
+    open();
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Suggestions" })).toHaveFocus());
+  });
+
+  it("announces how many are ready", async () => {
+    fakeTidy();
+    open();
+    expect(await screen.findByRole("status", { name: "Progress" })).toHaveTextContent("1 ready to look at");
+  });
+});

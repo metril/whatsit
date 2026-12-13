@@ -8,6 +8,8 @@ import { Connections } from "./pages/Connections.tsx";
 import { Find } from "./pages/Find.tsx";
 import { Documents } from "./pages/Documents.tsx";
 import { Receipt } from "./pages/Receipt.tsx";
+import { Tidy } from "./pages/Tidy.tsx";
+import { TidyRun } from "./pages/TidyRun.tsx";
 import { Labels } from "./pages/Labels.tsx";
 import { Home } from "./pages/Home.tsx";
 import { Settings } from "./pages/Settings.tsx";
@@ -57,6 +59,8 @@ export function App() {
         <Route path="sessions/:sessionId/labels" element={<Labels />} />
         <Route path="documents" element={<Documents />} />
         <Route path="documents/:receiptId" element={<Receipt />} />
+        <Route path="tidy" element={<Tidy admin={user.is_admin} />} />
+        <Route path="tidy/:tidyId" element={<TidyRun admin={user.is_admin} />} />
         <Route path="connections" element={<Connections />} />
         <Route path="settings" element={user.is_admin ? <Settings /> : <Navigate to="/" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />

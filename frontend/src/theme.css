@@ -657,3 +657,51 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .found-chip { padding: 1px 10px; border: 2px solid var(--line); border-radius: 99px; font-size: .875rem; font-weight: 650; color: var(--muted); }
 .found-chip[data-likely] { border-color: var(--accent); color: var(--ink); }
 .found-reason { margin: 0; }
+
+/* Tidy */
+.tidy, .tidy-run { max-width: 48rem; gap: 24px; }
+.tidy-picker { display: grid; gap: 16px; }
+.tidy-scope { display: grid; gap: 4px; border: 0; padding: 0; margin: 0; }
+.tidy-scope legend { font-weight: 650; margin-bottom: 6px; padding: 0; }
+.tidy-radio, .tidy-check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 600; cursor: pointer; }
+.tidy-radio input, .tidy-check input, .tidy-pick input, .fd-head input { width: 22px; height: 22px; margin: 0; flex: none; accent-color: var(--accent); }
+.tidy-where { display: grid; gap: 8px; }
+.tidy-options { display: grid; gap: 2px; }
+.tidy-items { display: grid; gap: 12px; }
+.tidy-list, .tidy-cards, .tidy-earlier { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.tidy-pick { display: flex; align-items: flex-start; gap: 12px; min-height: 44px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; overflow-wrap: anywhere; }
+.tidy-pick:has(input:checked) { border-color: var(--accent); }
+.tidy-pick:has(input:focus-visible) { outline: 3px solid var(--ink); outline-offset: 2px; }
+.tidy-pick-text { display: grid; gap: 2px; }
+.tidy-why { color: var(--accent); font-weight: 650; font-size: .9375rem; }
+.tidy-earlier a { display: block; padding: 10px 0; font-weight: 600; text-underline-offset: 3px; }
+.tidy-results { display: grid; gap: 14px; }
+.tidy-card .film-body { display: grid; gap: 14px; overflow-wrap: anywhere; }
+.tidy-open { font-weight: 650; text-underline-offset: 3px; justify-self: start; padding-block: 6px; }
+.tidy-saved { font-weight: 700; margin: 0; }
+.tidy-saved span { color: var(--accent); }
+.fd { display: grid; gap: 6px; padding: 10px 0; border: 0; border-top: 1px solid var(--line); margin: 0; min-width: 0; }
+.fd legend { font-weight: 650; padding: 0; }
+.fd-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-height: 36px; }
+.fd-head label { font-weight: 650; }
+.fd-changed { color: var(--accent); font-weight: 700; border: 2px solid var(--accent); border-radius: 2px; padding: 0 8px; font-size: .875rem; }
+.fd-rows { display: grid; gap: 6px; margin: 0; }
+.fd-rows div { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: 10px; }
+.fd-rows dt { color: var(--muted); font-weight: 600; }
+.fd-rows dd { margin: 0; white-space: pre-wrap; }
+.fd-rows div:last-child dd { font-weight: 650; }
+.fd-reason { font-size: .9375rem; margin: 0; }
+.fd-tags .tag-list { list-style: none; margin: 0; padding: 3px; }
+.tidy-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; background: var(--film); color: var(--on-film); border-radius: var(--radius); }
+.tidy-bar p { margin: 0; font-weight: 650; }
+.tidy-bar :focus-visible { outline-color: var(--on-film); }
+@media (max-width: 899px) {
+  /* The phone's action bar sits above the nav, never over it. */
+  .tidy-bar { position: fixed; z-index: 15; left: 0; right: 0; bottom: calc(64px + env(safe-area-inset-bottom)); justify-content: center; border-radius: 0; }
+  .tidy-run { padding-bottom: 5rem; }
+}
+@media (min-width: 900px) {
+  .tidy-run { max-width: 62rem; }
+  .tidy-bar { position: sticky; top: 8px; z-index: 5; }
+  .tidy-card .film-body { grid-template-columns: minmax(0, 1fr); }
+}

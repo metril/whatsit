@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "../api/client.ts";
 import { useAiStatus, useCollections } from "../api/query.ts";
@@ -13,6 +13,7 @@ import { Notice } from "../components/Notice.tsx";
 import { Problem } from "../components/Problem.tsx";
 import { WhatsSent } from "../components/WhatsSent.tsx";
 import { NEEDS_A_PERSON } from "../lib/aiText.ts";
+import { useOnline } from "../lib/useOnline.ts";
 
 const KEY = "whatsit.findCollection";
 /** Pauses that last until a person fixes them. Others get one try, and a failure is said in words. */
@@ -25,20 +26,6 @@ const readKept = () => {
     return null;
   }
 };
-
-function useOnline() {
-  return useSyncExternalStore(
-    (notify) => {
-      window.addEventListener("online", notify);
-      window.addEventListener("offline", notify);
-      return () => {
-        window.removeEventListener("online", notify);
-        window.removeEventListener("offline", notify);
-      };
-    },
-    () => navigator.onLine,
-  );
-}
 
 type Phase = { is: "idle" } | { is: "finding" } | { is: "done"; found: Found; where: string } | { is: "failed"; message: string };
 
