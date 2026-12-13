@@ -4,10 +4,12 @@ import { Link, useParams } from "react-router-dom";
 import { api, ApiError } from "../api/client.ts";
 import { livePrint, useLabels } from "../api/query.ts";
 import type { Label, LabelsOut } from "../api/types.ts";
+import { Button } from "../components/Button.tsx";
 import { LabelCard } from "../components/LabelCard.tsx";
 import { Notice } from "../components/Notice.tsx";
 import { PrintBar } from "../components/PrintBar.tsx";
 import { Problem } from "../components/Problem.tsx";
+import { StickView } from "../components/StickView.tsx";
 
 /** The page clears the bottom bar by its real height, kept in --bars-h. */
 function useBarsHeight() {
@@ -37,6 +39,7 @@ export function Labels() {
   const key = ["labels", sessionId];
   const out = q.data;
   const [said, setSaid] = useState("");
+  const [sticking, setSticking] = useState(false);
   const was = useRef<{ designing: number; live: string | null }>({ designing: 0, live: null });
   useEffect(() => {
     // Read out only how things ended; the region itself is always there and starts empty.
@@ -66,7 +69,10 @@ export function Labels() {
       <div className="page-head">
         <h1>Labels</h1>
         <p className="lede">Tick the labels to print. Nothing prints until you press Print.</p>
-        <div className="row"><Link className="btn" to={`/sessions/${sessionId}`}>Back to the sheet</Link></div>
+        <div className="row">
+          <Link className="btn" to={`/sessions/${sessionId}`}>Back to the sheet</Link>
+          {print && print.printed_ids.length > 0 && <Button onClick={() => setSticking(true)}>Stick them on</Button>}
+        </div>
       </div>
       <p className="sr-only" role="status">{said}</p>
       {off && <Notice tone="error">Ask an admin to connect the label maker.</Notice>}
@@ -106,6 +112,7 @@ export function Labels() {
                 throw e;
               }
               refresh();
+              setSticking(true);
             }}
             onFit={async () => {
               client.setQueryData(key, await api.makeLabels(sessionId));
@@ -113,6 +120,7 @@ export function Labels() {
           />
         )}
       </div>
+      {out && sticking && <StickView labels={out.labels} print={print} onDone={() => setSticking(false)} />}
     </div>
   );
 }
