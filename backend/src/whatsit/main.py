@@ -24,6 +24,7 @@ from whatsit import (
     routes_scan,
     routes_sessions,
     routes_settings,
+    routes_tidy,
 )
 from whatsit.ai.client import Ai
 from whatsit.cleanup import Cleaner
@@ -149,6 +150,7 @@ def _include_routers(app: FastAPI, extra: Sequence[APIRouter]) -> None:
     app.include_router(routes_documents.router)
     app.include_router(routes_scan.router)
     app.include_router(routes_find.router)
+    app.include_router(routes_tidy.router)
     for router in extra:
         app.include_router(router)
 

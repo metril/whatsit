@@ -709,3 +709,101 @@ class Found(BaseModel):
     state: Literal["found", "not_found", "nothing"]
     looked_for: str
     results: list[FoundItem]  # at most 5, best first
+
+
+TidyField = Literal["name", "description", "manufacturer", "model_number", "notes", "tags", "place"]
+TidyState = Literal[
+    "queued",
+    "suggesting",
+    "ready",
+    "none",
+    "failed",
+    "saving",
+    "saved",
+    "undone",
+    "dismissed",
+    "gone",
+]
+
+
+class TidyPreviewIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    place_id: str | None = Field(default=None, max_length=100)
+    inside: bool = True
+    q: str | None = Field(default=None, max_length=200)
+
+
+class Candidate(BaseModel):
+    id: str
+    name: str
+    place: list[str]  # top down; [] when Homebox can't say
+    score: int
+    reasons: list[str]
+
+
+class TidyPreview(BaseModel):
+    items: list[Candidate]  # at most 200, worst first
+    total: int  # what Homebox says matches, which may be more than was read
+
+
+class TidyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    item_ids: list[str] = Field(min_length=1, max_length=500)  # the cap of 25 is checked in start
+    photos: bool = False
+    places: bool = False
+
+    @field_validator("item_ids")
+    @classmethod
+    def _ids(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(uuid_text(v) for v in value))
+
+
+class TidySuggestion(BaseModel):
+    field: TidyField
+    now: str | None
+    value: str
+    reason: str
+    sure: bool
+    fills: bool
+    changed: bool
+
+
+class TagPick(BaseModel):
+    id: str | None
+    name: str
+    new: bool
+    sure: bool
+
+
+class TidyPlace(BaseModel):
+    id: str
+    path: list[str]
+    now: list[str]
+    reason: str
+    changed: bool
+
+
+class TidyItem(BaseModel):
+    id: str
+    item_id: str
+    name: str
+    url: str | None
+    revision: int
+    state: TidyState
+    suggestions: list[TidySuggestion] = []
+    tags: list[TagPick] = []
+    place: TidyPlace | None = None
+    applied: list[TidyField] = []
+    problem: str | None = None
+    saved_at: str | None = None
+
+
+class Tidy(BaseModel):
+    id: str
+    collection_id: str
+    photos: bool
+    places: bool
+    created_at: str
+    items: list[TidyItem]

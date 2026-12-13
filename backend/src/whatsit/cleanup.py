@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from whatsit.drafts import drafts_view
 from whatsit.sessions import find_photo, find_session
 from whatsit.spending import stamp, utc_now
+from whatsit.tidy.schema import KEEP_DAYS
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +54,10 @@ class Cleaner:
             await self._state.photos.finish_purges()  # what an interrupted purge left behind
         except OSError:
             log.warning("could not delete some removed photos' files; trying again later")
+        await self._db.execute(  # their items go with them (ON DELETE CASCADE)
+            "DELETE FROM tidies WHERE touched_at < ?",
+            (stamp(self._clock() - timedelta(days=KEEP_DAYS)),),
+        )
         removed = 0
         for row in await self._db.fetchall(
             "SELECT DISTINCT session_id FROM photos WHERE purged_at IS NULL"

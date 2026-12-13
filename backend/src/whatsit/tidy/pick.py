@@ -1,0 +1,198 @@
+"""Pick items to tidy. Code alone scores them, worst first: no AI call is made here.
+
+Reads Homebox and writes only whatsit's own tables. Nothing here changes an item in Homebox."""
+
+import asyncio
+import re
+import sqlite3
+import uuid
+from typing import Any
+
+from whatsit.db import utcnow
+from whatsit.errors import ApiError
+from whatsit.find.shortlist import place_path
+from whatsit.homebox_client import HomeboxClient, HomeboxError, HomeboxNotFound, find, is_place
+from whatsit.schemas import Candidate, Place, Tidy, TidyIn, TidyItem, User
+from whatsit.tidy.schema import (
+    MAX_PER_TIDY,
+    MAX_PREVIEW,
+    MAX_READ,
+    OPEN_STATES,
+    PAGE,
+    PLACES_PER_READ,
+)
+
+_CAMERA = re.compile(
+    r"(img|dsc|dscn|dscf|pxl|mvimg|pict|image|photo)[ _-]?\d+(\.\w+)?", re.IGNORECASE
+)
+_GENERIC = frozenset(
+    {"item", "items", "thing", "things", "stuff", "misc", "miscellaneous", "untitled", "unknown"}
+)
+_AI_PAUSED = "AI is paused, so Tidy can't suggest anything just now."
+_LIMIT = "This month's AI limit is reached, so Tidy is paused until it's raised or the month ends."
+_AI_OFF = "AI isn't set up, so Tidy can't suggest anything."
+
+
+def _vague(name: str) -> bool:
+    name = " ".join(name.split())
+    if len(name) < 4 or name.isdigit() or _CAMERA.fullmatch(name):
+        return True
+    return name.casefold().rstrip("0123456789 #-_.") in _GENERIC
+
+
+def needs(item: dict) -> tuple[int, list[str]]:
+    """How much an item needs tidying, and why. Maker and model count only on an opened item:
+    a list row doesn't carry them, and a guess would put a point on every row."""
+    score, reasons = 0, []
+    if _vague(str(item.get("name") or "")):
+        score += 3
+        reasons.append("vague name")
+    if isinstance(item.get("tags"), list) and not item["tags"]:
+        score += 2
+        reasons.append("no tags")
+    if not str(item.get("description") or "").strip():
+        score += 1
+        reasons.append("empty description")
+    if ("manufacturer" in item or "modelNumber" in item) and not (
+        str(item.get("manufacturer") or "").strip() or str(item.get("modelNumber") or "").strip()
+    ):
+        score += 1
+        reasons.append("no maker or model")
+    return score, reasons
+
+
+def _inside(place: Place) -> list[str]:
+    ids, stack = [], [place]
+    while stack:
+        node = stack.pop()
+        ids.append(node.id)
+        stack.extend(node.children)
+    return ids
+
+
+async def preview(
+    client: HomeboxClient, tree: list[Place], place_id: str | None, inside: bool, q: str | None
+) -> tuple[list[Candidate], int]:
+    """Up to 200 items, worst first; at most 2 000 are read. (candidates, total matching)."""
+    chunks: list[list[str] | None] = [None]
+    if place_id is not None:
+        hit = find(tree, place_id)
+        if hit is None:
+            raise ApiError(404, "not_found", "That place no longer exists.")
+        ids = _inside(hit[0]) if inside else [place_id]
+        chunks = [ids[i : i + PLACES_PER_READ] for i in range(0, len(ids), PLACES_PER_READ)]
+    rows: dict[str, dict] = {}
+    total = read = 0
+    for chunk in chunks:
+        page = 1
+        while read < MAX_READ:
+            got, matching = await client.items_in(chunk, q, page=page, size=PAGE)
+            if page == 1:
+                total += matching
+            read += len(got)
+            rows.update({r["id"]: r for r in got if isinstance(r.get("id"), str)})
+            if len(got) < PAGE or page * PAGE >= matching:
+                break
+            page += 1
+    found = []
+    for row in rows.values():
+        if row.get("archived") or is_place(row):
+            continue
+        score, reasons = needs(row)
+        name = str(row.get("name") or "")
+        found.append(Candidate(
+            id=row["id"], name=name, place=place_path(tree, row), score=score, reasons=reasons
+        ))  # fmt: skip
+    found.sort(key=lambda c: (-c.score, c.name.casefold(), c.id))
+    return found[:MAX_PREVIEW], total
+
+
+def _paused(reason: str, message: str) -> ApiError:
+    if reason == "ai_off":
+        message = _AI_OFF
+    elif reason == "limit":
+        message = _LIMIT
+    return ApiError(409, "ai_paused", message)
+
+
+async def start(state: Any, user: User, cid: str, body: TidyIn) -> Tidy:
+    """Queue up to 25 items for suggestions, leaving out any already open for this person.
+    The caller has checked that the person is a member."""
+    pause = state.jobs.find_gate()  # only a lasting pause blocks; others get a try
+    if pause is not None:
+        raise _paused(pause.reason, pause.message)
+    if len(body.item_ids) > MAX_PER_TIDY:
+        raise ApiError(422, "too_many", f"Up to {MAX_PER_TIDY} items at a time.")
+    db = state.db
+    marks = ",".join("?" * len(OPEN_STATES))
+    open_ids = {
+        r["item_id"]
+        for r in await db.fetchall(
+            f"SELECT item_id FROM tidy_items WHERE user_id = ? AND collection_id = ? "
+            f"AND state IN ({marks})",
+            (user.id, cid, *OPEN_STATES),
+        )
+    }
+    wanted = [i for i in body.item_ids if i not in open_ids]
+    if not wanted:
+        raise ApiError(409, "already_open", "Those items are already being tidied.")
+    client = await state.memberships.client(user, cid)
+    try:
+        reads = await asyncio.gather(*(client.item(i) for i in wanted), return_exceptions=True)
+    except HomeboxError as exc:  # pragma: no cover: gather returns them
+        raise await state.memberships.translate(user, cid, exc) from None
+    names: dict[str, str] = {}
+    for item_id, read in zip(wanted, reads, strict=True):
+        if isinstance(read, HomeboxNotFound):
+            continue  # not in this collection, or gone: nothing to tidy
+        if isinstance(read, HomeboxError):
+            raise await state.memberships.translate(user, cid, read) from None
+        if isinstance(read, BaseException):
+            raise read
+        if not read.get("archived") and not is_place(read):
+            names[item_id] = str(read.get("name") or "")[:255]
+    if not names:
+        raise ApiError(409, "nothing_to_tidy", "None of those items can be tidied.")
+    now, tid = utcnow(), str(uuid.uuid4())
+    rows = [(str(uuid.uuid4()), item_id, name) for item_id, name in names.items()]
+    try:
+        await db.execute_atomic(
+            [
+                (
+                    "INSERT INTO tidies (id, user_id, collection_id, photos, places, created_at, "
+                    "touched_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (tid, user.id, cid, int(body.photos), int(body.places), now, now),
+                ),
+                *(
+                    (
+                        "INSERT INTO tidy_items (id, tidy_id, user_id, collection_id, item_id, "
+                        "name, position, state) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued')",
+                        (row_id, tid, user.id, cid, item_id, name, i),
+                    )
+                    for i, (row_id, item_id, name) in enumerate(rows)
+                ),
+            ]
+        )
+    except sqlite3.IntegrityError:  # another press got there first
+        raise ApiError(409, "already_open", "Those items are already being tidied.") from None
+    if (tidier := getattr(state, "tidier", None)) is not None:
+        tidier.wake()
+    url = (state.settings.get().homebox_url or "").rstrip("/")
+    return Tidy(
+        id=tid,
+        collection_id=cid,
+        photos=body.photos,
+        places=body.places,
+        created_at=now,
+        items=[
+            TidyItem(
+                id=row_id,
+                item_id=item_id,
+                name=name,
+                url=f"{url}/item/{item_id}" if url else None,
+                revision=1,
+                state="queued",
+            )
+            for row_id, item_id, name in rows
+        ],
+    )

@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 NAME = "Homebox"
 MAX_DEPTH = 20  # Homebox itself stops about 10 levels down
 MAX_NODES = 50_000
+MAX_PHOTO_BYTES = 30_000_000
 TREE_LEVELS = 11  # Homebox's tree stops here, so nothing below can be seen
 _NO_TENANT = ("/v1/groups/all", "/v1/users/self")
 _WRITES = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -228,14 +229,16 @@ class HomeboxClient:
         method: str,
         path: str,
         *,
-        params: dict[str, str] | None = None,
+        params: dict[str, str | list[str]] | None = None,
         json: Any = None,
         files: dict[str, tuple[str, bytes, str]] | None = None,
         data: dict[str, str] | None = None,
         timeout: float = 10.0,
         tenant: str | None = None,
+        raw_up_to: int | None = None,
     ) -> Any:
-        """`tenant` overrides the collection, for the one call that is made outside any."""
+        """`tenant` overrides the collection, for the one call that is made outside any.
+        `raw_up_to` makes a good answer the bytes themselves (None when empty), up to that size."""
         method = method.upper()
         write = method in _WRITES
         headers = {"Authorization": f"Bearer {self._token}"}
@@ -258,7 +261,7 @@ class HomeboxClient:
                     files=files,
                     data=data,
                     timeout=timeout,
-                    max_bytes=MAX_LIST_BYTES,
+                    max_bytes=raw_up_to or MAX_LIST_BYTES,
                 )
         except SendFailed as exc:
             raise HomeboxUnavailable(str(exc), maybe_done=write and exc.sent) from None
@@ -278,6 +281,8 @@ class HomeboxClient:
             raise HomeboxUnavailable(
                 f"Homebox answered HTTP {status}.", maybe_done=write and status >= 500
             )
+        if raw_up_to is not None and status < 400:
+            return body or None
         reply = None
         if body and status != 204:
             try:
@@ -472,6 +477,56 @@ class HomeboxClient:
         if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
             raise _odd()
         return [r for r in rows if not is_place(r)]
+
+    async def items_in(
+        self, place_ids: list[str] | None, q: str | None, *, page: int, size: int = 100
+    ) -> tuple[list[dict], int]:
+        """One page of items in the given places (all of them when None), narrowed by a search.
+        Homebox matches the place an item is in, not the places below it, so the caller lists
+        those too. Places are never rows; archived items are not asked for. (rows, total)."""
+        params: dict[str, str | list[str]] = {"page": str(page), "pageSize": str(size)}
+        if place_ids:
+            params["parentIds"] = [uuid_text(p) for p in place_ids]  # one `parentIds=` each
+        if q:
+            params["q"] = q
+        data = await self.request("GET", "/v1/entities", params=params)
+        rows = data.get("items") if isinstance(data, dict) else None
+        total = data.get("total") if isinstance(data, dict) else None
+        if (
+            not isinstance(rows, list)
+            or not all(isinstance(r, dict) for r in rows)
+            or not isinstance(total, int)
+            or isinstance(total, bool)
+        ):
+            raise _odd()
+        return [r for r in rows if not is_place(r)], total
+
+    async def main_photo(self, item: dict) -> bytes | None:
+        """The item's primary photo, as stored, or None when it has none (or the file is gone).
+        `item` is a read of the whole item, which lists its attachments."""
+        rows = item.get("attachments")
+        photo = next(
+            (
+                r
+                for r in (rows if isinstance(rows, list) else [])
+                if isinstance(r, dict)
+                and r.get("type") == "photo"
+                and r.get("primary") is True
+                and isinstance(r.get("id"), str)
+            ),
+            None,
+        )
+        if photo is None or not isinstance(item.get("id"), str):
+            return None
+        try:
+            return await self.request(
+                "GET",
+                f"/v1/entities/{uuid_text(item['id'])}/attachments/{uuid_text(photo['id'])}",
+                timeout=30.0,
+                raw_up_to=MAX_PHOTO_BYTES,
+            )
+        except HomeboxNotFound:
+            return None
 
     async def create_tag(self, name: str) -> Tag:
         """Make a tag. A lost answer is maybe_done: the caller looks at the tags before again."""
