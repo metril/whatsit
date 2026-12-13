@@ -364,8 +364,7 @@ async def refit(state, label: LabelRow) -> None:
         definition = _make(choice, facts, kinds, tape, url)
         preview = await lm.preview(definition)
     except LabelMakerError:
-        await _fail(db, label, UNREACHABLE)
-        return
+        return  # stays as it was: stale, and a free refit works again once it answers
     except Rejected as exc:
         await _fail(db, label, _couldnt_fit(exc.message))
         return

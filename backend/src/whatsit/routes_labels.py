@@ -146,6 +146,8 @@ async def require_label(request: Request, label_id: UUID, user: CurrentUser) -> 
     if row is None:
         raise NOT_FOUND
     await require_session(request, UUID(row.session_id), user)
+    if await find_draft(request.app.state.db, row.draft_id) is None:
+        raise NOT_FOUND  # its photo is deleted: the label is hidden, and nothing may change it
     return row
 
 

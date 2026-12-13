@@ -685,11 +685,5 @@ class AdjustIn(BaseModel):
     words: Annotated[str, Field(min_length=1, max_length=300)]
 
 
-class RevisionIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    revision: Annotated[int, Field(ge=1, le=2**31)]
-
-
 class PickIn(RevisionIn):
     on: bool

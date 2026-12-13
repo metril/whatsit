@@ -245,3 +245,53 @@ async def test_outsider_gets_404_on_every_label_route(hb):
         r = await hb.client.request(method, path.format(sid=sid, lid=lid), json=body)
         assert r.status_code in (200, 202, 409), (method, path, r.status_code)
     await outsider.aclose()
+
+
+async def test_hidden_labels_change_nothing(hb):
+    from pictures import jpeg
+    from shoot import pictures_done, put_photo
+
+    await connect_labelmaker(hb)
+    jobs, ai = await own_jobs(hb)
+    db = hb.app.state.db
+    sid = await start(hb.client, hb.collection)
+    did = await saved_item(hb, sid)
+    pid = new_id()
+    gid = (await db.fetchone("SELECT group_id FROM drafts WHERE id = ?", (did,)))["group_id"]
+    assert (await put_photo(hb.client, sid, gid, jpeg(), pid=pid)).status_code == 201
+    assert await pictures_done(hb.app, pid) == "ready"
+    await db.execute("UPDATE drafts SET photo_id = ? WHERE id = ?", (pid, did))
+    lid = await ready_label(db, did, sid)
+    await db.execute("UPDATE labels SET state = 'failed' WHERE id = ?", (lid,))
+    assert (await hb.client.delete(f"/api/v1/photos/{pid}")).status_code in (200, 204)
+    before = await db.fetchone("SELECT * FROM labels WHERE id = ?", (lid,))
+    for method, path, body in LABEL_ROUTES[2:]:
+        r = await hb.client.request(method, path.format(sid=sid, lid=lid), json=body)
+        assert r.status_code == 404, (path, r.status_code)
+    await jobs.drain()
+    assert dict(await db.fetchone("SELECT * FROM labels WHERE id = ?", (lid,))) == dict(before)
+    assert await db.fetchall("SELECT id FROM jobs WHERE kind = 'label'") == []
+    assert ai.calls == 0
+
+
+async def test_unreachable_labelmaker_leaves_a_stale_label_as_it_was(hb):
+    lm = await connect_labelmaker(hb)
+    await own_jobs(hb)
+    sid = await start(hb.client, hb.collection)
+    did = await saved_item(hb, sid)
+    lid = await ready_label(hb.app.state.db, did, sid, tape={"width_mm": 24.0, "family": "tze"})
+    lm.forced = __import__("httpx").ConnectError("boom")
+    await make(hb, sid)
+    seen = (await listed(hb, sid))["labels"][0]
+    assert (seen["id"], seen["state"], seen["stale"], seen["problem"]) == (lid, "ready", True, None)
+
+
+async def test_tape_checked_against_the_labelmaker_given_in_the_same_request(hb):
+    admin, _ = await connect_other(hb, "bea-key-0004")
+    await connect_labelmaker(hb)
+    await hb.app.state.settings.update({"labelmaker_url": None})  # not set up when the PUT starts
+    r = await admin.put("/api/v1/settings", json={
+        "labelmaker_url": "https://labels.example.com", "labelmaker_key": KEY,
+        "label_tape": {"width_mm": 12, "family": "tze"}})  # fmt: skip
+    assert r.status_code == 200 and r.json()["label_tape"]["width_mm"] == 12.0
+    await admin.aclose()

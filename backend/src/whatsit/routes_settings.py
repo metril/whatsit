@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Query, Request
@@ -90,7 +91,10 @@ async def _check_tape(values: SettingsValues, changes: dict[str, Any]) -> None:
         tape = Tape.model_validate(changes.get("label_tape"))
     except ValidationError:
         return  # null clears it; a malformed one is refused with the rest of the body
-    if tape not in await tapes_of(values):
+    # The label maker given in the same request, when there is one.
+    url = changes.get("labelmaker_url", values.labelmaker_url)
+    key = changes.get("labelmaker_key", values.labelmaker_key)
+    if tape not in await tapes_of(SimpleNamespace(labelmaker_url=url, labelmaker_key=key)):
         raise ApiError(422, "unknown_tape", "The label maker has no such tape.")
 
 
