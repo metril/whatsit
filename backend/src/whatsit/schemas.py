@@ -504,6 +504,8 @@ class Draft(BaseModel):
     add_quantity: bool
     correcting: bool
     can_undo: bool
+    auto: bool
+    codes: list[str]
 
 
 class TargetIn(BaseModel):

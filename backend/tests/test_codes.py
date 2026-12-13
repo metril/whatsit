@@ -234,3 +234,13 @@ async def test_lookup_through_the_real_client_down_is_not_kept(hb):
     assert await real_hints(hb, EAN) == []
     assert hb.fake.barcode_queries == [EAN]
     assert await hb.app.state.db.fetchall("SELECT code FROM barcodes") == []
+
+
+async def test_draft_carries_codes_and_auto_flag(world):
+    w = await world(Shop())
+    gid = await shot_with(w, [EAN, OTHERS[0]], [EAN])
+    _, (d,) = await w.drafts(gid)
+    assert d.codes == [EAN, OTHERS[0]] and d.auto is False
+    await w.db.execute("UPDATE drafts SET approved_how = 'auto' WHERE id = ?", (d.id,))
+    _, (d,) = await w.drafts(gid)
+    assert d.auto is True

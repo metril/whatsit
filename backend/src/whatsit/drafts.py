@@ -37,8 +37,13 @@ CAN_UNDO = (
     "AND s.step = 'create' AND s.outcome = 'done') AND NOT EXISTS (SELECT 1 FROM photos p "
     "WHERE p.group_id = d.group_id AND p.purged_at IS NOT NULL)) AS can_undo"
 )
+CODES = (
+    "(SELECT json_group_array(t) FROM (SELECT j.value ->> 'text' AS t FROM photos p, "
+    "json_each(p.codes) j WHERE p.group_id = d.group_id AND p.deleted_at IS NULL "
+    "GROUP BY t ORDER BY MIN(p.rowid), MIN(j.key))) AS codes"
+)
 WITH_APPROVER = (
-    f"SELECT d.*, u.name AS approver, {CAN_UNDO} FROM drafts d "
+    f"SELECT d.*, u.name AS approver, {CAN_UNDO}, {CODES} FROM drafts d "
     "LEFT JOIN users u ON u.id = d.approved_by"
 )
 
@@ -80,6 +85,8 @@ def draft_of(row: Any, homebox_url: str | None = None, *, correcting: bool = Fal
         add_quantity=bool(row["add_quantity"]),
         correcting=correcting,
         can_undo=bool(row["can_undo"]),
+        auto=row["approved_how"] == "auto",
+        codes=json.loads(row["codes"] or "[]"),
     )
 
 
@@ -141,7 +148,7 @@ async def drafts_view(
         )
     }
     draft_rows = await db.fetchall(
-        f"SELECT d.*, u.name AS approver, {CAN_UNDO} FROM drafts d "
+        f"SELECT d.*, u.name AS approver, {CAN_UNDO}, {CODES} FROM drafts d "
         "JOIN photo_groups g ON g.id = d.group_id "
         "LEFT JOIN users u ON u.id = d.approved_by WHERE d.session_id = ? AND d.state != 'merged' "
         "ORDER BY g.created_at, d.group_id, d.position, d.created_at, d.id",
