@@ -1,6 +1,7 @@
 import json
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 import respx
 from conftest import login_as, set_oidc_active
@@ -13,6 +14,7 @@ from whatsit.ai.types import AiError, Pause
 from whatsit.db import utcnow
 from whatsit.documents.match import match_receipt, proposals
 from whatsit.documents.schema import MatchResult
+from whatsit.paperless_client import REFUSED
 from whatsit.spending import Paused
 
 TOKEN = "pl-alex-token-1"
@@ -40,7 +42,11 @@ class World:
     async def receipt(self, content=SECRET_TEXT, *, title="Drill invoice", **doc) -> str:
         self.n += 1
         self.paperless.doc(
-            self.n, ago(2), title=title, content=content, **{"correspondent": 5, **doc}
+            self.n,
+            ago(2),
+            title=title,
+            content=content,
+            **{"correspondent": 5, "document_type": 7, **doc},
         )
         rid = new_id()
         await self.app.state.db.execute(
@@ -83,12 +89,15 @@ async def world(make_client):
         paperless = FakePaperless(mock)
         paperless.user(TOKEN, "alex")
         paperless.type_names = {7: "Invoice"}
+        paperless.tag_names = {1: "receipt"}
         paperless.correspondent_names = {5: "Acme Ltd"}
         cid = hb.collection("alex-key", "Home")
         assert (await c.put("/api/v1/me/connections/homebox", json={"token": "alex-key"})).json()[
             "ok"
         ]
         assert (await c.put("/api/v1/me/connections/paperless", json={"token": TOKEN})).json()["ok"]
+        body = {"collection_id": cid, "tag_ids": [1], "type_ids": [7]}
+        assert (await c.put("/api/v1/documents/choices", json=body)).status_code == 200
         yield World(app, c, user, cid, hb, paperless, mock)
 
 
@@ -318,3 +327,77 @@ async def test_a_round_matches_at_most_50(world):
     assert provider.calls == 50
     rows = await world.app.state.db.fetchall("SELECT state FROM receipts WHERE state = 'queued'")
     assert len(rows) == 2
+
+
+async def test_unchosen_document_is_dropped_without_ai(world):
+    world.item("Bosch drill")
+    rid = await world.receipt(tags=[1])
+    provider = world.ai(match_reply(match_line("Drill", "i1")))
+    world.paperless.docs[-1].update(tags=[], document_type=None)  # untagged since it was queued
+    await match_receipt(world.app.state, rid)
+    assert provider.calls == 0 and await world.row(rid) is None
+
+
+async def test_choices_change_deletes_queued_and_failed(world):
+    queued, failed, ready = [await world.receipt() for _ in range(3)]
+    db = world.app.state.db
+    await db.execute("UPDATE receipts SET state = 'failed' WHERE id = ?", (failed,))
+    await db.execute("UPDATE receipts SET state = 'ready' WHERE id = ?", (ready,))
+    body = {"collection_id": world.cid, "tag_ids": [], "type_ids": [7]}
+    assert (await world.client.put("/api/v1/documents/choices", json=body)).status_code == 200
+    assert await world.row(queued) is None and await world.row(failed) is None
+    assert (await world.row(ready))["state"] == "ready"
+
+
+async def test_outage_never_fails_a_receipt(world):
+    rid = await world.receipt()
+    provider = world.ai(match_reply())
+    world.paperless.forced = httpx.Response(503)
+    for _ in range(4):
+        await match_receipt(world.app.state, rid)
+    row = await world.row(rid)
+    assert (row["state"], row["attempts"]) == ("queued", 0)
+    world.paperless.forced = httpx.ConnectError("down")
+    await match_receipt(world.app.state, rid)
+    assert (await world.row(rid))["attempts"] == 0 and provider.calls == 0
+
+
+async def test_deleted_document_counts_an_attempt(world):
+    rid = await world.receipt()
+    world.ai(match_reply())
+    world.paperless.docs.clear()
+    for n in (1, 2):
+        await match_receipt(world.app.state, rid)
+        assert (await world.row(rid))["attempts"] == n
+    await match_receipt(world.app.state, rid)
+    assert (await world.row(rid))["state"] == "failed"
+
+
+async def test_refused_token_sets_problem_and_keeps_receipt_queued(world):
+    rid = await world.receipt()
+    provider = world.ai(match_reply())
+    world.paperless.users.clear()
+    await match_receipt(world.app.state, rid)
+    row = await world.row(rid)
+    assert (row["state"], row["attempts"]) == ("queued", 0) and provider.calls == 0
+    choice = await world.app.state.db.fetchone("SELECT problem FROM document_choices")
+    assert choice["problem"] == REFUSED
+
+
+async def test_start_resets_matching_receipts(world):
+    rid = await world.receipt()
+    await world.app.state.db.execute("UPDATE receipts SET state = 'matching' WHERE id = ?", (rid,))
+    checker = world.app.state.documents
+    await checker.stop()
+    await checker.start()
+    await checker.stop()
+    assert (await world.row(rid))["state"] == "queued"
+
+
+async def test_match_receipt_itself_waits_for_the_gate(world, monkeypatch):
+    world.item("Bosch drill")
+    rid = await world.receipt()
+    provider = world.ai(match_reply(match_line("Drill", "i1")))
+    monkeypatch.setattr(world.app.state.jobs, "gate", lambda: Pause("busy", "busy"))
+    await match_receipt(world.app.state, rid)
+    assert provider.calls == 0 and (await world.row(rid))["state"] == "queued"

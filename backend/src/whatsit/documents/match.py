@@ -4,6 +4,7 @@ each line is. Reads only: nothing here writes to Homebox, and it imports nothing
 The AI's words are checked against the schema, and an item ref that is not on the shortlist is
 dropped: that line is then unmatched."""
 
+import json
 import logging
 import uuid
 from calendar import monthrange
@@ -16,7 +17,13 @@ from whatsit.documents.schema import DocField, MatchResult
 from whatsit.documents.shortlist import Candidate, shortlist
 from whatsit.errors import ApiError
 from whatsit.homebox_client import HomeboxClient, HomeboxError
-from whatsit.paperless_client import REFUSED, Paperless, PaperlessError, PaperlessRefused
+from whatsit.paperless_client import (
+    REFUSED,
+    Paperless,
+    PaperlessError,
+    PaperlessGone,
+    PaperlessRefused,
+)
 from whatsit.recognise.rules import clean_text
 from whatsit.spending import Paused
 from whatsit.users import get_user
@@ -36,6 +43,8 @@ async def match_receipt(
     """queued -> matching -> ready | nothing | failed, or back to queued when it must wait.
     `newest` holds each person's newest items per collection, fetched once for a whole round."""
     db = state.db
+    if state.jobs.gate() is not None:
+        return
     claimed = await db.fetchall(
         "UPDATE receipts SET state = 'matching' WHERE id = ? AND state = 'queued' "
         "RETURNING user_id, collection_id, doc_id",
@@ -78,8 +87,13 @@ async def _match(state: Any, rid: str, user_id: int, collection: str, doc_id: in
             "UPDATE document_choices SET problem = ? WHERE user_id = ?", (REFUSED, user_id)
         )
         return await _release(db, rid)
-    except PaperlessError:
+    except PaperlessGone:
         return await _release(db, rid, attempt=True, problem=UNREAD)
+    except PaperlessError:
+        return await _release(db, rid)  # unreachable or unwell: a wait, not a failure
+    if not await _chosen(db, user_id, collection, doc):
+        await db.execute("DELETE FROM receipts WHERE id = ? AND state = 'matching'", (rid,))
+        return
     try:
         user = await get_user(db, user_id)
         if user is None:
@@ -157,6 +171,21 @@ async def _store(db: Any, rid: str, result: MatchResult, candidates: list[Candid
 
 
 # -- what the document proposes for an item ----------------------------------------------------
+
+
+async def _chosen(db: Any, user_id: int, collection: str, doc: Any) -> bool:
+    """Does the document still have a tag or type the person chose now, in this collection?"""
+    row = await db.fetchone(
+        "SELECT collection_id, tag_ids, type_ids FROM document_choices "
+        "WHERE user_id = ? AND problem IS NULL",
+        (user_id,),
+    )
+    if row is None or row["collection_id"] != collection:
+        return False
+    return bool(
+        set(json.loads(row["tag_ids"])) & set(doc.tags)
+        or (doc.document_type is not None and doc.document_type in json.loads(row["type_ids"]))
+    )
 
 
 def _day(text: str | None) -> date | None:

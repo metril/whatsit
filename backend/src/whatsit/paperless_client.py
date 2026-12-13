@@ -36,6 +36,10 @@ class PaperlessRefused(PaperlessError):  # 401 or 403
     pass
 
 
+class PaperlessGone(PaperlessError):  # 404: the document is not there (any more)
+    pass
+
+
 class _Unsteady(PaperlessError):  # the list changed or came in the wrong order mid-read
     pass
 
@@ -52,6 +56,8 @@ class PaperDoc:
     modified: str
     correspondent: str | None
     content: str
+    tags: tuple[int, ...] = ()
+    document_type: int | None = None
 
 
 def detail_link(paperless_url: str, doc_id: int) -> str:
@@ -226,6 +232,8 @@ class Paperless:
             raise _NoPermission(ODD)
         if status in (401, 403):
             raise PaperlessRefused(REFUSED)
+        if status == 404:
+            raise PaperlessGone("Paperless has no such document.")
         if status >= 500:
             raise PaperlessError(f"Paperless had a server error (HTTP {status}).")
         if status >= 400:
@@ -271,6 +279,7 @@ def _doc(row: dict, names: dict[int, str], content: str) -> PaperDoc:
         raise PaperlessError(ODD) from None
     created = row.get("created")
     correspondent = row.get("correspondent")
+    tags, kind = row.get("tags"), row.get("document_type")
     return PaperDoc(
         id=_int(row.get("id")),
         title=_text(row, "title"),
@@ -278,4 +287,6 @@ def _doc(row: dict, names: dict[int, str], content: str) -> PaperDoc:
         modified=modified,
         correspondent=names.get(correspondent) if isinstance(correspondent, int) else None,
         content=content,
+        tags=tuple(t for t in tags if isinstance(t, int)) if isinstance(tags, list) else (),
+        document_type=kind if isinstance(kind, int) and not isinstance(kind, bool) else None,
     )

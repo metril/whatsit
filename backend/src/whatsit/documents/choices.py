@@ -81,14 +81,29 @@ async def set_choices(state: Any, user: User, body: ChoicesIn) -> Choices:
     cursor = None
     if tag_ids or type_ids:
         cursor = (datetime.now(UTC) - timedelta(days=FIRST_LOOK_DAYS)).isoformat()
-    await state.db.execute(
-        "INSERT INTO document_choices (user_id, collection_id, tag_ids, type_ids, cursor, problem) "
-        "SELECT ?, ?, ?, ?, ?, NULL WHERE "
-        + _STILL_CONNECTED
-        + " ON CONFLICT (user_id) DO UPDATE SET "
-        "collection_id = excluded.collection_id, tag_ids = excluded.tag_ids, "
-        "type_ids = excluded.type_ids, cursor = excluded.cursor, problem = NULL",
-        (user.id, collection.id, json.dumps(tag_ids), json.dumps(type_ids), cursor, user.id),
+    await state.db.execute_atomic(
+        [
+            (  # waiting documents were queued under the old choices: the new look finds them again
+                "DELETE FROM receipts WHERE user_id = ? AND state IN ('queued', 'failed')",
+                (user.id,),
+            ),
+            (
+                "INSERT INTO document_choices (user_id, collection_id, tag_ids, type_ids, cursor, "
+                "problem) SELECT ?, ?, ?, ?, ?, NULL WHERE "
+                + _STILL_CONNECTED
+                + " ON CONFLICT (user_id) DO UPDATE SET "
+                "collection_id = excluded.collection_id, tag_ids = excluded.tag_ids, "
+                "type_ids = excluded.type_ids, cursor = excluded.cursor, problem = NULL",
+                (
+                    user.id,
+                    collection.id,
+                    json.dumps(tag_ids),
+                    json.dumps(type_ids),
+                    cursor,
+                    user.id,
+                ),
+            ),
+        ]
     )
     return await get_choices(state, user)
 
