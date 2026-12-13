@@ -16,6 +16,8 @@ _DATES = ("purchase_date", "warranty_expires")
 
 def current_value(item: dict[str, Any], field: DocField) -> str | None:
     """What the item has in this field, or None when it is empty (`""`, 0 or a zero date)."""
+    if field == "warranty_expires" and item.get("lifetimeWarranty") is True:
+        return "lifetime"  # no expiry to fill: the warranty never ends
     value = item.get(HOMEBOX[field])
     if isinstance(value, bool) or value is None:
         return None

@@ -125,13 +125,34 @@ async def test_link_attached_once_even_on_retry(world):  # noqa: F811
 
 async def test_existing_link_not_duplicated(world):  # noqa: F811
     by_path = world.item("A", attachments=[{"path": link_url(world), "title": "x"}])
-    by_title = world.item(
-        "B", attachments=[{"path": "https://x.example.com", "title": "Drill invoice"}]
-    )
-    rid, _ = await world.receipt(world.alex, lines=[("A", by_path, 1), ("B", by_title, 1)])
+    rid, _ = await world.receipt(world.alex, lines=[("A", by_path, 1)])
     assert (await approve(world, rid)).json()["state"] == "saved"
     assert world.hb.links == []
     assert all(ln["linked_at"] and ln["filled_at"] for ln in await lines(world, rid))
+
+
+async def test_same_title_other_document_is_still_linked(world):  # noqa: F811
+    other = world.item(
+        "B", attachments=[{"path": "https://x.example.com/other", "title": "Drill invoice"}]
+    )
+    rid, _ = await world.receipt(world.alex, lines=[("B", other, 1)])
+    assert (await approve(world, rid)).json()["state"] == "saved"
+    assert len(world.hb.links) == 1 and world.hb.links[0]["item"] == other
+    assert all(ln["linked_at"] for ln in await lines(world, rid))
+
+
+def test_lifetime_warranty_counts_as_filled():
+    current = {"lifetimeWarranty": True, "warrantyExpires": "0001-01-01T00:00:00Z"}
+    proposed = {"warranty_expires": "2028-01-05", "purchase_date": "2026-01-05"}
+    assert fill(current, proposed, set()) == {"purchaseDate": "2026-01-05"}
+    assert fill(current, proposed, {"warranty_expires"})["warrantyExpires"] == "2028-01-05"
+
+
+async def test_lifetime_warranty_is_not_overwritten_on_save(world):  # noqa: F811
+    drill = world.item("Drill", attachments=[], lifetimeWarranty=True)
+    rid, _ = await world.receipt(world.alex, lines=[("Drill", drill, 5)])
+    assert (await approve(world, rid)).json()["state"] == "saved"
+    assert "warrantyExpires" not in world.hb.items[world.cid][drill]
 
 
 async def test_two_lines_one_item_one_link(world):  # noqa: F811

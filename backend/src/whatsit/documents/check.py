@@ -15,7 +15,7 @@ from typing import Any
 
 from whatsit.db import utcnow
 from whatsit.documents.choices import FIRST_LOOK_DAYS
-from whatsit.documents.match import match_receipt
+from whatsit.documents.match import AI_PAUSED, PERSON_WAITS, match_receipt
 from whatsit.errors import ApiError
 from whatsit.paperless_client import (
     REFUSED,
@@ -135,20 +135,31 @@ class DocumentChecker:
         """The oldest queued documents, at most 50 a round. Pausing AI pauses only this: the
         documents stay queued and the next round tries again."""
         rows = await self._db.fetchall(
-            "SELECT r.id FROM receipts r JOIN document_choices c ON c.user_id = r.user_id "
+            "SELECT id, user_id FROM ("
+            "SELECT r.id, r.user_id, r.created_at, r.rowid AS rid, "
+            "ROW_NUMBER() OVER (PARTITION BY r.user_id ORDER BY r.created_at, r.rowid) AS turn "
+            "FROM receipts r JOIN document_choices c ON c.user_id = r.user_id "
             "WHERE r.state = 'queued' AND c.problem IS NULL AND c.collection_id IS NOT NULL "
-            "AND (c.tag_ids != '[]' OR c.type_ids != '[]') "
-            "ORDER BY r.created_at, r.rowid LIMIT ?",
+            "AND (c.tag_ids != '[]' OR c.type_ids != '[]')) "
+            "ORDER BY turn, created_at, rid LIMIT ?",  # one each in turn, so nobody is crowded out
             (MATCH_PER_ROUND,),
         )
         newest: dict[tuple[int, str], list[dict]] = {}
+        skipped: set[int] = set()
         for row in rows:
+            if row["user_id"] in skipped:
+                continue
             if self._state.jobs.gate() is not None:
                 return
             try:
-                await match_receipt(self._state, row["id"], newest=newest)
+                outcome = await match_receipt(self._state, row["id"], newest=newest)
             except Exception:
                 log.exception("One document could not be matched")
+                continue
+            if outcome == PERSON_WAITS:
+                skipped.add(row["user_id"])
+            elif outcome == AI_PAUSED:
+                return
 
     # -- one person ---------------------------------------------------------------------------
 

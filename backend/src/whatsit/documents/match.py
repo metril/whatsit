@@ -35,24 +35,29 @@ UNREAD = "Paperless couldn't give this document. Try again."
 WAITS = ("auth", "credit", "rate_limit", "connection", "unsupported")
 
 
+# What a try says to the round: carry on, leave this person for the rest of the round (they
+# could not be reached, and no attempt was counted), or stop (AI is paused).
+DONE, PERSON_WAITS, AI_PAUSED = "done", "person", "paused"
+
+
 async def match_receipt(
     state: Any, receipt_id: str, *, newest: dict[tuple[int, str], list[dict]] | None = None
-) -> None:
+) -> str:
     """queued -> matching -> ready | nothing | failed, or back to queued when it must wait.
     `newest` holds each person's newest items per collection, fetched once for a whole round."""
     db = state.db
     if state.jobs.gate() is not None:
-        return
+        return AI_PAUSED
     claimed = await db.fetchall(
         "UPDATE receipts SET state = 'matching' WHERE id = ? AND state = 'queued' "
         "RETURNING user_id, collection_id, doc_id",
         (receipt_id,),
     )
     if not claimed:
-        return
+        return DONE
     user_id, collection, doc_id = (claimed[0][k] for k in ("user_id", "collection_id", "doc_id"))
     try:
-        await _match(state, receipt_id, user_id, collection, doc_id, newest)
+        return await _match(state, receipt_id, user_id, collection, doc_id, newest)
     except BaseException:  # cancelled, or a bug: the document is tried again later
         await _release(db, receipt_id)
         raise
@@ -72,48 +77,68 @@ async def _release(
     )  # fmt: skip
 
 
-async def _match(state: Any, rid: str, user_id: int, collection: str, doc_id: int, newest) -> None:
+async def _match(state: Any, rid: str, user_id: int, collection: str, doc_id: int, newest) -> str:
     db = state.db
     row = await db.fetchone("SELECT paperless_token AS token FROM users WHERE id = ?", (user_id,))
     url = state.settings.get().paperless_url
     if row is None or row["token"] is None or not url:
-        return await _release(db, rid)
+        return await _wait(db, rid)
     try:
         doc = await Paperless(url, state.box.decrypt(row["token"])).document(doc_id)
     except PaperlessRefused:
         await db.execute(
             "UPDATE document_choices SET problem = ? WHERE user_id = ?", (REFUSED, user_id)
         )
-        return await _release(db, rid)
+        return await _wait(db, rid)
     except PaperlessGone:
-        return await _release(db, rid, attempt=True, problem=UNREAD)
+        await _release(db, rid, attempt=True, problem=UNREAD)
+        return DONE
     except PaperlessError:
-        return await _release(db, rid)  # unreachable or unwell: a wait, not a failure
-    if not await _chosen(db, user_id, collection, doc):
-        await db.execute("DELETE FROM receipts WHERE id = ? AND state = 'matching'", (rid,))
-        return
+        return await _wait(db, rid)  # unreachable or unwell: a wait, not a failure
+    if not await _drop_unchosen(db, rid, user_id, collection, doc):
+        return DONE
     try:
         user = await get_user(db, user_id)
         if user is None:
-            return await _release(db, rid)
+            return await _wait(db, rid)
         await state.memberships.require(user, collection)
         client = await state.memberships.client(user, collection)
         candidates = await _shortlist(client, doc, user_id, collection, newest)
     except (ApiError, HomeboxError) as exc:
         log.info("A document could not be matched yet: %s", type(exc).__name__)
-        return await _release(db, rid)
+        return await _wait(db, rid)
+    # Homebox can be slow: look again, so nothing the person has just un-chosen goes to the AI.
+    if not await _drop_unchosen(db, rid, user_id, collection, doc):
+        return DONE
     try:
         got = await state.ai.generate(
             "match", [], match_prompt(doc, candidates), MatchResult,
             person_id=user_id, group_id=None,
         )  # fmt: skip
     except Paused:
-        return await _release(db, rid)
+        await _release(db, rid)
+        return AI_PAUSED
     except AiError as exc:
         if exc.kind in WAITS:
-            return await _release(db, rid)
-        return await _release(db, rid, attempt=True, now=exc.kind == "invalid_response")
+            await _release(db, rid)
+        else:
+            await _release(db, rid, attempt=True, now=exc.kind == "invalid_response")
+        return DONE
     await _store(db, rid, got.value, candidates)
+    return DONE
+
+
+async def _wait(db: Any, rid: str) -> str:
+    """Back to queued, no attempt counted: this person can't be served right now."""
+    await _release(db, rid)
+    return PERSON_WAITS
+
+
+async def _drop_unchosen(db: Any, rid: str, user_id: int, collection: str, doc: Any) -> bool:
+    if await _chosen(db, user_id, collection, doc):
+        return True
+    await db.execute("DELETE FROM receipts WHERE id = ? AND state = 'matching'", (rid,))
+    return False
 
 
 async def _shortlist(client: HomeboxClient, doc, user_id, collection, newest) -> list[Candidate]:

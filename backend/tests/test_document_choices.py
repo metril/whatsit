@@ -100,6 +100,27 @@ async def test_new_choices_reset_cursor_to_90_days(pl):
     assert about_90_days_ago(again["cursor"]) and again["problem"] is None
 
 
+async def test_saving_unchanged_choices_only_clears_the_problem(pl):
+    app, c, user, _, collection = pl
+    await c.put("/api/v1/documents/choices", json=body(collection))
+    await seed_receipts(app, user.id, collection)
+    await app.state.db.execute(
+        "UPDATE document_choices SET cursor = ?, problem = 'old' WHERE user_id = ?",
+        ("2026-12-01T00:00:00+00:00", user.id),
+    )
+    assert (await c.put("/api/v1/documents/choices", json=body(collection))).status_code == 200
+    again = await row(app, user.id)
+    assert again["cursor"] == "2026-12-01T00:00:00+00:00" and again["problem"] is None
+    assert await states(app, user.id) == [
+        "queued",
+        "ready",
+        "saving",
+        "failed",
+        "saved",
+        "dismissed",
+    ]
+
+
 async def seed_receipts(app, user_id, collection):
     for i, state in enumerate(("queued", "ready", "saving", "failed", "saved", "dismissed")):
         await app.state.db.execute(

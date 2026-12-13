@@ -78,13 +78,20 @@ async def set_choices(state: Any, user: User, body: ChoicesIn) -> Choices:
     tag_ids = sorted(set(body.tag_ids))
     type_ids = sorted(set(body.type_ids))
     # Nothing chosen means nothing to follow; the first look reaches back 90 days.
+    unchanged = await state.db.fetchall(  # same choices again: only the problem is cleared
+        "UPDATE document_choices SET problem = NULL WHERE user_id = ? AND collection_id = ? "
+        "AND tag_ids = ? AND type_ids = ? AND " + _STILL_CONNECTED + " RETURNING user_id",
+        (user.id, collection.id, json.dumps(tag_ids), json.dumps(type_ids), user.id),
+    )
+    if unchanged:
+        return await get_choices(state, user)
     cursor = None
     if tag_ids or type_ids:
         cursor = (datetime.now(UTC) - timedelta(days=FIRST_LOOK_DAYS)).isoformat()
     await state.db.execute_atomic(
         [
             (  # waiting documents were queued under the old choices: the new look finds them again
-                "DELETE FROM receipts WHERE user_id = ? AND (state = 'queued' "
+                "DELETE FROM receipts WHERE user_id = ? AND (state IN ('queued', 'matching') "
                 "OR (state = 'failed' AND approved_at IS NULL))",
                 (user.id,),
             ),

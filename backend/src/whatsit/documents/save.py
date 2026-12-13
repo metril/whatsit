@@ -54,13 +54,11 @@ def fill(current: dict, proposed: dict[DocField, str], replace: set[DocField]) -
     return changes
 
 
-def has_link(item: dict, url: str, title: str) -> bool:
+def has_link(item: dict, url: str) -> bool:
     rows = item.get("attachments")
     if not isinstance(rows, list):
         return False
-    return any(
-        isinstance(r, dict) and (r.get("path") == url or r.get("title") == title) for r in rows
-    )
+    return any(isinstance(r, dict) and r.get("path") == url for r in rows)
 
 
 async def approve(
@@ -163,7 +161,7 @@ async def save_receipt(state: Any, receipt_id: str) -> None:
                         (utcnow(), line["id"]),
                     )
                 if line["linked_at"] is None:
-                    if not has_link(current, url, title):
+                    if not has_link(current, url):
                         await client.attach_link(item_id, title, url, kind)
                     await db.execute(
                         "UPDATE receipt_lines SET linked_at = ? WHERE id = ?",

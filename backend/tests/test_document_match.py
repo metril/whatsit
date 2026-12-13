@@ -402,3 +402,87 @@ async def test_match_receipt_itself_waits_for_the_gate(world, monkeypatch):
     monkeypatch.setattr(world.app.state.jobs, "gate", lambda: Pause("busy", "busy"))
     await match_receipt(world.app.state, rid)
     assert provider.calls == 0 and (await world.row(rid))["state"] == "queued"
+
+
+async def test_unchosen_during_the_homebox_wait_never_reaches_the_ai(world, monkeypatch):
+    from whatsit.documents import match as match_module
+
+    world.item("Bosch drill")
+    rid = await world.receipt()
+    provider = world.ai(match_reply(match_line("Drill", "i1")))
+    real = match_module._shortlist
+
+    async def slow(*args):
+        off = {"collection_id": world.cid, "tag_ids": [], "type_ids": []}
+        assert (await world.client.put("/api/v1/documents/choices", json=off)).status_code == 200
+        return await real(*args)
+
+    monkeypatch.setattr(match_module, "_shortlist", slow)
+    await match_receipt(world.app.state, rid)
+    assert provider.calls == 0 and await world.row(rid) is None
+
+
+async def test_choices_changed_during_the_ai_call_drop_the_result(world):
+    world.item("Bosch drill")
+    rid = await world.receipt()
+    world.ai(match_reply(match_line("Drill", "i1")))
+    real = world.app.state.ai.generate
+
+    async def changing(*args, **kw):
+        new = {"collection_id": world.cid, "tag_ids": [], "type_ids": [7]}
+        assert (await world.client.put("/api/v1/documents/choices", json=new)).status_code == 200
+        return await real(*args, **kw)
+
+    world.app.state.ai.generate = changing
+    await match_receipt(world.app.state, rid)
+    assert await world.row(rid) is None and await world.lines(rid) == []
+
+
+async def test_one_stuck_person_does_not_block_another(world):
+    from whatsit.users import upsert_user
+
+    issuer = world.app.state.settings.get().oidc_issuer
+    sam = await upsert_user(world.app.state.db, issuer, "sam-sub", "sam", None, False)
+    db = world.app.state.db
+    await db.execute(
+        "INSERT INTO document_choices (user_id, collection_id, tag_ids, type_ids) "
+        "VALUES (?, ?, '[]', '[7]')",
+        (sam.id, world.cid),
+    )  # no Paperless token: every one of sam's receipts waits without counting an attempt
+    for i in range(60):
+        await db.execute(
+            "INSERT INTO receipts (id, user_id, collection_id, doc_id, title, state, created_at) "
+            "VALUES (?, ?, ?, ?, 'T', 'queued', '2026-01-01T00:00:00Z')",
+            (f"sam-{i}", sam.id, world.cid, 1000 + i),
+        )
+    world.item("Bosch drill")
+    await world.client.put(
+        "/api/v1/documents/choices",
+        json={"collection_id": world.cid, "tag_ids": [], "type_ids": [7]},
+    )
+    rid = await world.receipt()
+    world.ai(match_reply(match_line("Drill", "i1")))
+    await world.app.state.documents.drain()
+    assert (await world.row(rid))["state"] == "ready"
+    left = await db.fetchall("SELECT attempts FROM receipts WHERE user_id = ?", (sam.id,))
+    assert len(left) == 60 and all(r["attempts"] == 0 for r in left)
+
+
+async def test_the_round_stops_when_ai_is_paused(world):
+    world.item("Bosch drill")
+    await world.client.put(
+        "/api/v1/documents/choices",
+        json={"collection_id": world.cid, "tag_ids": [], "type_ids": [7]},
+    )
+    rids = [await world.receipt() for _ in range(3)]
+    world.ai(match_reply(match_line("Drill", "i1")))
+    calls = []
+
+    async def paused(*args, **kw):
+        calls.append(1)
+        raise Paused("limit")
+
+    world.app.state.ai.generate = paused
+    await world.app.state.documents.drain()
+    assert len(calls) == 1
+    assert [(await world.row(r))["state"] for r in rids] == ["queued"] * 3

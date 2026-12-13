@@ -147,6 +147,14 @@ async def test_other_person_gets_404_on_every_document_route(world):
     assert (await world.alex_client.get(f"/api/v1/documents/{nothing}")).status_code == 404
 
 
+async def test_view_shows_lifetime_warranty_as_filled(world):
+    drill = world.item("Drill", lifetimeWarranty=True, warrantyExpires="0001-01-01T00:00:00Z")
+    rid, _ = await world.receipt(world.alex, lines=[("Drill", drill, 5)])
+    line = (await world.alex_client.get(f"/api/v1/documents/{rid}")).json()["lines"][0]
+    current = {p["field"]: p["current"] for p in line["proposals"]}
+    assert current["warranty_expires"] is not None
+
+
 async def test_view_reads_current_values(world):
     drill = world.item(
         "Bosch drill",
