@@ -17,6 +17,7 @@ from whatsit.tidy.schema import GONE
 from whatsit.tidy.view import (
     KEYS,
     NOT_CHANGEABLE,
+    NOT_FOR_CHAT,
     STALE,
     _empty,
     _own_item,
@@ -29,9 +30,6 @@ from whatsit.tidy.view import (
 
 NOTHING_TICKED = ApiError(422, "nothing_ticked", "Tick something to save first.")
 PLACE_STAYED = "Everything else is back. Move it back in Homebox."
-NOT_FOR_CHAT = ApiError(
-    422, "not_for_chat", "Suggestions from chat are ticked one at a time, never all at once."
-)
 TAG_GONE = ApiError(409, "stale", "A tag was removed in Homebox. Reload and try again.")
 
 

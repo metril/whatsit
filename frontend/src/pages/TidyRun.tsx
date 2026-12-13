@@ -333,7 +333,9 @@ export function TidyRun({ admin = false }: { admin?: boolean }) {
           </p>
           {ready.length > 0 && (
             <div className="tidy-bar">
-              <Button variant="primary" unavailable={off || fresh.size === 0} onClick={tickSure}>Tick all sure</Button>
+              {q.data.origin !== "chat" && (
+                <Button variant="primary" unavailable={off || fresh.size === 0} onClick={tickSure}>Tick all sure</Button>
+              )}
               <p role="status" aria-label="Ticked">{count} {count === 1 ? "item" : "items"} with something ticked{cleared && ` ${cleared}`}</p>
             </div>
           )}

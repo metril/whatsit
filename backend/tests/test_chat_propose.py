@@ -62,11 +62,12 @@ def tag(hb, name):
 
 
 async def test_proposal_rows_are_ready_unticked_and_unsure(hb):
+    known = tag(hb, "tools")
     a, b = put(hb, "Drill"), put(hb, "Saw")
     got = await go(
         hb,
-        led(hb, a, b),
-        chat_change("i1", name="Cordless drill", new_tags=["Power tools"]),
+        led(hb, a, b, tags=[(known, "tools")]),
+        chat_change("i1", name="Cordless drill", tags=["t1"], new_tags=["Power tools"]),
         chat_change("i2", description="Hand saw."),
     )
     assert [i.state for i in got.items] == ["ready", "ready"] and got.skipped == []
@@ -75,13 +76,24 @@ async def test_proposal_rows_are_ready_unticked_and_unsure(hb):
     rows = await stored_rows(hb)
     first = json.loads(rows[0]["result"])
     assert first["fields"]["name"]["sure"] is False
+    assert {(t["id"], t["new"]) for t in first["tags"]} == {(known, False), (None, True)}
     assert all(t["sure"] is False for t in first["tags"])
     assert json.loads(rows[0]["seen"])["name"] == "Drill"
     assert hb.fake.puts == [] and hb.fake.tag_posts == []
     shown = got.items[0]
     assert shown.suggestions[0].value == "Cordless drill" and not shown.suggestions[0].sure
+    assert shown.tags and not any(t.sure for t in shown.tags)
     view = (await hb.client.get(f"/api/v1/tidies/{got.tidy_id}")).json()
     assert view["origin"] == "chat" and view["chat_id"] == tidy["chat_id"]
+
+
+async def test_again_refused_on_chat_tidy(hb):
+    a = put(hb, "Drill")
+    got = await go(hb, led(hb, a), chat_change("i1", name="Cordless drill"))
+    r = await hb.client.post(item_url(got.tidy_id, got.items[0].id, "/again"), json={"revision": 1})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "not_for_chat"
+    row = (await stored_rows(hb))[0]
+    assert row["state"] == "ready" and row["revision"] == 1 and row["result"]
 
 
 async def test_ref_not_read_this_message_dropped(hb):

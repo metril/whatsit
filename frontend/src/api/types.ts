@@ -511,6 +511,8 @@ export interface Tidy {
   places: boolean;
   created_at: string;
   items: TidyItem[];
+  origin?: "tidy" | "chat";
+  chat_id?: string | null;
 }
 export interface TidyApproveIn {
   revision: number;
