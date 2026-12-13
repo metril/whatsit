@@ -71,6 +71,20 @@ def _day(text: str | None) -> datetime | None:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
+async def search_hits(
+    client: HomeboxClient, tokens: list[str]
+) -> tuple[dict[str, dict], dict[str, int]]:
+    """Each token is one search. Rows by id, and how many searches found each; places skipped."""
+    rows: dict[str, dict] = {}
+    hits: dict[str, int] = {}
+    for token in tokens:
+        for row in await client.search_items(token, SEARCH_LIMIT):
+            if isinstance(row.get("id"), str) and not is_place(row):
+                rows.setdefault(row["id"], row)
+                hits[row["id"]] = hits.get(row["id"], 0) + 1
+    return rows, hits
+
+
 async def shortlist(
     client: HomeboxClient, doc: PaperDoc, limit: int = 30, newest: list[dict] | None = None
 ) -> list[Candidate]:
@@ -78,13 +92,7 @@ async def shortlist(
     when it was created within 60 days after the document's date; ties go to the newest.
     `newest` is the collection's newest items when the caller already has them."""
     when = _day(doc.created) or _day(doc.modified) or datetime.now(UTC)
-    rows: dict[str, dict] = {}
-    hits: dict[str, int] = {}
-    for token in search_tokens(doc.title, doc.content):
-        for row in await client.search_items(token, SEARCH_LIMIT):
-            if isinstance(row.get("id"), str) and not is_place(row):
-                rows.setdefault(row["id"], row)
-                hits[row["id"]] = hits.get(row["id"], 0) + 1
+    rows, hits = await search_hits(client, search_tokens(doc.title, doc.content))
     since = when - timedelta(days=LEAD_DAYS)
     fresh = 0
     for row in newest if newest is not None else await client.newest_items(100):
@@ -102,8 +110,8 @@ async def shortlist(
         return hits[item_id] + (1 if soon else 0), str(rows[item_id].get("createdAt") or "")
 
     best = sorted(rows, key=rank, reverse=True)[:limit]
-    opened = await _opened(client, [rows[i] for i in best])
-    found = [(i, row) for i, row in zip(best, opened, strict=True) if row is not None]
+    full = await opened(client, [rows[i] for i in best])
+    found = [(i, row) for i, row in zip(best, full, strict=True) if row is not None]
     return [
         Candidate(
             ref=f"i{n}",
@@ -117,7 +125,7 @@ async def shortlist(
     ]
 
 
-async def _opened(client: HomeboxClient, rows: list[dict]) -> list[dict | None]:
+async def opened(client: HomeboxClient, rows: list[dict]) -> list[dict | None]:
     """A list row has no serial, model or maker, so each finalist is opened. One that has gone
     since the search is dropped."""
     gate = asyncio.Semaphore(OPEN_AT_ONCE)
