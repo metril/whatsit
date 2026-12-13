@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { renderApp, where } from "../test/utils.tsx";
 import { configuredSettings, emptySettings, fakeBackend } from "../test/backend.ts";
 import { nav } from "../lib/nav.ts";
+import { http, HttpResponse } from "msw";
+import { server } from "../test/server.ts";
 
 const section = async (name: string) => within(await screen.findByRole("region", { name }));
 
@@ -212,5 +214,23 @@ describe("Settings: photos", () => {
     await user.type(input, "7");
     await user.click(photos.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(b.count("PUT", "/settings").map((c) => c.body)).toEqual([{ photo_keep_days: 7 }]));
+  });
+});
+
+describe("Settings: label tape", () => {
+  it("admin picks the tape from the label maker list", async () => {
+    const b = fakeBackend();
+    b.settings.labelmaker_url = "https://labels.example.com";
+    b.settings.labelmaker_key = { set: true };
+    server.use(http.get("/api/v1/labelmaker/tapes", () => HttpResponse.json([{ width_mm: 12, family: "tze" }, { width_mm: 24, family: "tze" }, { width_mm: 9, family: "hse_2_1" }])));
+    renderApp("/settings");
+    const user = userEvent.setup();
+    const lm = await section("Label maker");
+    const pick = await lm.findByRole("combobox", { name: "Tape" });
+    expect(pick).toHaveValue("12|tze");
+    await user.selectOptions(pick, "24 mm TZe");
+    await user.click(lm.getByRole("button", { name: "Save tape" }));
+    await waitFor(() => expect(b.count("PUT", "/settings")).toHaveLength(1));
+    expect(b.count("PUT", "/settings")[0].body).toEqual({ label_tape: { width_mm: 24, family: "tze" } });
   });
 });

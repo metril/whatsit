@@ -8,6 +8,7 @@ import { SecretField } from "../../components/SecretField.tsx";
 import { useDrafts } from "../../lib/drafts.ts";
 import { only, secretChange, textChange } from "../../lib/diff.ts";
 import type { SecretDraft } from "../../lib/diff.ts";
+import { LabelTape } from "./LabelTape.tsx";
 import { useTester } from "./useTester.tsx";
 import { addressWarnings, useSaveSettings } from "./save.ts";
 
@@ -56,6 +57,7 @@ export function LabelMakerSection({ settings }: { settings: Settings }) {
         />
         <SecretField label="Key" saved={settings.labelmaker_key.set} draft={draft.labelmaker_key} onChange={(v) => set("labelmaker_key", v)} />
       </SaveForm>
+      {settings.labelmaker_url && settings.labelmaker_key.set && !dirty && <LabelTape settings={settings} />}
     </Section>
   );
 }

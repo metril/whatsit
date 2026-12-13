@@ -1,6 +1,7 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
+import { useRef } from "react";
 import { api, ApiError, hooks } from "./client.ts";
-import type { Draft, DraftsOut } from "./types.ts";
+import type { Draft, DraftsOut, LabelsOut } from "./types.ts";
 
 export function createQueryClient(): QueryClient {
   const client = new QueryClient({
@@ -79,3 +80,35 @@ export const useDrafts = (sessionId: string, opts: { finished?: boolean; enabled
 /** Whether AI is on and what holds it; read again while results are pending. */
 export const useAiStatus = (poll = false) =>
   useQuery({ queryKey: ["ai-status"], queryFn: api.aiStatus, refetchInterval: poll ? sheetPoll.ms : false, refetchIntervalInBackground: false });
+
+/** How often labels are read again while any is being designed or a print is running. Tests shorten it. */
+export const labelPoll = { ms: 2000 };
+export const livePrint = (o: LabelsOut | undefined) => o?.prints.findLast((p) => p.state === "sending" || p.state === "printing");
+const labelsBusy = (o: LabelsOut | undefined) => !!o && (o.labels.some((l) => l.state === "designing") || !!livePrint(o));
+/**
+ * The session's labels. Opening asks for the missing designs once (and fits stale ones); after that
+ * it only reads. While a print is running, its status is read too: that is what moves a big print along.
+ */
+export function useLabels(sessionId: string) {
+  const made = useRef(false);
+  return useQuery({
+    queryKey: ["labels", sessionId],
+    queryFn: async () => {
+      let out: LabelsOut;
+      if (made.current) out = await api.labels(sessionId);
+      else {
+        out = await api.makeLabels(sessionId);
+        made.current = true;
+      }
+      const live = livePrint(out);
+      if (live) {
+        const now = await api.printStatus(live.id).catch(() => live);
+        if (now.state !== live.state) out = await api.labels(sessionId);
+        else out = { ...out, prints: out.prints.map((p) => (p.id === now.id ? now : p)) };
+      }
+      return out;
+    },
+    refetchInterval: (q) => (q.state.error ? false : labelsBusy(q.state.data) ? labelPoll.ms : false),
+    refetchIntervalInBackground: false,
+  });
+}

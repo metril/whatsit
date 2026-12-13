@@ -837,3 +837,24 @@ describe("sure drafts", () => {
     expect(loadPrefs(1)).toMatchObject({ collectionId: CID, placeId: g.place_id, placePath: ["Shed"] });
   });
 });
+
+describe("the contact sheet: labels link", () => {
+  it("offers Labels (n) once something is saved, and not before", async () => {
+    const g = group(1, [1], ["Garage"]);
+    const s = fakeSessions([g]);
+    s.ai.groups = { [g.id]: groupAi("done") };
+    s.ai.drafts = [draft(g.id, "Claw hammer", { state: "ready", photo_id: g.photos[0].id })];
+    open();
+    await screen.findByRole("list", { name: /in the order they were shot/ });
+    expect(screen.queryByRole("link", { name: /^Labels/ })).not.toBeInTheDocument();
+  });
+
+  it("links to the labels page with the count", async () => {
+    const g = group(1, [1], ["Garage"]);
+    const s = fakeSessions([g]);
+    s.ai.groups = { [g.id]: groupAi("done") };
+    s.ai.drafts = [draft(g.id, "Claw hammer", { state: "saved", photo_id: g.photos[0].id })];
+    open();
+    expect(await screen.findByRole("link", { name: "Labels (1)" })).toHaveAttribute("href", `/sessions/${SID}/labels`);
+  });
+});
