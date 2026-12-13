@@ -91,3 +91,26 @@ async def test_shortlist_capped_at_30_no_places(world):
     assert len(got) == 30
     assert all("Garage" not in c.name for c in got)
     assert len(await shortlist(client, paper("Bosch Makita"), limit=5)) == 5
+
+
+async def test_created_soon_after_the_document_scores_one_more(world):
+    fake, cid, client = world
+    soon = add(fake, cid, "Alpha", 5)
+    late = add(fake, cid, "Beta", 100)  # newer, but past the 60 days: no bonus
+    got = await shortlist(client, paper("Zzzzz"))
+    assert [c.item_id for c in got] == [soon, late]
+
+
+async def test_items_older_than_7_days_before_the_document_are_not_added(world):
+    fake, cid, client = world
+    add(fake, cid, "Alpha", -30)
+    kept = add(fake, cid, "Beta", -6)
+    got = await shortlist(client, paper("Zzzzz"))
+    assert [c.item_id for c in got] == [kept]
+
+
+async def test_only_the_20_newest_recent_items_are_added(world):
+    fake, cid, client = world
+    for n in range(25):
+        add(fake, cid, f"Part {n}", -5 + n * 0.01)
+    assert len(await shortlist(client, paper("Zzzzz"))) == 20

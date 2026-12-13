@@ -233,6 +233,16 @@ async def test_choices_changed_during_a_read_drop_that_read(two):
     fake.after_first_page = change
     assert await app.state.documents.check_person(alex[1].id) == 0
     assert await receipts(app, alex[1]) == []
+    assert (await choices_row(app, alex[1]))["cursor"] == "2020-01-01T00:00:00+00:00"
+
+
+async def test_check_now_409_when_token_refused(two):
+    app, alex, _, fake = two
+    await choose(alex)
+    del fake.users[ALEX]
+    await app.state.documents.drain()
+    r = await alex[0].post("/api/v1/documents/check", json={})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "needs_reconnect"
 
 
 async def test_check_now_409_when_off(two):

@@ -72,10 +72,12 @@ class DocumentChecker:
 
     async def check_now(self, user: User) -> None:
         row = await self._db.fetchone(
-            f"SELECT 1 FROM document_choices WHERE user_id = ? AND {_ON}", (user.id,)
+            f"SELECT problem FROM document_choices WHERE user_id = ? AND {_ON}", (user.id,)
         )
         if row is None:
             raise ApiError(409, "matching_off", "Choose Paperless tags or types first.")
+        if row["problem"] is not None:
+            raise ApiError(409, "needs_reconnect", REFUSED)
         self._asked.add(user.id)
         self._wake_event.set()
 
@@ -146,12 +148,12 @@ class DocumentChecker:
         except PaperlessError as exc:
             log.warning("Paperless could not be read for one person: %s", exc)
             return 0  # the cursor stays; the next round tries again
-        before = await self._count(user_id)
-        await self._db.execute_atomic(self._statements(row, ciphertext, cursor, docs))
-        return await self._count(user_id) - before
+        ids = [uuid.uuid4().hex for _ in docs]
+        await self._db.execute_atomic(self._statements(row, ciphertext, cursor, docs, ids))
+        return await self._made(ids)
 
     def _statements(
-        self, row: Any, ciphertext: str, cursor: str, docs: list[PaperDoc]
+        self, row: Any, ciphertext: str, cursor: str, docs: list[PaperDoc], ids: list[str]
     ) -> list[tuple[str, tuple[Any, ...]]]:
         """Every write is only made while the choices and the token are still the ones that were
         read: a change in between (new choices, a new token, a disconnect) discards this read."""
@@ -169,7 +171,7 @@ class DocumentChecker:
                 "created, sender, state, created_at) SELECT ?, ?, ?, ?, ?, ?, ?, 'queued', ? "
                 f"WHERE {still}",
                 (
-                    uuid.uuid4().hex,
+                    receipt_id,
                     user_id,
                     collection,
                     doc.id,
@@ -180,7 +182,7 @@ class DocumentChecker:
                     *guard,
                 ),
             )
-            for doc in docs
+            for doc, receipt_id in zip(docs, ids, strict=True)
         ]
         newest = max((d.modified for d in docs), key=datetime.fromisoformat, default=None)
         moved = cursor if newest is None else _later(cursor, newest)
@@ -194,11 +196,17 @@ class DocumentChecker:
         )
         return statements
 
-    async def _count(self, user_id: int) -> int:
-        row = await self._db.fetchone(
-            "SELECT COUNT(*) AS n FROM receipts WHERE user_id = ?", (user_id,)
-        )
-        return row["n"]
+    async def _made(self, ids: list[str]) -> int:
+        """How many of the receipts just offered were really inserted (the others were known)."""
+        made = 0
+        for start in range(0, len(ids), 500):
+            chunk = ids[start : start + 500]
+            row = await self._db.fetchone(
+                f"SELECT COUNT(*) AS n FROM receipts WHERE id IN ({','.join('?' * len(chunk))})",
+                tuple(chunk),
+            )
+            made += row["n"]
+        return made
 
 
 def _later(cursor: str, newest: str) -> str:
