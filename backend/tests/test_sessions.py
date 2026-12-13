@@ -260,6 +260,7 @@ CASES = {
     ("POST", "/api/v1/groups/{gid}/drafts"): lambda i: dict(json={"name": "Box", "quantity": 1}),
     ("PATCH", "/api/v1/drafts/{did}"): lambda i: dict(json={"revision": 1, "name": "Mallet"}),
     ("PUT", "/api/v1/sessions/{sid}/auto-save"): lambda i: dict(json={"on": False}),
+    ("POST", "/api/v1/drafts/{did}/undo"): lambda i: dict(json={"revision": 1}),
     ("POST", "/api/v1/drafts/{did}/approve"): lambda i: dict(json={"revision": 1}),
     ("POST", "/api/v1/drafts/{did}/skip"): lambda i: dict(json={"revision": 1}),
     ("POST", "/api/v1/drafts/{did}/reopen"): lambda i: dict(json={"revision": 1}),

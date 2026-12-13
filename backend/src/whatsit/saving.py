@@ -135,6 +135,35 @@ class Job:
     approved_how: str | None = None
 
 
+_SNAPSHOT = ("name", "description", "quantity", "manufacturer", "modelNumber", "serialNumber",
+             "notes", "locationId", "archived")  # fmt: skip
+
+
+def _ids(rows: Any) -> list[str]:
+    found = [r.get("id") for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    return sorted(str(i) for i in found if i)
+
+
+def snapshot(item: dict) -> dict:
+    """What an item looks like when whatsit has finished with it, to tell later if anybody changed
+    it. Tags and attachments are their ids, sorted; custom fields are name, type and value."""
+    parent = item.get("parent")
+    custom = item.get("fields")
+    kept = {k: item.get(k) for k in _SNAPSHOT}
+    kept["parent"] = parent.get("id") if isinstance(parent, dict) else None
+    kept["tags"] = _ids(item.get("tags"))
+    kept["attachments"] = _ids(item.get("attachments"))
+    kept["fields"] = sorted(
+        (
+            [str(f.get("name")), str(f.get("type")), f.get(f"{f.get('type')}Value")]
+            for f in (custom if isinstance(custom, list) else [])
+            if isinstance(f, dict)
+        ),
+        key=str,
+    )
+    return kept
+
+
 def item_name(name: str, size: str) -> str:
     """ "Name, size", the name cut so the whole fits what Homebox allows."""
     if not size:
@@ -905,6 +934,10 @@ class Saver:
 
     async def _finish(self, did: str, item_id: str, left_out: int = 0) -> None:
         job = await self._load(did)
+        kept = None
+        if job.target_id is None:  # an item whatsit made: remember how it looks, for undo
+            made = await (await self._client(job)).item(item_id)
+            kept = json.dumps(snapshot(made))
         note = None
         if left_out:
             text = STILL_PREPARING if left_out == 1 else STILL_PREPARING_MANY
@@ -916,10 +949,11 @@ class Saver:
         # that was there already has no place to keep.
         done = await self._db.fetchone(
             "UPDATE drafts SET state = 'saved', saved_at = ?, homebox_id = ?, problem = NULL, "
-            "note = ?, revision = revision + 1, touched_at = ? WHERE id = ? AND state = 'saving' "
+            "note = ?, saved_item = ?, revision = revision + 1, touched_at = ? "
+            "WHERE id = ? AND state = 'saving' "
             "AND (? OR (SELECT place_id FROM photo_groups g WHERE g.id = drafts.group_id) = ?) "
             "RETURNING id",
-            (now, item_id, note, now, did, job.target_id is not None, job.place_id),
+            (now, item_id, note, kept, now, did, job.target_id is not None, job.place_id),
         )
         if done is None:
             raise _Later(self._clock())  # moved just now: put it there too

@@ -31,8 +31,15 @@ log = logging.getLogger(__name__)
 FIELDS = ("name", "description", "manufacturer", "model_number", "serial_number", "size", "notes")
 IDENTITY = ("name", "manufacturer", "model_number", "serial_number", "size")  # edit: check again
 __all__ = ["BLOCKERS", "is_sure"]  # the rule lives in sessions.py; the saver cannot reach this file
+CAN_UNDO = (
+    "(d.state = 'saved' AND d.undone_at IS NULL AND d.target_id IS NULL "
+    "AND d.saved_item IS NOT NULL AND EXISTS (SELECT 1 FROM save_steps s WHERE s.draft_id = d.id "
+    "AND s.step = 'create' AND s.outcome = 'done') AND NOT EXISTS (SELECT 1 FROM photos p "
+    "WHERE p.group_id = d.group_id AND p.purged_at IS NOT NULL)) AS can_undo"
+)
 WITH_APPROVER = (
-    "SELECT d.*, u.name AS approver FROM drafts d LEFT JOIN users u ON u.id = d.approved_by"
+    f"SELECT d.*, u.name AS approver, {CAN_UNDO} FROM drafts d "
+    "LEFT JOIN users u ON u.id = d.approved_by"
 )
 
 
@@ -72,6 +79,7 @@ def draft_of(row: Any, homebox_url: str | None = None, *, correcting: bool = Fal
         target_name=row["target_name"],
         add_quantity=bool(row["add_quantity"]),
         correcting=correcting,
+        can_undo=bool(row["can_undo"]),
     )
 
 
@@ -133,7 +141,8 @@ async def drafts_view(
         )
     }
     draft_rows = await db.fetchall(
-        "SELECT d.*, u.name AS approver FROM drafts d JOIN photo_groups g ON g.id = d.group_id "
+        f"SELECT d.*, u.name AS approver, {CAN_UNDO} FROM drafts d "
+        "JOIN photo_groups g ON g.id = d.group_id "
         "LEFT JOIN users u ON u.id = d.approved_by WHERE d.session_id = ? AND d.state != 'merged' "
         "ORDER BY g.created_at, d.group_id, d.position, d.created_at, d.id",
         (session.id,),

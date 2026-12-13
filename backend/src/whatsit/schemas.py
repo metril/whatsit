@@ -503,6 +503,7 @@ class Draft(BaseModel):
     target_name: str | None
     add_quantity: bool
     correcting: bool
+    can_undo: bool
 
 
 class TargetIn(BaseModel):
@@ -618,3 +619,7 @@ class RevisionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     revision: Annotated[int, Field(ge=1, le=2**31)]
+
+
+class UndoIn(RevisionIn):
+    anyway: bool = False

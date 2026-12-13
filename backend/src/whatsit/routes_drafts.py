@@ -3,7 +3,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
 
-from whatsit import autosave, drafts
+from whatsit import autosave, drafts, undo
 from whatsit.auth import CurrentUser
 from whatsit.errors import ApiError
 from whatsit.recognise.tags import tags_for
@@ -19,6 +19,7 @@ from whatsit.schemas import (
     SureOut,
     Tag,
     TargetIn,
+    UndoIn,
 )
 from whatsit.sessions import NOT_FOUND, DraftRow, find_draft, require_draft, require_session
 from whatsit.spending import stamp
@@ -116,6 +117,21 @@ async def split_draft(did: UUID, body: RevisionIn, request: Request, user: Curre
     draft = await require_draft(request, did, user)
     return await drafts.split(
         request.app.state.db, draft, body.revision, homebox_url=_link(request)
+    )
+
+
+@router.post("/drafts/{did}/undo")
+async def undo_draft(did: UUID, body: UndoIn, request: Request, user: CurrentUser) -> Draft:
+    """Take a saved item back out of Homebox when nobody changed it there (or `anyway`)."""
+    draft = await require_draft(request, did, user)
+    return await undo.undo(
+        request.app.state.db,
+        request.app.state.memberships,
+        draft,
+        body.revision,
+        body.anyway,
+        user,
+        homebox_url=_link(request),
     )
 
 

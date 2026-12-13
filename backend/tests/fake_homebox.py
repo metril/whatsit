@@ -186,6 +186,9 @@ class FakeHomebox:
                 return httpx.Response(404, json={"error": "nope"})
             if len(rest) == 1 and request.method == "GET":
                 return httpx.Response(200, json=item)
+            if len(rest) == 1 and request.method == "DELETE":
+                del self.items[tenant][rest[0]]
+                return await self._after_write(httpx.Response(204))
             if len(rest) == 1 and request.method == "PUT":
                 sent = json.loads(request.content)
                 self.puts.append(sent)

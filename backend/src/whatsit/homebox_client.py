@@ -440,6 +440,9 @@ class HomeboxClient:
             "PUT", f"/v1/entities/{uuid_text(item_id)}", json=put_body(current, changes)
         )
 
+    async def delete_item(self, item_id: str) -> None:
+        await self.request("DELETE", f"/v1/entities/{uuid_text(item_id)}")
+
     async def newest_items(self, limit: int = 100) -> list[dict]:
         data = await self.request(
             "GET",
