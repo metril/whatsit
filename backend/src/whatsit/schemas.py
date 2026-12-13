@@ -415,7 +415,15 @@ class GroupIn(BaseModel):
 
 # -- reading photos with AI ----------------------------------------------------------------------
 
-Check = Literal["size_needed", "size_unconfirmed", "assortment", "ai_unsure"]
+Check = Literal[
+    "size_needed",
+    "size_unconfirmed",
+    "assortment",
+    "ai_unsure",
+    "duplicate",
+    "new_tag",
+    "unchecked",
+]
 PauseReason = Literal[
     "ai_off", "limit", "no_price", "bad_key", "no_credit", "unsupported", "unreachable", "busy"
 ]
@@ -445,6 +453,14 @@ class GroupAi(BaseModel):
 DraftState = Literal["ready", "approved", "saving", "saved", "skipped", "save_failed"]
 
 
+class Duplicate(BaseModel):
+    kind: Literal["homebox", "draft"]
+    id: str
+    name: str
+    why: Literal["serial", "model", "name"]
+    url: str | None
+
+
 class Draft(BaseModel):
     id: str
     group_id: str
@@ -457,16 +473,45 @@ class Draft(BaseModel):
     size: str
     quantity: int
     tags: list[Tag]
+    new_tags: list[str]
     notes: str
     photo_id: str | None
     box: tuple[float, float, float, float] | None
     checks: list[Check]
+    duplicates: list[Duplicate]
     state: DraftState
     revision: int
     approved_by: str | None
     problem: str | None
     crop: tuple[float, float, float, float] | None  # what will be cut; None is the whole photo
     homebox_url: str | None
+    note: str | None
+    sure: bool
+    target_id: str | None
+    target_name: str | None
+    add_quantity: bool
+
+
+class TargetIn(BaseModel):
+    """Aim a draft at an item already in Homebox (`item_id`), or back at a new one (`null`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    revision: Annotated[int, Field(ge=1, le=2**31)]
+    item_id: Annotated[str, AfterValidator(uuid_text)] | None
+    add_quantity: bool = False
+
+
+class ItemHit(BaseModel):
+    id: str
+    name: str
+    place: str
+    url: str | None
+
+
+class SureOut(BaseModel):
+    approved: int
+    left: int
 
 
 class DraftsOut(BaseModel):
@@ -493,6 +538,7 @@ Name255 = Annotated[str, _limited(255, 1), AfterValidator(_encodable)]
 Short255 = Annotated[str, _limited(255), AfterValidator(_encodable)]
 Long1000 = Annotated[str, _limited(1000), AfterValidator(_encodable)]
 Size60 = Annotated[str, _limited(60), AfterValidator(_encodable)]
+NewTag = Annotated[str, _limited(50, 1), AfterValidator(_encodable)]
 TagId = Annotated[str, _limited(100, 1), AfterValidator(_encodable)]
 
 
@@ -528,6 +574,8 @@ class DraftEdit(BaseModel):
     photo_id: Annotated[str, AfterValidator(uuid_text)] = ""
     crop: Annotated[tuple[float, float, float, float], AfterValidator(_crop)] | None = None
     size_action: Literal["confirm", "no_size"] | None = None
+    new_tags: list[NewTag] = Field(default_factory=list, max_length=10)
+    dup_action: Literal["different"] | None = None
 
 
 class RevisionIn(BaseModel):

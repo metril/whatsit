@@ -1,13 +1,13 @@
 import json
 from uuid import UUID
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 
 from whatsit import drafts
 from whatsit.auth import CurrentUser
 from whatsit.errors import ApiError
 from whatsit.recognise.tags import tags_for
-from whatsit.schemas import Draft, DraftEdit, RevisionIn, Tag
+from whatsit.schemas import Draft, DraftEdit, ItemHit, RevisionIn, SureOut, Tag, TargetIn
 from whatsit.sessions import DraftRow, require_draft, require_session
 
 router = APIRouter(prefix="/api/v1")
@@ -21,9 +21,8 @@ async def _picked(
     request: Request, user: CurrentUser, draft: DraftRow, ids: list[str]
 ) -> list[Tag]:
     """Tags of the collection, or ones the draft already has (Homebox may have lost them since)."""
-    known = {
-        t.id: t for t in await tags_for(request.app.state, user, draft.collection_id, for_ai=False)
-    }
+    listed = await tags_for(request.app.state, user, draft.collection_id, for_ai=False)
+    known = {t.id: t for t in listed or []}
     for t in json.loads(draft.value).get("tags", []):
         known.setdefault(t["id"], Tag(**t))
     picked: list[Tag] = []
@@ -40,9 +39,12 @@ async def patch_draft(did: UUID, body: DraftEdit, request: Request, user: Curren
     tags = (
         await _picked(request, user, draft, body.tags) if "tags" in body.model_fields_set else None
     )
-    return await drafts.edit(
+    made = await drafts.edit(
         request.app.state.db, draft, body, user, tags=tags, homebox_url=_link(request)
     )
+    if checker := getattr(request.app.state, "checker", None):
+        checker.wake()
+    return made
 
 
 @router.post("/drafts/{did}/approve")
@@ -56,6 +58,42 @@ async def approve_draft(did: UUID, body: RevisionIn, request: Request, user: Cur
         user,
         homebox_url=_link(request),
     )
+
+
+@router.post("/sessions/{sid}/approve-sure")
+async def approve_sure(sid: UUID, request: Request, user: CurrentUser) -> SureOut:
+    row = await require_session(request, sid, user)
+    approved, left = await drafts.approve_sure(
+        request.app.state.db, request.app.state.memberships, request.app.state.jobs, row, user
+    )
+    return SureOut(approved=approved, left=left)
+
+
+@router.post("/drafts/{did}/target")
+async def target_draft(did: UUID, body: TargetIn, request: Request, user: CurrentUser) -> Draft:
+    draft = await require_draft(request, did, user)
+    client = None
+    if body.item_id is not None:
+        client = await request.app.state.memberships.client(user, draft.collection_id)
+    return await drafts.set_target(
+        request.app.state.db,
+        client,
+        draft,
+        body.revision,
+        body.item_id,
+        body.add_quantity,
+        homebox_url=_link(request),
+    )
+
+
+@router.get("/sessions/{sid}/items")
+async def session_items(
+    sid: UUID, request: Request, user: CurrentUser, q: str = Query(min_length=1, max_length=100)
+) -> list[ItemHit]:
+    """For "add photos to an item that is there": a search of the session's collection."""
+    row = await require_session(request, sid, user)
+    client = await request.app.state.memberships.client(user, row.collection_id)
+    return await drafts.find_items(client, q, homebox_url=_link(request))
 
 
 @router.post("/drafts/{did}/skip")
@@ -76,7 +114,7 @@ async def reopen_draft(did: UUID, body: RevisionIn, request: Request, user: Curr
 async def session_tags(sid: UUID, request: Request, user: CurrentUser) -> list[Tag]:
     """For the tag picker: the collection's tags, whether or not the AI is told them."""
     row = await require_session(request, sid, user)
-    return await tags_for(request.app.state, user, row.collection_id, for_ai=False)
+    return await tags_for(request.app.state, user, row.collection_id, for_ai=False) or []
 
 
 @router.post("/sessions/{sid}/save", status_code=202)

@@ -10,6 +10,7 @@ import { loadPrefs, savePrefs } from "../capture/shoot.ts";
 import { AiBanner } from "../components/AiBanner.tsx";
 import { DraftEditor } from "../components/DraftEditor.tsx";
 import { SaveBar } from "../components/SaveBar.tsx";
+import { SureBar } from "../components/SureBar.tsx";
 import { Button } from "../components/Button.tsx";
 import { Frame } from "../components/Frame.tsx";
 import { BoxedPicture, Details, FrameResult } from "../components/FrameResult.tsx";
@@ -90,6 +91,23 @@ export function Sheet({ user }: { user: User }) {
   const openAfterHand = useRef<{ groupId: string; photoId: string } | null>(null); // "Fill in by hand" ends in the editor
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const list = useRef<HTMLOListElement>(null);
+  /** The page and the undo bar clear the bottom bars by their real height (one bar or two), kept in --bars-h. */
+  const stopBars = useRef(() => {});
+  const barsRef = useCallback((el: HTMLDivElement | null) => {
+    stopBars.current();
+    const root = document.documentElement.style;
+    stopBars.current = () => root.removeProperty("--bars-h");
+    if (!el) return;
+    const set = () => root.setProperty("--bars-h", `${el.offsetHeight}px`);
+    set();
+    if (typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(set);
+    watch.observe(el);
+    stopBars.current = () => {
+      watch.disconnect();
+      root.removeProperty("--bars-h");
+    };
+  }, []);
   useEffect(() => {
     const all = timers.current;
     return () => all.forEach((t) => clearTimeout(t));
@@ -223,6 +241,13 @@ export function Sheet({ user }: { user: User }) {
   async function saveAll() {
     await api.saveSession(sessionId);
     refreshResults();
+  }
+  async function approveSure() {
+    try {
+      return await api.approveSure(sessionId);
+    } finally {
+      refreshResults(); // the server decided which were sure: show what it did
+    }
   }
   async function finish(finished: boolean) {
     setBusy(true);
@@ -398,7 +423,10 @@ export function Sheet({ user }: { user: User }) {
           }}
         />
       )}
-      <SaveBar drafts={all} onSave={saveAll} />
+      <div className="bottom-bars" ref={barsRef}>
+        <SureBar drafts={all} onApprove={approveSure} />
+        <SaveBar drafts={all} onSave={saveAll} />
+      </div>
       {hand && <HandFill n={hand.n} onSave={(name, quantity) => saveByHand(hand.group, name, quantity)} onClose={closeHand} />}
       {moving && <PlacePicker collectionId={session.collection.id} value={moving.group.place_id} onPick={(p) => void move(p)} onClose={() => setMoving(null)} />}
     </div>

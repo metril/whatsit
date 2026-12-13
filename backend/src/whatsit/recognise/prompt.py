@@ -31,6 +31,9 @@ sure: true only if you expect a careful person to change nothing.
 If there is nothing to catalogue, return no items.\
 """
 
+NEW_TAGS = "new_tags: up to 2 names for a tag the list lacks that clearly fits, or []."
+NO_NEW_TAGS = "new_tags: always []."
+
 # The one list of what leaves the app, shown on screen.
 SENDS = [
     "Your photos, made smaller, with no camera or place details.",
@@ -46,13 +49,15 @@ def label(n: int, image: AiImage) -> AiImage:
     return replace(image, label=f"Photo {n}, {image.width} x {image.height} pixels:")
 
 
-def build(tags: list[Tag]) -> tuple[Prompt, dict[str, Tag]]:
+def build(tags: list[Tag] | None) -> tuple[Prompt, dict[str, Tag] | None]:
     """The prompt (its user text follows the pictures), and the codes ("t1") that stand for the
     tags. A tag's id is never sent."""
+    if tags is None:  # no list is sent: nothing to propose against
+        return Prompt(f"{TASK}\n\n{RULES}\n{NO_NEW_TAGS}", "Tags: none."), None
     codes = {f"t{n}": tag for n, tag in enumerate(tags, 1)}
     text = (
         "Tags, as JSON: " + json.dumps({c: t.name for c, t in codes.items()}, ensure_ascii=True)
         if codes
         else "Tags: none."
     )
-    return Prompt(f"{TASK}\n\n{RULES}", text), codes
+    return Prompt(f"{TASK}\n\n{RULES}\n{NEW_TAGS}", text), codes

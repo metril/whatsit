@@ -152,6 +152,11 @@ test("save to the real Homebox @contract", async ({ page, env, realHomebox: hb }
     expect(item.location.id).toBe(place.id);
     expect(item.locationId).toBeUndefined(); // parentId alone placed it
     expect(item.description).not.toContain("whatsit:"); // the marker is gone
+    if (item.attachments.length !== 2) {
+      // Issue #6 watch: once, 1 attachment was seen where 2 were expected. Keep what the item and the saver hold.
+      await test.info().attach("attachments", { body: JSON.stringify(item.attachments.map((a: any) => [a.title, a.primary])), contentType: "application/json" });
+      await test.info().attach("save_steps", { body: await env.saveSteps(d.id), contentType: "application/json" });
+    }
     expect(item.attachments).toHaveLength(2);
     const [crop, full] = [item.attachments.find((a: any) => a.title.endsWith("-crop.jpg")), item.attachments.find((a: any) => !a.title.endsWith("-crop.jpg"))];
     expect(crop?.primary).toBe(true);
@@ -283,4 +288,132 @@ test("the link to an item opens it in Homebox @contract", async ({ page, realHom
   await expect(page).not.toHaveURL(/\/$/, { timeout: 30_000 });
   await page.goto(`${hb.url}/item/${id}`);
   await expect(page.getByText("Linked item").first()).toBeVisible({ timeout: 30_000 });
+});
+
+// -- finding and adding to items that are already there ------------------------------------------
+
+/** put_body as saving sends it: everything but what is read-only, with the ids PUT wants. A hand copy, like the one above. */
+function putBodyOf(item: any, changes: object = {}) {
+  const dropped = new Set(["createdAt", "updatedAt", "attachments", "children", "imageId", "thumbnailId", "location", "parent", "entityType", "tags"]);
+  return {
+    ...Object.fromEntries(Object.entries(item).filter(([k]) => !dropped.has(k))),
+    parentId: item.parent?.id,
+    entityTypeId: item.entityType?.id,
+    tagIds: item.tags.map((t: any) => t.id),
+    ...changes,
+  };
+}
+
+async function upload(hb: RealHomebox, who: RealPerson, id: string, name: string, primary: boolean) {
+  const form = new FormData();
+  form.append("file", new Blob([Buffer.from("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAoHBw==", "base64")], { type: "image/jpeg" }), name);
+  form.append("name", name);
+  form.append("type", "photo");
+  form.append("primary", String(primary));
+  const r = await fetch(`${hb.url}/api/v1/entities/${id}/attachments`, { method: "POST", headers: { authorization: `Bearer ${who.key}`, "x-tenant": who.collectionId }, body: form });
+  expect(r.status).toBe(201);
+}
+
+test("search finds by serial and model @contract", async ({ page, env, realHomebox: hb }) => {
+  test.setTimeout(180_000);
+  const who = await hb.newPerson("Finder");
+  const call = (method: string, path: string, body?: unknown) => homebox(hb, who, method, path, body);
+  const types = (await call("GET", "/entity-types")).json as { id: string; isLocation: boolean }[];
+  const shelf = (await call("POST", "/entities", { name: "Searchmark shelf", entityTypeId: types.find((t) => t.isLocation)!.id })).json.id as string;
+  const found = async (query: string) => (await call("GET", `/entities?q=${encodeURIComponent(query)}&page=1&pageSize=10&includeArchived=true`)).json as { items: any[]; total: number };
+
+  const made = (await call("POST", "/entities", { name: "Plain gadget", parentId: shelf, quantity: 1 })).json.id as string;
+  expect((await call("PUT", `/entities/${made}`, putBodyOf((await call("GET", `/entities/${made}`)).json, { serialNumber: "SERIALZX81", modelNumber: "MODELQW42", manufacturer: "Makerco" }))).status).toBe(200);
+  const opened = (await call("GET", `/entities/${made}`)).json;
+  expect([opened.serialNumber, opened.modelNumber, opened.manufacturer]).toEqual(["SERIALZX81", "MODELQW42", "Makerco"]);
+
+  // By serial and by model, though neither is in the name; the row has neither (the item opened has both).
+  for (const term of ["SERIALZX81", "MODELQW42"]) {
+    const row = (await found(term)).items.find((i) => i.id === made);
+    expect(row, `a search for ${term} finds it`).toBeTruthy();
+    test.info().annotations.push({ type: "row keys", description: Object.keys(row).sort().join(",") });
+    expect(row.serialNumber ?? "", "a search row lacks the serial").toBe("");
+    expect(row.modelNumber ?? "", "a search row lacks the model").toBe("");
+  }
+
+  // The page-size parameter: pageSize is read, and the total says how many matched.
+  for (const n of [1, 2, 3]) await call("POST", "/entities", { name: `Pagesize thing ${n}`, parentId: shelf, quantity: 1 });
+  const paged = await found("Pagesize");
+  expect(paged.items).toHaveLength(3);
+  const one = (await call("GET", "/entities?q=Pagesize&page=1&pageSize=1&includeArchived=true")).json;
+  expect([one.items.length, one.total]).toEqual([1, 3]);
+  const limited = (await call("GET", "/entities?q=Pagesize&page=1&limit=1&includeArchived=true")).json;
+  expect(limited.items, "limit is not the parameter, all rows come back").toHaveLength(3);
+
+  // Archived items appear with includeArchived=true, not without.
+  const hidden = (await call("POST", "/entities", { name: "Archivedmark thing", parentId: shelf, quantity: 1 })).json.id as string;
+  expect((await call("PUT", `/entities/${hidden}`, putBodyOf((await call("GET", `/entities/${hidden}`)).json, { archived: true }))).status).toBe(200);
+  const withIt = ((await call("GET", "/entities?q=Archivedmark&page=1&pageSize=10&includeArchived=true")).json.items as any[]).map((i) => i.id);
+  const without = ((await call("GET", "/entities?q=Archivedmark&page=1&pageSize=10")).json.items as any[]).map((i) => i.id);
+  expect([withIt.includes(hidden), without.includes(hidden)]).toEqual([true, false]);
+
+  // Places in the search: named like an item, does the shelf come back, and how does its row say what it is?
+  await call("POST", "/entities", { name: "Searchmark item", parentId: shelf, quantity: 1 });
+  const rows = (await call("GET", "/entities?q=Searchmark&page=1&pageSize=10&includeArchived=true")).json.items as any[];
+  const place = rows.find((r) => r.id === shelf);
+  expect(rows.some((r) => r.name === "Searchmark item")).toBe(true);
+  expect(place, "a shelf named like an item is not in a search").toBeUndefined();
+
+  // Through whatsit: the picker's search finds it by serial, leaves places out, and names the item's place.
+  await quickStart(page, env, { url: hb.url, key: who.key });
+  const shot = await seedSession(page, env, [], { collection: who.collectionId });
+  const hits = async (q: string) => (await (await page.request.get(`${env.url}/api/v1/sessions/${shot.sid}/items`, { params: { q } })).json()) as { id: string; name: string; place: string }[];
+  expect((await hits("SERIALZX81")).map((h) => [h.id, h.place])).toEqual([[made, "Searchmark shelf"]]);
+  expect((await hits("Searchmark")).map((h) => h.id)).not.toContain(shelf);
+});
+
+test("new tag and photos on an existing item @contract", async ({ page, env, realHomebox: hb }) => {
+  test.setTimeout(240_000);
+  const who = await hb.newPerson("Adder");
+  const call = (method: string, path: string, body?: unknown) => homebox(hb, who, method, path, body);
+  const types = (await call("GET", "/entity-types")).json as { id: string; isLocation: boolean }[];
+  const shelf = async (name: string) => (await call("POST", "/entities", { name, entityTypeId: types.find((t) => t.isLocation)!.id })).json.id as string;
+  const [one, two] = [await shelf("Adder one"), await shelf("Adder two")];
+
+  // An item inside an item, with a location of its own: the case where leaving locationId out of a PUT would move it.
+  const outer = (await call("POST", "/entities", { name: "Adder case", parentId: one, quantity: 1 })).json.id as string;
+  const inner = (await call("POST", "/entities", { name: "Adder hammer", parentId: outer, quantity: 3, description: "Steel head." })).json.id as string;
+  expect((await call("PUT", `/entities/${inner}`, putBodyOf((await call("GET", `/entities/${inner}`)).json, { locationId: two, serialNumber: "SN-ADD" }))).status).toBe(200);
+  await upload(hb, who, inner, "old.jpg", true);
+  const before = (await call("GET", `/entities/${inner}`)).json;
+  expect([before.location.id, before.locationId, before.quantity]).toEqual([two, two, 3]);
+
+  const proxy = await startDropProxy(hb.url, "tag"); // the answer to the first new tag is lost
+  try {
+    const { shot } = await readyToSave(page, env, who, proxy.url, 2);
+    const checked = async () => ((await resultsOf(page, env, shot.sid)) as unknown as { drafts: (Row & { checks: string[] })[] }).drafts;
+    await expect.poll(async () => (await checked()).filter((d) => d.checks.includes("unchecked")).length, { timeout: 60_000 }).toBe(0);
+    const [first, second] = await rows(page, env, shot.sid);
+    const patch = await page.request.patch(`${env.url}/api/v1/drafts/${first.id}`, { data: { revision: first.revision, new_tags: ["Adder tag"] } });
+    expect(patch.status(), await patch.text()).toBe(200);
+    const edit = await page.request.patch(`${env.url}/api/v1/drafts/${second.id}`, { data: { revision: second.revision, quantity: 2 } });
+    expect(edit.status(), await edit.text()).toBe(200);
+    const fresh = (await rows(page, env, shot.sid)).find((d) => d.id === second.id)!;
+    const aim = await page.request.post(`${env.url}/api/v1/drafts/${second.id}/target`, { data: { revision: fresh.revision, item_id: inner, add_quantity: true } });
+    expect(aim.status(), await aim.text()).toBe(200);
+    await approveAndSave(page, env, shot.sid);
+    await expect.poll(async () => (await rows(page, env, shot.sid)).map((d) => d.state), { timeout: 90_000 }).toEqual(["saved", "saved"]);
+
+    // The tag: made once though its first answer was lost; the new item has it.
+    const tags = (await call("GET", "/tags")).json as { id: string; name: string }[];
+    expect(tags.filter((t) => t.name === "Adder tag")).toHaveLength(1);
+    expect(proxy.dropped).toBe(1);
+    const tagged = (await call("GET", "/entities?page=1&pageSize=100&orderBy=createdAt&orderDirection=desc&includeArchived=true")).json.items as any[];
+    const mine = tagged.filter((i) => i.name !== "Adder hammer" && i.name !== "Adder case" && i.parent?.id !== undefined && i.tags?.some((t: any) => t.name === "Adder tag"));
+    expect(mine).toHaveLength(1);
+
+    // The item that was there: photos added without taking the primary, quantity up by 2, nothing else changed, location kept.
+    const after = (await call("GET", `/entities/${inner}`)).json;
+    expect(after.attachments).toHaveLength(3);
+    expect(after.attachments.filter((a: any) => a.primary).map((a: any) => a.title)).toEqual(["old.jpg"]);
+    expect([after.quantity, after.name, after.description, after.serialNumber, after.parent.id]).toEqual([5, "Adder hammer", "Steel head.", "SN-ADD", outer]);
+    expect([after.location.id, after.locationId]).toEqual([two, two]);
+  } finally {
+    await proxy.close();
+  }
 });

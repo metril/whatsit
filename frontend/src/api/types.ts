@@ -192,12 +192,20 @@ export interface GroupAi {
   stale: boolean;
   photos_read: number;
 }
-export type Check = "size_needed" | "size_unconfirmed" | "assortment" | "ai_unsure";
+export type Check = "size_needed" | "size_unconfirmed" | "assortment" | "ai_unsure" | "duplicate" | "new_tag" | "unchecked";
 export type DraftState = "ready" | "approved" | "saving" | "saved" | "skipped" | "save_failed";
 export type Box = [number, number, number, number];
 export interface Tag {
   id: string;
   name: string;
+}
+/** What a draft may already be: an item in Homebox, or another draft on this sheet. */
+export interface Duplicate {
+  kind: "homebox" | "draft";
+  id: string;
+  name: string;
+  why: "serial" | "model" | "name";
+  url: string | null;
 }
 export interface Draft {
   id: string;
@@ -211,6 +219,8 @@ export interface Draft {
   size: string;
   quantity: number;
   tags: Tag[];
+  /** Tags to be made in Homebox when this is saved. */
+  new_tags: string[];
   notes: string;
   photo_id: string | null;
   /** left, top, width, height, each 0 to 1 of the whole photo */
@@ -226,6 +236,31 @@ export interface Draft {
   crop: Box | null;
   /** Where the saved item is in Homebox. */
   homebox_url: string | null;
+  /** What happened to the item that is worth saying after it saved. */
+  note: string | null;
+  duplicates: Duplicate[];
+  /** Safe to approve in bulk: the server's word, not worked out here. */
+  sure: boolean;
+  /** The item in Homebox that photos are added to; null makes a new item. */
+  target_id: string | null;
+  /** That item's name, as Homebox gave it when it was chosen. */
+  target_name: string | null;
+  add_quantity: boolean;
+}
+export interface ItemHit {
+  id: string;
+  name: string;
+  place: string;
+  url: string | null;
+}
+export interface TargetIn {
+  revision: number;
+  item_id: string | null;
+  add_quantity: boolean;
+}
+export interface SureOut {
+  approved: number;
+  left: number;
 }
 /** Only what is sent changes. `crop: null` goes back to the automatic crop. */
 export interface DraftEdit {
@@ -242,6 +277,9 @@ export interface DraftEdit {
   photo_id?: string;
   crop?: Box | null;
   size_action?: "confirm" | "no_size";
+  /** The whole list of new tags, not one more. */
+  new_tags?: string[];
+  dup_action?: "different";
 }
 export interface DraftsOut {
   groups: Record<string, GroupAi>;

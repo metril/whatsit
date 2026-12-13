@@ -17,7 +17,7 @@ const PEOPLE: Record<string, { name: string; collection: { id: string; name: str
 /** Tags of the collection; the AI is sent their names and never their ids. */
 export const TAG_NAME = "Fasteners";
 export const TAG_ID = "7a600000-0000-4000-8000-0000000000f1";
-const TAGS = [{ id: TAG_ID, name: TAG_NAME }];
+const TAGS_AT_START = [{ id: TAG_ID, name: TAG_NAME }];
 const LOCATION_TYPE = "11f49f50-6f77-456a-9688-b90c476d2d33";
 const ITEM_TYPE = "11f49f50-6f77-456a-9688-b90c476d2d34";
 
@@ -25,8 +25,8 @@ export interface Seen {
   method: string;
   path: string;
   tenant: string | null;
-  /** A POST to /entities: a new place (a location type) or a new item. */
-  kind?: "place" | "item";
+  /** A POST to /entities: a new place (a location type) or a new item; a POST to /tags is a tag. */
+  kind?: "place" | "item" | "tag";
 }
 
 /** An item as Homebox keeps it, with the pictures sent to it. */
@@ -46,6 +46,8 @@ export interface StubItem {
   puts: number;
 }
 
+export type SeedItem = Partial<Omit<StubItem, "attachments" | "puts" | "id">> & { name: string; parentId: string; attachments?: { title: string; primary: boolean }[] };
+
 export interface HomeboxStub extends Stub {
   /** Every request, in order. */
   seen: Seen[];
@@ -55,6 +57,12 @@ export interface HomeboxStub extends Stub {
   unapproved: () => Seen[];
   /** The items made so far, oldest first. */
   items: StubItem[];
+  /** An item that was there before the test began: no request is recorded for it. */
+  seed: (item: SeedItem) => StubItem;
+  /** The tags of the collection, with the ones made since the start. */
+  tags: { id: string; name: string }[];
+  /** How many tags were made through the API. */
+  tagCreates: number;
   /** The id of the place that exists in the home collection. */
   garage: string;
   /** While true, every request is dropped with no answer, as if the server were off. */
@@ -87,6 +95,7 @@ export async function startHomebox(): Promise<HomeboxStub> {
     [COLLECTION_SHED, []],
   ]);
   const items: StubItem[] = [];
+  const tags = TAGS_AT_START.map((t) => ({ ...t }));
   let hold: Promise<void> | null = null;
   let waiting = 0;
   const find = (level: Node[], id: string): Node | undefined => {
@@ -100,6 +109,17 @@ export async function startHomebox(): Promise<HomeboxStub> {
     const method = req.method ?? "GET";
     const tenant = (req.headers["x-tenant"] as string | undefined) ?? null;
     const entry: Seen = { method, path: url.pathname, tenant };
+    // A create is told place from item before it is recorded, so that a test that sees it can tell which it is.
+    const created = method === "POST" && url.pathname === "/api/v1/entities" ? await readBody(req) : null;
+    if (created !== null) {
+      let type: string | undefined; // a body that is not JSON is still a write: it counts as an item
+      try {
+        type = (JSON.parse(created) as { entityTypeId?: string }).entityTypeId;
+      } catch {
+        type = undefined;
+      }
+      entry.kind = type === LOCATION_TYPE ? "place" : "item";
+    }
     seen.push(entry);
     if (api.down) return void req.socket.destroy();
     if (url.pathname === "/api/v1/status") return json(res, 200, { build: { version: "0.27.1" } });
@@ -111,7 +131,15 @@ export async function startHomebox(): Promise<HomeboxStub> {
     if (tenant !== me.collection.id) return json(res, 403, {}); // somebody else's collection
     const tree = trees.get(tenant) ?? [];
     if (url.pathname === "/api/v1/entities/tree" && method === "GET") return json(res, 200, tree);
-    if (url.pathname === "/api/v1/tags" && method === "GET") return json(res, 200, TAGS);
+    if (url.pathname === "/api/v1/tags" && method === "GET") return json(res, 200, tags);
+    if (url.pathname === "/api/v1/tags" && method === "POST") {
+      entry.kind = "tag";
+      const { name } = JSON.parse(await readBody(req)) as { name: string };
+      const made = { id: randomUUID(), name };
+      tags.push(made);
+      api.tagCreates += 1;
+      return json(res, 201, made);
+    }
     if (url.pathname === "/api/v1/entity-types" && method === "GET") {
       return json(res, 200, [
         { id: ITEM_TYPE, name: "Item", isLocation: false },
@@ -121,14 +149,12 @@ export async function startHomebox(): Promise<HomeboxStub> {
     const entityId = /^\/api\/v1\/entities\/([0-9a-f-]{36})(\/attachments)?$/.exec(url.pathname);
     const known = (id: string) => find(tree, id) !== undefined || items.some((i) => i.id === id);
     if (url.pathname === "/api/v1/entities" && method === "POST") {
-      const body = JSON.parse(await readBody(req)) as { name: string; parentId?: string; entityTypeId?: string } & Partial<StubItem>;
+      const body = JSON.parse(created ?? "{}") as { name: string; parentId?: string; entityTypeId?: string } & Partial<StubItem>;
       if (body.entityTypeId === LOCATION_TYPE) {
-        entry.kind = "place";
         const made: Node = { id: randomUUID(), name: body.name, type: "location", children: [] };
         (body.parentId ? (find(tree, body.parentId)?.children ?? tree) : tree).push(made);
         return json(res, 201, { id: made.id, name: made.name });
       }
-      entry.kind = "item";
       if (!body.parentId || !known(body.parentId)) return json(res, 404, { error: "Not Found" });
       const made: StubItem = {
         id: randomUUID(),
@@ -148,8 +174,15 @@ export async function startHomebox(): Promise<HomeboxStub> {
       return json(res, 201, shown(made));
     }
     if (url.pathname === "/api/v1/entities" && method === "GET") {
-      const rows = [...items].reverse().map(shown);
-      return json(res, 200, { page: 1, pageSize: 100, total: rows.length, items: rows.slice(0, 100) });
+      // A search finds by name, serial, model, maker and notes, as Homebox does; its rows lack the serial, model and maker.
+      const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+      const size = Math.min(Number(url.searchParams.get("pageSize")) || 100, 100);
+      const hit = (i: StubItem) => !q || [i.name, i.serialNumber, i.modelNumber, i.manufacturer, i.notes].some((f) => f.toLowerCase().includes(q));
+      const rows = [...items].reverse().filter(hit).map((i) => {
+        const { serialNumber: _s, modelNumber: _m, manufacturer: _f, ...row } = shown(i);
+        return row;
+      });
+      return json(res, 200, { page: 1, pageSize: size, total: rows.length, items: rows.slice(0, size) });
     }
     if (entityId && !entityId[2] && method === "GET") {
       const item = items.find((i) => i.id === entityId[1]);
@@ -200,7 +233,7 @@ export async function startHomebox(): Promise<HomeboxStub> {
       parent: where,
       location: where,
       entityType: { id: ITEM_TYPE, isLocation: false },
-      tags: i.tagIds.map((id) => ({ id, name: TAG_NAME })),
+      tags: i.tagIds.map((id) => ({ id, name: tags.find((t) => t.id === id)?.name ?? "" })),
       attachments: i.attachments.map((a) => ({ id: a.id, title: a.title, primary: a.primary, type: "photo", mimeType: "image/jpeg" })),
       fields: [],
       archived: false,
@@ -213,6 +246,19 @@ export async function startHomebox(): Promise<HomeboxStub> {
     writes,
     unapproved: () => writes().filter((s) => s.kind !== "place"),
     items,
+    tags,
+    tagCreates: 0,
+    seed: (item) => {
+      const made: StubItem = {
+        description: "", quantity: 1, manufacturer: "", modelNumber: "", serialNumber: "", notes: "", tagIds: [],
+        ...item,
+        id: randomUUID(),
+        attachments: (item.attachments ?? []).map((a) => ({ id: randomUUID(), ...a, bytes: 0 })),
+        puts: 0,
+      };
+      items.push(made);
+      return made;
+    },
     garage: trees.get(COLLECTION_HOME)![0].id,
     down: false,
     uploadLimit: null,

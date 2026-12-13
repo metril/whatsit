@@ -576,7 +576,7 @@ class Jobs:
             (json.dumps([s.id for s in sent]), job["id"]),
         )
         person = await get_user(db, job["person_id"]) if job["person_id"] is not None else None
-        tags = await tags_for(state, person, session.collection_id) if person else []
+        tags = await tags_for(state, person, session.collection_id) if person else None
         try:
             items = await read(
                 state.ai, pictures, tags, person_id=job["person_id"], group_id=group.id
@@ -689,6 +689,7 @@ class Jobs:
                     "size": item.size,
                     "quantity": item.quantity,
                     "tags": [{"id": t.id, "name": t.name} for t in item.tags],
+                    "new_tags": item.new_tags,
                     "notes": item.notes,
                 }
             )
@@ -708,7 +709,7 @@ class Jobs:
                         value,
                         item.photo_id,
                         None if item.box is None else json.dumps(item.box),
-                        json.dumps(item.checks),
+                        json.dumps([*item.checks, "unchecked"]),
                         now,
                         *gate,
                     ),
@@ -723,3 +724,5 @@ class Jobs:
             )
         )
         await self._db.execute_atomic(statements)
+        if checker := getattr(self._state, "checker", None):
+            checker.wake()

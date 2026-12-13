@@ -1,5 +1,5 @@
 import { http, HttpResponse } from "msw";
-import type { Check, Draft, DraftEdit, GroupAi, GroupState, Tag } from "../api/types.ts";
+import type { Check, Draft, DraftEdit, GroupAi, GroupState, ItemHit, Tag, TargetIn } from "../api/types.ts";
 import { server } from "./server.ts";
 
 export function draft(group: string, name: string, over: Partial<Draft> = {}): Draft {
@@ -15,6 +15,7 @@ export function draft(group: string, name: string, over: Partial<Draft> = {}): D
     size: "",
     quantity: 1,
     tags: [],
+    new_tags: [],
     notes: "",
     photo_id: null,
     box: null,
@@ -25,6 +26,12 @@ export function draft(group: string, name: string, over: Partial<Draft> = {}): D
     problem: null,
     crop: null,
     homebox_url: null,
+    note: null,
+    duplicates: [],
+    sure: false,
+    target_id: null,
+    target_name: null,
+    add_quantity: false,
     ...over,
   };
 }
@@ -50,6 +57,10 @@ export function fakeDrafts() {
     refuse: null as null | { status: number; code: string; message: string },
     /** The next edit answers 409 draft_changed. */
     conflict: false,
+    /** What the item search finds. */
+    items: [] as ItemHit[],
+    /** The next target call answers with this instead. */
+    refuseTarget: null as null | { status: number; code: string; message: string },
   };
   const note = async (request: Request, path: string) => {
     const text = await request.clone().text();
@@ -106,6 +117,14 @@ export function fakeDrafts() {
       change(request, params.did, "patch", (d, body) => {
         const b = body as Partial<DraftEdit>;
         for (const k of ["name", "description", "manufacturer", "model_number", "serial_number", "size", "notes", "quantity"] as const) if (k in b) (d as unknown as Record<string, unknown>)[k] = b[k];
+        if (b.new_tags) {
+          d.new_tags = b.new_tags;
+          d.checks = [...d.checks.filter((c) => c !== "new_tag"), ...(b.new_tags.length > 0 ? (["new_tag"] as Check[]) : [])];
+        }
+        if (b.dup_action === "different") {
+          d.duplicates = [];
+          d.checks = d.checks.filter((c) => c !== "duplicate");
+        }
         if (b.tags) d.tags = b.tags.map((t) => s.tags.find((x) => x.id === t) ?? { id: t, name: t });
         if ("crop" in b) d.crop = b.crop ?? null;
         if (b.photo_id) {
@@ -124,6 +143,38 @@ export function fakeDrafts() {
     http.post(`${base}/drafts/:did/approve`, ({ request, params }) => change(request, params.did, "approve", (d) => void (d.state = "approved"))),
     http.post(`${base}/drafts/:did/skip`, ({ request, params }) => change(request, params.did, "skip", (d) => void (d.state = "skipped"))),
     http.post(`${base}/drafts/:did/reopen`, ({ request, params }) => change(request, params.did, "reopen", (d) => void (d.state = "ready"))),
+    http.post(`${base}/sessions/:sid/approve-sure`, async ({ request }) => {
+      await note(request, "approve-sure");
+      const sure = s.drafts.filter((d) => d.state === "ready" && d.sure);
+      for (const d of sure) {
+        d.state = "approved";
+        d.revision++;
+      }
+      return HttpResponse.json({ approved: sure.length, left: s.drafts.filter((d) => d.state === "ready").length });
+    }),
+    http.post(`${base}/drafts/:did/target`, async ({ request, params }) => {
+      await note(request, `target ${String(params.did)}`);
+      const body = (await request.clone().json()) as TargetIn;
+      if (s.refuseTarget) {
+        const f = s.refuseTarget;
+        s.refuseTarget = null;
+        return err(f);
+      }
+      const d = find(params.did);
+      d.target_id = body.item_id;
+      d.target_name = s.items.find((i) => i.id === body.item_id)?.name ?? null;
+      d.add_quantity = body.add_quantity;
+      d.duplicates = [];
+      d.checks = d.checks.filter((c) => c !== "duplicate");
+      d.sure = false;
+      d.revision++;
+      return HttpResponse.json(structuredClone(d));
+    }),
+    http.get(`${base}/sessions/:sid/items`, async ({ request }) => {
+      const q = new URL(request.url).searchParams.get("q") ?? "";
+      await note(request, `items ${q}`);
+      return HttpResponse.json(s.items.filter((i) => i.name.toLowerCase().includes(q.toLowerCase())));
+    }),
     http.post(`${base}/sessions/:sid/save`, async ({ request }) => {
       await note(request, "save");
       let queued = 0;

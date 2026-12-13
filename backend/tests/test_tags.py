@@ -93,7 +93,7 @@ async def test_expired_key_uses_saved_tags(rig):
 
 
 async def test_nothing_saved_and_homebox_down_gives_none(rig):
-    assert await rig.ask(rig.state(Client(HomeboxUnavailable("down")))) == []
+    assert await rig.ask(rig.state(Client(HomeboxUnavailable("down")))) is None
 
 
 async def test_missing_endpoint_means_no_tags(rig):
@@ -108,7 +108,7 @@ async def test_left_collection_sends_no_tags(rig):
     app = rig.state(Client([A]))
     await rig.ask(app)
     gone = rig.state(Client([A]), member=False)
-    assert await rig.ask(gone) == [] and gone.memberships.c.calls == 0
+    assert await rig.ask(gone) is None and gone.memberships.c.calls == 0
 
 
 async def test_saved_tags_need_the_membership_check_to_pass(rig):
@@ -119,13 +119,13 @@ async def test_saved_tags_need_the_membership_check_to_pass(rig):
         raise ApiError(503, "unavailable", "down")
 
     app.memberships.require = trouble
-    assert await rig.ask(app) == []
+    assert await rig.ask(app) is None
 
 
 async def test_switched_off_asks_nobody(rig):
     rig.settings.values = SettingsValues(ai_send_tags=False)
     app = rig.state(Client([A]))
-    assert await rig.ask(app) == [] and app.memberships.required == 0
+    assert await rig.ask(app) is None and app.memberships.required == 0
 
 
 async def test_first_200_by_name(rig):
@@ -139,7 +139,7 @@ async def test_slow_homebox_does_not_hold_up_reading(rig):
         await asyncio.Event().wait()
 
     got = await asyncio.wait_for(rig.ask(rig.state(Client(never)), timeout=0.01), 5)
-    assert got == []
+    assert got is None
 
 
 async def test_new_homebox_address_forgets_tags(rig, tmp_path):

@@ -36,6 +36,14 @@ async def settle(world, seconds=0.0):
     await world.jobs.drain()
 
 
+async def test_ai_drafts_start_unchecked(make):
+    w = await make()
+    gid = await w.shot()
+    await settle(w, 7)
+    _, drafts = await w.drafts(gid)
+    assert [d.checks for d in drafts] == [["unchecked"]]
+
+
 # -- when a group is read ------------------------------------------------------------------------
 
 

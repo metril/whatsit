@@ -13,16 +13,25 @@ from save_kit import KEYS, SESSION, Killed, noisy, open_world
 
 import whatsit
 from whatsit import drafts
-from whatsit.homebox_client import HomeboxClient, HomeboxNotFound, HomeboxUnavailable
+from whatsit.errors import ApiError
+from whatsit.homebox_client import (
+    HomeboxClient,
+    HomeboxNotFound,
+    HomeboxUnauthorized,
+    HomeboxUnavailable,
+)
 from whatsit.saving import (
     AT_ONCE,
     BUG,
     GAVE_UP,
     ITEM_GONE,
     NO_ACCESS,
+    NO_SERVER,
     PHOTO_GONE,
+    PHOTO_WAIT_S,
     RECONNECT,
     REFUSED,
+    STILL_PREPARING,
     TOO_BIG,
     TROUBLE,
     Saver,
@@ -667,7 +676,7 @@ async def test_only_approved_drafts_are_claimed(world):
 
 # -- the rules about where writes may come from --------------------------------------------------
 
-WRITES = {"create_item", "update_item", "attach_photo"}
+WRITES = {"create_item", "update_item", "create_tag", "attach_photo"}
 
 
 def test_only_saving_writes_to_homebox():
@@ -988,3 +997,116 @@ async def test_claiming_a_draft_clears_old_trouble_and_bug_counts(world):
         )
     assert await w.saver().save_session(SESSION) == 1
     assert {"trouble", "bug"}.isdisjoint(await w.steps(did))
+
+
+# -- issue 6: photos still being prepared, and a 404 that cannot be told apart -------------------
+
+
+async def test_save_waits_for_photo_still_processing(world):
+    w = world
+    (did,) = await w.seed(photos=2)
+    await w.db.execute("UPDATE photos SET state = 'stored' WHERE id = 'p1-1'")
+    await save(w)
+    assert (await w.draft(did))["state"] == "saving" and w.fake.uploads == []
+    w.clock.advance(30)
+    await w.db.execute("UPDATE photos SET state = 'ready' WHERE id = 'p1-1'")
+    await w.saver().drain()
+    row = await w.draft(did)
+    assert row["state"] == "saved" and row["note"] is None
+    assert names(w) == ["p1-0.jpg", "p1-1.jpg"]
+
+
+async def test_gives_up_waiting_after_10_minutes(world):
+    w = world
+    (did,) = await w.seed(photos=2)
+    await w.db.execute("UPDATE photos SET state = 'stored' WHERE id = 'p1-1'")
+    saver = w.saver()
+    await save(w, saver)
+    w.clock.advance(PHOTO_WAIT_S - 1)
+    await saver.drain()
+    assert (await w.draft(did))["state"] == "saving"
+    w.clock.advance(2)
+    await saver.drain()
+    row = await w.draft(did)
+    assert row["state"] == "saved" and row["note"] == STILL_PREPARING.format(n=1)
+    assert names(w) == ["p1-0.jpg"]
+
+
+async def test_reopened_during_not_found_is_quiet(world, monkeypatch):
+    w = world
+    (did,) = await w.seed()
+
+    async def reopen(self, *a, **kw):
+        await w.db.execute("UPDATE drafts SET state = 'ready' WHERE id = ?", (did,))
+        raise HomeboxNotFound("gone")
+
+    monkeypatch.setattr(HomeboxClient, "update_item", reopen)
+    saver = w.saver()
+    await saver.save_session(SESSION)
+    await saver._run(did)  # nothing escapes
+    assert (await w.draft(did))["state"] == "ready"
+
+
+async def test_photo_deleted_during_not_found_fails_with_photo_gone(world, monkeypatch):
+    w = world
+    (did,) = await w.seed()
+
+    async def remove(self, *a, **kw):
+        await w.db.execute("UPDATE photos SET deleted_at = ?", ("2026-12-12T11:00:00Z",))
+        raise HomeboxNotFound("gone")
+
+    monkeypatch.setattr(HomeboxClient, "update_item", remove)
+    saver = w.saver()
+    await saver.save_session(SESSION)
+    await saver._run(did)  # the first run alone: no retry to hide a leak
+    row = await w.draft(did)
+    assert row["state"] == "save_failed" and row["problem"] == PHOTO_GONE
+
+
+async def test_unusable_key_during_not_found_says_reconnect(world, monkeypatch):
+    w = world
+    (did,) = await w.seed()
+
+    async def turn_down(self, *a, **kw):
+        w.state.memberships.rejected.add(w.people["Alex"])
+        raise HomeboxNotFound("gone")
+
+    monkeypatch.setattr(HomeboxClient, "update_item", turn_down)
+    await save(w)
+    row = await w.draft(did)
+    assert row["state"] == "saving" and row["problem"] == RECONNECT.format(name="Alex")
+
+
+@pytest.mark.parametrize("unset", [False, True])
+async def test_unusable_key_when_checking_the_item_says_reconnect_or_no_server(
+    world, monkeypatch, unset
+):
+    w = world
+    (did,) = await w.seed()
+
+    async def gone(self, *a, **kw):
+        raise HomeboxNotFound("gone")
+
+    monkeypatch.setattr(HomeboxClient, "update_item", gone)  # after the item is made
+    real = w.state.memberships.client
+    seen = [0]
+
+    async def client(user, cid):
+        seen[0] += 1
+        if seen[0] > 2:  # the check of the item: the key stopped working
+            if unset:
+                raise ApiError(409, "server_not_configured", "x")
+            raise HomeboxUnauthorized("401")
+        return await real(user, cid)
+
+    async def read(self, *a, **kw):
+        raise HomeboxUnauthorized("401")
+
+    if unset:
+        monkeypatch.setattr(w.state.memberships, "client", client)
+    else:
+        monkeypatch.setattr(HomeboxClient, "item", read)
+    await save(w)
+    row = await w.draft(did)
+    want = NO_SERVER if unset else RECONNECT
+    assert row["state"] == "saving" and row["problem"] == want.format(name="Alex")

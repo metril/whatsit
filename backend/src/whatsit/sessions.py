@@ -20,6 +20,21 @@ from whatsit.schemas import Collection, Group, Photo, Session, SessionSummary
 
 NOT_FOUND = ApiError(404, "not_found", "Not found")
 
+BLOCKERS = ("ai_unsure", "duplicate", "new_tag", "size_needed", "size_unconfirmed", "unchecked")
+
+
+def is_sure(
+    *, checks: list[str], name: str, checked_rev: int | None, target_id: str | None
+) -> bool:
+    """The AI was sure, there is a name, the duplicate check ran since the last edit of what it
+    looks at, nothing else needs a person, and the draft is not aimed at an item already there."""
+    return (
+        bool(name.strip())
+        and checked_rev is not None
+        and target_id is None
+        and not any(b in checks for b in BLOCKERS)
+    )
+
 
 @dataclass(frozen=True)
 class SessionRow:
@@ -75,6 +90,9 @@ class DraftRow:
     revision: int
     approved_by: int | None
     homebox_id: str | None
+    checked_rev: int | None = None
+    target_id: str | None = None
+    add_quantity: bool = False
 
 
 def _session(row: Any) -> SessionRow:
@@ -144,6 +162,9 @@ async def find_draft(db: Database, draft_id: str) -> DraftRow | None:
         revision=row["revision"],
         approved_by=row["approved_by"],
         homebox_id=row["homebox_id"],
+        checked_rev=row["checked_rev"],
+        target_id=row["target_id"],
+        add_quantity=bool(row["add_quantity"]),
     )
 
 

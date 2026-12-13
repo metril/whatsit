@@ -2,7 +2,6 @@
 
 import ast
 import asyncio
-import json
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -110,7 +109,7 @@ async def test_expired_homebox_key_still_reads(hb):
     assert [r["value"] for r in await hb.app.state.db.fetchall("SELECT value FROM drafts")] == [
         '{"name": "Hammer", "description": "Steel head.", "manufacturer": "", '
         '"model_number": "", "serial_number": "", "size": "", "quantity": 1, "tags": [], '
-        '"notes": ""}'
+        '"new_tags": [], "notes": ""}'
     ]
 
 
@@ -216,7 +215,7 @@ async def test_hand_draft_is_validated_and_shown(hb):
     got = (await hb.client.get(f"/api/v1/sessions/{sid}/drafts")).json()
     assert got["groups"][gid]["state"] == "done"  # a person's draft: nothing for AI to do
     assert await hb.app.state.db.fetchall("SELECT 1 FROM jobs WHERE state IN ('queued')") == []
-    assert json.dumps(got["drafts"][0]["checks"]) == "[]"
+    assert got["drafts"][0]["checks"] == ["unchecked"]
 
 
 async def test_delete_and_restore_tell_the_worker_and_survive_its_failure(hb):

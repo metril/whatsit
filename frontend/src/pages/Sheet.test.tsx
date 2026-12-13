@@ -40,6 +40,16 @@ describe("the contact sheet", () => {
     expect(screen.getByText("5 photos, 3 items")).toBeInTheDocument();
   });
 
+  it("the bottom bars container is empty while both bars are idle, so it can be hidden", async () => {
+    fakeSessions([group(1, [1], ["Garage"])]);
+    const { container } = open();
+    await screen.findByRole("list", { name: /in the order they were shot/ });
+    const bars = container.querySelector(".bottom-bars");
+    expect(bars).not.toBeNull();
+    expect(bars?.childNodes.length).toBe(0);
+    expect(bars).toBeEmptyDOMElement();
+  });
+
   it("says plainly when there are no photos yet", async () => {
     fakeSessions([]);
     open();
@@ -685,3 +695,83 @@ describe("reviewing and saving", () => {
     expect(s.ai.reads).toBe(reads);
   });
 });
+
+describe("sure drafts", () => {
+  const ready = (n: number, name: string, over: Parameters<typeof draft>[2] = {}) => draft(gid(n), name, { photo_id: group(n, [n]).photos[0].id, ...over });
+  function three() {
+    const s = fakeSessions([group(1, [1], ["Garage"]), group(2, [2], ["Garage"]), group(3, [3], ["Garage"])]);
+    s.ai.groups = { [gid(1)]: groupAi("done"), [gid(2)]: groupAi("done"), [gid(3)]: groupAi("done") };
+    s.ai.drafts = [ready(1, "Claw hammer", { sure: true }), ready(2, "Spirit level", { sure: true }), ready(3, "Odd bracket", { checks: ["ai_unsure", "unchecked"] })];
+    return s;
+  }
+
+  it("sure mark only on sure drafts", async () => {
+    three();
+    open();
+    await screen.findByText("Claw hammer");
+    const frame = (n: number) => frames()[n - 1].closest("li")!;
+    expect(within(frame(1)).getByText("Sure")).toBeInTheDocument();
+    expect(within(frame(2)).getByText("Sure")).toBeInTheDocument();
+    expect(within(frame(3)).queryByText("Sure")).not.toBeInTheDocument();
+    expect(within(frame(3)).getByText("Not checked for duplicates yet")).toBeInTheDocument();
+  });
+
+  it("nothing is approved until approve sure is pressed", async () => {
+    const s = three();
+    const user = userEvent.setup();
+    open();
+    const press = await screen.findByRole("button", { name: "Approve 2 sure" });
+    expect(screen.getByText("1 needs a look")).toBeInTheDocument();
+    await settle();
+    expect(s.ai.calls.filter((c) => c.path === "approve-sure" || c.path.startsWith("approve "))).toHaveLength(0);
+    await user.click(press);
+    await waitFor(() => expect(s.ai.calls.filter((c) => c.path === "approve-sure")).toHaveLength(1));
+    expect(await screen.findByRole("button", { name: "Save 2 to Homebox" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Approve \d+ sure/ })).not.toBeInTheDocument();
+    expect(s.ai.calls.filter((c) => c.path === "save")).toHaveLength(0);
+  });
+
+  it("the note shows on saved frames and the mark says where photos go", async () => {
+    const s = three();
+    s.ai.drafts = [
+      ready(1, "Claw hammer", { state: "saved", note: "The quantity could not be raised. Photos were added." }),
+      ready(2, "Spirit level", { target_id: "i9", target_name: "Garden shears" }),
+      ready(3, "Odd bracket", { target_id: "i8" }),
+    ];
+    open();
+    expect(await screen.findByText("The quantity could not be raised. Photos were added.")).toBeInTheDocument();
+    expect(screen.getByText("Adds photos to Garden shears")).toBeInTheDocument(); // the server's name, so it survives a reload
+    expect(screen.getByText("Adds photos to an item in Homebox")).toBeInTheDocument(); // no name known
+  });
+
+  it("the page and the undo bar follow the real height of the bottom bars", async () => {
+    const seen: number[] = [];
+    const real = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get: () => 130 });
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        cb: () => void;
+        constructor(cb: () => void) {
+          this.cb = cb;
+        }
+        observe() {
+          seen.push(1);
+          this.cb();
+        }
+        disconnect() {}
+      },
+    );
+    try {
+      three();
+      open();
+      await screen.findByRole("button", { name: "Approve 2 sure" });
+      await waitFor(() => expect(document.documentElement.style.getPropertyValue("--bars-h")).toBe("130px"));
+      expect(seen.length).toBeGreaterThan(0);
+    } finally {
+      vi.unstubAllGlobals();
+      if (real) Object.defineProperty(HTMLElement.prototype, "offsetHeight", real);
+    }
+  });
+});
+

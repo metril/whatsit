@@ -74,6 +74,8 @@ async def recognise_session(sid: UUID, request: Request, user: CurrentUser) -> R
 async def hand_draft(gid: UUID, body: HandDraftIn, request: Request, user: CurrentUser) -> Draft:
     group = await require_group(request, gid, user)
     made = await add_by_hand(request.app.state.db, group, body.name, body.quantity)
+    if checker := getattr(request.app.state, "checker", None):
+        checker.wake()
     try:
         await request.app.state.jobs.touch(group.id)  # nothing is left waiting to read it
     except Exception as exc:

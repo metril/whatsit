@@ -34,7 +34,8 @@ def found(**over) -> dict:
     base = dict(
         name="Hammer", description="Steel head.", manufacturer="", model_number="",
         serial_number="", size="", size_source="none", size_text="", needs_size=False,
-        quantity=1, assortment=False, tags=[], notes="", sure=True, photo=1, box=[40, 30, 200, 150],
+        quantity=1, assortment=False, tags=[], new_tags=[], notes="", sure=True, photo=1,
+        box=[40, 30, 200, 150],
     )  # fmt: skip
     return {**base, **over}
 

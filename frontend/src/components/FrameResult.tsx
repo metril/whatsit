@@ -15,14 +15,36 @@ export interface ResultProps {
   onHand: () => void;
 }
 
+/** A hand-drawn tick: what the server is sure of. */
+function Tick() {
+  return (
+    <svg className="tick" viewBox="0 0 24 20" aria-hidden="true" focusable="false">
+      <path d="M2 11 L8 17 L22 3" />
+    </svg>
+  );
+}
+
 export function Marks({ drafts }: { drafts: Draft[] }) {
   const marks = marksOf(drafts);
-  if (marks.length === 0) return null;
+  const sure = drafts.some((d) => d.sure && d.state === "ready");
+  const aims = [...new Set(drafts.flatMap((d) => (d.target_id && d.state !== "saved" ? [d.target_name ?? "an item in Homebox"] : [])))];
+  if (marks.length === 0 && !sure && aims.length === 0) return null;
   return (
     <ul className="marks" aria-label="Checks">
+      {sure && (
+        <li className="mark-sure">
+          <Tick />
+          Sure
+        </li>
+      )}
       {marks.map((c) => (
         <li key={c}>
           <Grease>{CHECK_TEXT[c]}</Grease>
+        </li>
+      ))}
+      {aims.map((name) => (
+        <li key={name}>
+          <Grease>{`Adds photos to ${name}`}</Grease>
         </li>
       ))}
     </ul>
@@ -44,6 +66,9 @@ export function StateMarks({ drafts }: { drafts: Draft[] }) {
           </li>
         ))}
       </ul>
+      {drafts.filter((d) => d.state === "saved" && d.note).map((d) => (
+        <p key={d.id} className="state-note">{d.note}</p>
+      ))}
       {failed && (
         <p className="state-problem" role={failed.state === "saving" ? "status" : undefined}>
           {failed.problem}

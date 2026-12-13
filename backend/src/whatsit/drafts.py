@@ -8,13 +8,26 @@ from uuid import uuid4
 from whatsit.crops import crop_of
 from whatsit.db import Database, utcnow
 from whatsit.errors import ApiError
+from whatsit.homebox_client import HomeboxClient, HomeboxNotFound
 from whatsit.jobs import YOUNG, in_order, version_of
+from whatsit.recognise.rules import clean_text
 from whatsit.recognise.sizes import is_fastener
-from whatsit.schemas import Draft, DraftEdit, DraftsOut, GroupAi, Tag, User
-from whatsit.sessions import NOT_FOUND, DraftRow, GroupRow, SessionRow
+from whatsit.saving import TARGET_GONE
+from whatsit.schemas import Draft, DraftEdit, DraftsOut, Duplicate, GroupAi, ItemHit, Tag, User
+from whatsit.sessions import (
+    BLOCKERS,
+    NOT_FOUND,
+    DraftRow,
+    GroupRow,
+    SessionRow,
+    find_draft,
+    is_sure,
+)
 from whatsit.spending import stamp
 
 FIELDS = ("name", "description", "manufacturer", "model_number", "serial_number", "size", "notes")
+IDENTITY = ("name", "manufacturer", "model_number", "serial_number", "size")  # edit: check again
+__all__ = ["BLOCKERS", "is_sure"]  # the rule lives in sessions.py; the saver cannot reach this file
 OPEN = ("ready", "approved", "save_failed")  # states a person may still change
 
 WITH_APPROVER = (
@@ -40,15 +53,27 @@ def draft_of(row: Any, homebox_url: str | None = None) -> Draft:
         **{f: str(value.get(f, "")) for f in FIELDS},
         quantity=int(value.get("quantity", 1)),
         tags=[Tag(**t) for t in value.get("tags", [])],
+        new_tags=[str(n) for n in value.get("new_tags", [])],
         photo_id=row["photo_id"],
         box=box,
         checks=json.loads(row["checks"]),
+        duplicates=[Duplicate(**d) for d in json.loads(row["duplicates"])],
         state=row["state"],
         revision=row["revision"],
         approved_by=row["approver"],
         problem=row["problem"],
         crop=crop_of(box, crop),
         homebox_url=link,
+        note=row["note"],
+        sure=is_sure(
+            checks=json.loads(row["checks"]),
+            name=str(value.get("name", "")),
+            checked_rev=row["checked_rev"],
+            target_id=row["target_id"],
+        ),
+        target_id=row["target_id"],
+        target_name=row["target_name"],
+        add_quantity=bool(row["add_quantity"]),
     )
 
 
@@ -63,7 +88,7 @@ async def add_by_hand(db: Database, group: GroupRow, name: str, quantity: int) -
     await db.execute(
         "INSERT INTO drafts (id, session_id, group_id, job_id, position, ai_value, value, "
         "photo_id, box, checks, touched_at, created_at) "
-        "VALUES (?, ?, ?, NULL, ?, NULL, ?, NULL, NULL, '[]', ?, ?)",
+        "VALUES (?, ?, ?, NULL, ?, NULL, ?, NULL, NULL, '[\"unchecked\"]', ?, ?)",
         (made, group.session_id, group.id, row["next"], value, now, now),
     )
     saved = await db.fetchone(f"{WITH_APPROVER} WHERE d.id = ?", (made,))
@@ -183,7 +208,7 @@ NEEDS_PLACE = ApiError(422, "needs_place", "Choose a place for this item first."
 async def _refusal(db: Database, draft_id: str, revision: int) -> ApiError:
     """Why a change did not happen: it is gone, someone got there first, or it may not change."""
     row = await db.fetchone(
-        "SELECT d.state, d.revision, g.place_id, "
+        "SELECT d.state, d.revision, g.place_id, d.target_id, "
         "EXISTS (SELECT 1 FROM photos p WHERE p.id = d.photo_id AND p.deleted_at IS NOT NULL) "
         "AS photo_gone FROM drafts d JOIN photo_groups g ON g.id = d.group_id WHERE d.id = ?",
         (draft_id,),
@@ -206,7 +231,7 @@ async def _refusal(db: Database, draft_id: str, revision: int) -> ApiError:
             "draft_locked",
             "This item is partly in Homebox. Finish saving, then change it there.",
         )
-    if row["place_id"] is None:
+    if row["place_id"] is None and row["target_id"] is None:
         return NEEDS_PLACE
     if row["state"] == "ready":
         return CHANGED  # open and unchanged, so what moved is its place
@@ -239,7 +264,39 @@ async def _change(
     return await _fresh(db, draft.id, homebox_url)
 
 
+def _new_tags(names: list[str]) -> list[str]:
+    """What a person typed or kept: clean, no repeats, a few."""
+    seen: dict[str, str] = {}
+    for name in names:
+        text = clean_text(name, 50)
+        if text:
+            seen.setdefault(text.casefold(), text)
+    return list(seen.values())[:10]
+
+
 async def edit(
+    db: Database,
+    draft: DraftRow,
+    change: DraftEdit,
+    user: User,
+    *,
+    tags: list[Tag] | None = None,
+    homebox_url: str | None = None,
+) -> Draft:
+    """The duplicate check writes `checks` and `duplicates` without a new revision, so a change
+    that lost to it is made again from what it left, as long as the revision is still the one the
+    person saw."""
+    for _ in range(3):
+        try:
+            return await _edit(db, draft, change, user, tags=tags, homebox_url=homebox_url)
+        except ApiError as exc:
+            row = await db.fetchone("SELECT revision FROM drafts WHERE id = ?", (draft.id,))
+            if exc.code != "draft_changed" or row is None or row["revision"] != change.revision:
+                raise
+    return await _edit(db, draft, change, user, tags=tags, homebox_url=homebox_url)
+
+
+async def _edit(
     db: Database,
     draft: DraftRow,
     change: DraftEdit,
@@ -251,6 +308,7 @@ async def edit(
     """`tags` are already checked against the collection. `ai_value` is never touched."""
     given = change.model_fields_set
     value = json.loads(draft.value)
+    before = dict(value)
     for name in FIELDS:
         if name in given:
             value[name] = getattr(change, name)
@@ -258,7 +316,13 @@ async def edit(
         value["quantity"] = change.quantity
     if tags is not None:
         value["tags"] = [{"id": t.id, "name": t.name} for t in tags]
-    checks = list(draft.checks)
+    # Read now, and written back only if still so: the check may have written since `draft`.
+    now = await db.fetchone(
+        "SELECT checks, duplicates, dismissed FROM drafts WHERE id = ?", (draft.id,)
+    )
+    if now is None:
+        raise NOT_FOUND
+    checks = json.loads(now["checks"])
     if "size" in given:
         checks = [c for c in checks if c != "size_unconfirmed"]
         if value["size"]:
@@ -271,6 +335,9 @@ async def edit(
         checks = [c for c in checks if c not in ("size_needed", "size_unconfirmed")]
     elif change.size_action == "confirm":
         checks = [c for c in checks if c != "size_unconfirmed"]
+    if "new_tags" in given:
+        value["new_tags"] = _new_tags(change.new_tags)
+        checks = [c for c in checks if c != "new_tag"] + (["new_tag"] if value["new_tags"] else [])
     sets: dict[str, Any] = {
         "value": json.dumps(value),
         "checks": json.dumps(checks),
@@ -278,7 +345,20 @@ async def edit(
         "problem": None,
         "approved_by": None,
         "approved_at": None,
+        "approved_how": None,
     }
+    if any(value.get(f) != before.get(f) for f in IDENTITY):
+        if "unchecked" not in checks:
+            checks.append("unchecked")  # what was checked is not what is there now
+        sets["checks"] = json.dumps(checks)
+        sets["checked_rev"] = None
+    if change.dup_action == "different":
+        shown = [d["id"] for d in json.loads(now["duplicates"])]
+        kept = list(dict.fromkeys([*json.loads(now["dismissed"]), *shown]))
+        sets["dismissed"] = json.dumps(kept)
+        sets["duplicates"] = "[]"
+        checks = [c for c in checks if c != "duplicate"]
+        sets["checks"] = json.dumps(checks)
     if "photo_id" in given and change.photo_id != draft.photo_id:
         mine = await db.fetchone(
             "SELECT 1 FROM photos WHERE id = ? AND group_id = ? AND state = 'ready' "
@@ -291,7 +371,14 @@ async def edit(
     if "crop" in given:
         sets["crop"] = None if change.crop is None else json.dumps(change.crop)
     return await _change(
-        db, draft, change.revision, sets, OPEN, also=f"AND {PARTLY}", homebox_url=homebox_url
+        db,
+        draft,
+        change.revision,
+        sets,
+        OPEN,
+        also=f"AND {PARTLY} AND checks = ? AND duplicates = ? AND dismissed = ?",
+        also_params=(now["checks"], now["duplicates"], now["dismissed"]),
+        homebox_url=homebox_url,
     )
 
 
@@ -311,29 +398,190 @@ async def approve(
         raise ApiError(422, "needs_size", 'Choose a size, or tap "It has no size".')
     if "size_unconfirmed" in draft.checks:
         raise ApiError(422, "check_size", "Confirm the size first.")
-    if draft.place_id is None:
-        raise NEEDS_PLACE
+    if draft.place_id is None and draft.target_id is None:
+        raise NEEDS_PLACE  # an item that is there already needs no place
     await memberships.client(user, draft.collection_id)  # refuses a key Homebox turned down
-    sets = {"state": "approved", "approved_by": user.id, "approved_at": utcnow(), "problem": None}
-    # Still the place and the photo the person saw: either may have changed during the await.
-    still = (
-        "AND (SELECT place_id FROM photo_groups g WHERE g.id = drafts.group_id) = ? "
-        "AND NOT EXISTS (SELECT 1 FROM photos p WHERE p.id = drafts.photo_id "
-        "AND p.deleted_at IS NOT NULL)"
-    )
+    return await _approved(db, draft, revision, user, "one", homebox_url)
+
+
+# Still the place and the photo the person saw: either may have changed during an await.
+STILL_PHOTO = (
+    "AND NOT EXISTS (SELECT 1 FROM photos p WHERE p.id = drafts.photo_id "
+    "AND p.deleted_at IS NOT NULL)"
+)
+STILL = "AND (SELECT place_id FROM photo_groups g WHERE g.id = drafts.group_id) = ? " + STILL_PHOTO
+
+
+async def _approved(
+    db: Database,
+    draft: DraftRow,
+    revision: int,
+    user: User,
+    how: str,
+    homebox_url: str | None = None,
+) -> Draft:
+    sets = {
+        "state": "approved",
+        "approved_by": user.id,
+        "approved_at": utcnow(),
+        "approved_how": how,
+        "problem": None,
+    }
+    if draft.target_id is not None:
+        also, params = STILL_PHOTO, ()
+    else:
+        also, params = STILL, (draft.place_id,)
     return await _change(
         db,
         draft,
         revision,
         sets,
         ("ready",),
-        also=still,
-        also_params=(draft.place_id,),
+        also=also,
+        also_params=params,
         homebox_url=homebox_url,
     )
 
 
-NO_APPROVAL: dict[str, Any] = {"approved_by": None, "approved_at": None, "problem": None}
+def sure_row(draft: DraftRow) -> bool:
+    return is_sure(
+        checks=draft.checks,
+        name=str(json.loads(draft.value).get("name", "")),
+        checked_rev=draft.checked_rev,
+        target_id=draft.target_id,
+    )
+
+
+async def approve_sure(
+    db: Database, memberships, jobs, session: SessionRow, user: User
+) -> tuple[int, int]:
+    """Approve every sure draft on the sheet, each only if still as it was read: (approved, left).
+    Nothing is sent to Homebox here; the key is checked once, first."""
+    await memberships.client(user, session.collection_id)
+    shown = await drafts_view(db, jobs, session)  # exactly what the sheet shows
+    rows = [{"id": d.id} for d in shown.drafts if d.state == "ready"]
+    approved = left = 0
+    for r in rows:
+        draft = await find_draft(db, r["id"])
+        if draft is None or draft.state != "ready":
+            continue
+        if draft.place_id is None or not sure_row(draft):
+            left += 1
+            continue
+        try:
+            await _approved(db, draft, draft.revision, user, "sure")
+            approved += 1
+        except ApiError:
+            left += 1  # changed, taken or approved by someone else since it was read
+    return approved, left
+
+
+async def set_target(
+    db: Database,
+    client: HomeboxClient | None,
+    draft: DraftRow,
+    revision: int,
+    item_id: str | None,
+    add_quantity: bool,
+    *,
+    homebox_url: str | None = None,
+) -> Draft:
+    """Aim the draft at an item already in Homebox (its photos are added to it), or back at a new
+    one. The item is read once to see that it is there. Its duplicate warning is answered."""
+    target_name = None
+    if item_id is not None:
+        if client is None:
+            raise ValueError("a client is needed to look at the item")
+        try:
+            found = await client.item(item_id)
+            name = found.get("name")
+            target_name = name.strip()[:200] or None if isinstance(name, str) else None
+        except HomeboxNotFound:
+            raise ApiError(404, "target_gone", TARGET_GONE) from None
+    begun = await db.fetchall(
+        "SELECT step FROM save_steps WHERE draft_id = ? AND (step IN ('create', 'quantity') "
+        "OR step LIKE 'photo:%')",
+        (draft.id,),
+    )
+    steps = {r["step"] for r in begun}
+    if steps and (
+        item_id != draft.target_id or ("quantity" in steps and add_quantity != draft.add_quantity)
+    ):
+        raise ApiError(
+            409,
+            "draft_locked",
+            "Saving this item has started. Finish saving, then change it there.",
+        )
+    for _ in range(3):  # the duplicate check writes `checks` without a new revision
+        now = await db.fetchone("SELECT checks, duplicates FROM drafts WHERE id = ?", (draft.id,))
+        if now is None:
+            raise NOT_FOUND
+        checks = [c for c in json.loads(now["checks"]) if c != "duplicate"]
+        sets = {
+            "target_id": item_id,
+            "target_name": target_name,
+            "add_quantity": int(bool(add_quantity and item_id)),
+            "checks": json.dumps(checks),
+            "duplicates": "[]",
+            "state": "ready",  # an approval was for the old aim
+            **NO_APPROVAL,
+        }
+        try:
+            made = await _change(
+                db,
+                draft,
+                revision,
+                sets,
+                OPEN,
+                also=f"AND {PARTLY} AND checks = ? AND duplicates = ?",
+                also_params=(now["checks"], now["duplicates"]),
+                homebox_url=homebox_url,
+            )
+        except ApiError as exc:
+            row = await db.fetchone("SELECT revision FROM drafts WHERE id = ?", (draft.id,))
+            if exc.code != "draft_changed" or row is None or row["revision"] != revision:
+                raise
+            continue
+        if item_id != draft.target_id:  # only the look at the old item can be left over
+            await db.execute(
+                "DELETE FROM save_steps WHERE draft_id = ? AND step = 'target'", (draft.id,)
+            )
+        return made
+    raise CHANGED
+
+
+async def find_items(
+    client: HomeboxClient, q: str, *, homebox_url: str | None = None
+) -> list[ItemHit]:
+    """Items of the collection that match `q`, for choosing the one to add photos to."""
+    hits = []
+    for row in await client.search_items(q.strip(), 10):
+        item_id = row.get("id")
+        if not isinstance(item_id, str):
+            continue
+        place = ""
+        for key in ("parent", "location"):
+            found = row.get(key)
+            if isinstance(found, dict) and isinstance(found.get("name"), str):
+                place = found["name"]
+                break
+        hits.append(
+            ItemHit(
+                id=item_id,
+                name=clean_text(str(row.get("name") or ""), 255),
+                place=clean_text(place, 255),
+                url=f"{homebox_url.rstrip('/')}/item/{item_id}" if homebox_url else None,
+            )
+        )
+    return hits
+
+
+NO_APPROVAL: dict[str, Any] = {
+    "approved_by": None,
+    "approved_at": None,
+    "approved_how": None,
+    "problem": None,
+}
 
 
 async def skip(

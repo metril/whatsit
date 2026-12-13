@@ -14,6 +14,7 @@ import httpx
 import respx
 
 HB = "https://homebox.example.com"
+OPENED_ONLY = ("serialNumber", "modelNumber", "manufacturer")
 _ids = itertools.count(1)
 _clock = itertools.count(1)
 
@@ -34,6 +35,7 @@ class FakeHomebox:
         self.requests: list[httpx.Request] = []
         self.calls: list[tuple[str, str, str, str | None]] = []  # method, path, key, tenant
         self.posts: list[dict] = []
+        self.tag_posts: list[dict] = []
         self.down = False
         self.no_default: set[str] = set()  # keys whose default collection is gone
         self.tenant_retry_down = False  # /groups/all with a tenant answers 503
@@ -143,6 +145,12 @@ class FakeHomebox:
             return httpx.Response(200, json=self.keys[key])
         if tenant not in mine:
             return httpx.Response(403, json={"error": "forbidden"})
+        if path == "/v1/tags" and request.method == "POST":
+            body = json.loads(request.content)
+            self.tag_posts.append(body)
+            made = {"id": new_id(), "name": body["name"]}
+            self.tags.setdefault(tenant, []).append(made)
+            return await self._after_write(httpx.Response(201, json=made))
         if path == "/v1/tags":
             return httpx.Response(200, json=self.tags.get(tenant, []))
         if path == "/v1/entities/tree":
@@ -230,6 +238,12 @@ class FakeHomebox:
         if q.get("includeArchived") != "true":
             rows = [r for r in rows if not r.get("archived")]
         rows.sort(key=lambda r: r["createdAt"], reverse=True)
+        if (term := q.get("q")) is not None:
+            fields = ("name", "serialNumber", "modelNumber", "manufacturer", "notes")
+            rows = [r for r in rows if any(term.casefold() in str(r.get(f) or "").casefold()
+                                           for f in fields)]  # fmt: skip
+        # Like Homebox's list, rows do not carry these: `GET /v1/entities/{id}` has them.
+        rows = [{k: v for k, v in r.items() if k not in OPENED_ONLY} for r in rows]
         size = int(q.get("pageSize", "100"))
         return httpx.Response(200, json={"items": rows[:size], "total": len(rows)})
 

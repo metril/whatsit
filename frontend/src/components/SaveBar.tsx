@@ -11,6 +11,8 @@ interface Batch {
   pressed: boolean;
   /** Already saved when the batch began: they are not this batch's. */
   before: string[];
+  /** The drafts the server took when Save was pressed; only these end the batch. */
+  claimed: string[];
 }
 
 /**
@@ -26,13 +28,16 @@ export function SaveBar({ drafts, onSave }: { drafts: Draft[]; onSave: () => Pro
   const [batch, setBatch] = useState<Batch | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const fresh = (): Batch => ({ total: active, over: false, pressed: false, before: savedIds });
+  const fresh = (): Batch => ({ total: active, over: false, pressed: false, before: savedIds, claimed: [] });
+  const pending = new Set(drafts.filter((d) => d.state === "approved" || d.state === "saving").map((d) => d.id));
+  // Approved after Save was pressed, the server left them: once what it took is done, they are a new batch.
+  const claimedDone = !!batch?.pressed && batch.claimed.every((id) => !pending.has(id)) && drafts.some((d) => d.state === "approved" && !batch.claimed.includes(d.id));
   useEffect(() => {
-    if (batch && !batch.over && active === 0) setBatch({ ...batch, over: true });
+    if (batch && !batch.over && (active === 0 || claimedDone)) setBatch({ ...batch, over: true });
     else if (batch?.over && active > 0) setBatch(fresh());
     else if (!batch && active > 0) setBatch(fresh()); // found already under way
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [batch, active]);
+  }, [batch, active, claimedDone]);
 
   const running = batch && !batch.over ? batch : null;
   // Only what reached Homebox during this batch: an item approved and then reopened is not "saved".
@@ -43,7 +48,8 @@ export function SaveBar({ drafts, onSave }: { drafts: Draft[]; onSave: () => Pro
 
   async function press() {
     setProblem(null);
-    setBatch((b) => ({ total: Math.max(b && !b.over ? b.total : 0, approved + failed), over: false, pressed: true, before: b && !b.over ? b.before : savedIds }));
+    const claimed = drafts.filter((d) => d.state === "approved" || d.state === "save_failed").map((d) => d.id);
+    setBatch((b) => ({ total: Math.max(b && !b.over ? b.total : 0, approved + failed), over: false, pressed: true, before: b && !b.over ? b.before : savedIds, claimed }));
     setBusy(true);
     try {
       await onSave();

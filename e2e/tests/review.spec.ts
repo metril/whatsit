@@ -107,6 +107,7 @@ test("review and save a shelf @phone", async ({ page, env }) => {
     expect(item.parentId).toBe(hb.garage);
     expect(item.description).not.toContain("whatsit:");
     const titles = item.attachments.map((a) => a.title).sort();
+    if (titles.length !== 2) await test.info().attach("attachments", { body: JSON.stringify(titles), contentType: "application/json" }); // issue #6 watch
     expect(titles).toHaveLength(2);
     expect(titles.filter((t) => t.endsWith("-crop.jpg"))).toHaveLength(1); // the crop once
     expect(item.attachments.find((a) => a.primary)?.title).toMatch(/-crop\.jpg$/);

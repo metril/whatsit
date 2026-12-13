@@ -78,7 +78,7 @@ async def test_parallel_approvals_one_wins(hb):
 async def test_typed_size_clears_size_checks(hb):
     _, _, _, did = await seed(hb, checks=["size_needed", "size_unconfirmed", "ai_unsure"])
     r = await patch(hb, did, size="M6 x 20 mm")
-    assert r.json()["size"] == "M6 x 20 mm" and r.json()["checks"] == ["ai_unsure"]
+    assert r.json()["size"] == "M6 x 20 mm" and r.json()["checks"] == ["ai_unsure", "unchecked"]
 
 
 async def test_no_size_button_clears_size_needed(hb):
@@ -97,17 +97,17 @@ async def test_cleared_fastener_size_needs_size_again(hb):
     assert is_fastener("Hex bolt")
     _, _, _, did = await seed(hb, name="Hex bolt", size="M6 x 20 mm")
     r = await patch(hb, did, size="")
-    assert r.json()["checks"] == ["size_needed"]
+    assert r.json()["checks"] == ["size_needed", "unchecked"]
     _, _, _, other = await seed(hb, name="Mallet", size="1 kg")
-    assert (await patch(hb, other, size="")).json()["checks"] == []
+    assert (await patch(hb, other, size="")).json()["checks"] == ["unchecked"]
     _, _, _, mixed = await seed(hb, name="Hex bolt", size="M6", checks=["assortment"])
-    assert (await patch(hb, mixed, size="")).json()["checks"] == ["assortment"]
+    assert (await patch(hb, mixed, size="")).json()["checks"] == ["assortment", "unchecked"]
 
 
 async def test_renaming_to_a_fastener_without_a_size_needs_a_size(hb):
     _, _, _, did = await seed(hb, name="Mallet", size="")
     r = await patch(hb, did, name="M4 screw")
-    assert r.json()["checks"] == ["size_needed"]
+    assert r.json()["checks"] == ["size_needed", "unchecked"]
     assert (await act(hb, did, "approve", 2)).status_code == 422
 
 
@@ -430,7 +430,10 @@ async def test_no_homebox_write_without_approval(hb):
 
 def test_approve_takes_one_draft(hb_app_routes):
     approving = [(m, p) for m, p in hb_app_routes if "approve" in p]
-    assert approving == [("POST", "/api/v1/drafts/{did}/approve")]
+    assert approving == [
+        ("POST", "/api/v1/drafts/{did}/approve"),
+        ("POST", "/api/v1/sessions/{sid}/approve-sure"),  # only through is_sure
+    ]
 
 
 @pytest.fixture
@@ -538,3 +541,14 @@ async def test_moving_group_also_clears_failed_saves(hb):
     )
     row = await draft_row(hb, did)
     assert row["state"] == "ready" and row["approved_by"] is None and row["problem"] is None
+
+
+async def test_moving_group_clears_how_it_was_approved(hb):
+    sid, gid, _, did = await seed(hb)
+    assert (await act(hb, did, "approve")).status_code == 200
+    await hb.app.state.db.execute("UPDATE drafts SET approved_how = 'sure' WHERE id = ?", (did,))
+    await hb.client.patch(
+        f"/api/v1/sessions/{sid}/groups/{gid}", json={"place_id": new_id(), "place_path": ["Box"]}
+    )
+    row = await draft_row(hb, did)
+    assert row["state"] == "ready" and row["approved_how"] is None

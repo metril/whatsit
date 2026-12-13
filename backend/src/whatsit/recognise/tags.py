@@ -42,33 +42,34 @@ async def tags_for(
     clock: Callable[[], datetime] = _now,
     timeout: float = GIVE_UP_S,
     for_ai: bool = True,
-) -> list[Tag]:
-    """Never raises. `for_ai=False` is for people picking tags: the AI's tag setting does not apply.
-    Switched off, or left the collection: none. Homebox trouble: the saved list."""
+) -> list[Tag] | None:
+    """None when no list is sent (the AI's setting is off, not a member, or trouble with nothing
+    saved); a list, perhaps empty, otherwise. Never raises. `for_ai=False` is for people picking
+    tags: the AI's tag setting does not apply. Homebox trouble: the saved list."""
     try:
         if for_ai and not app_state.settings.get().ai_send_tags:
-            return []
+            return None
         try:
             async with asyncio.timeout(timeout):
                 await app_state.memberships.require(user, collection_id)
         except (TimeoutError, ApiError):  # not known to be a member: no tags, saved or not
-            return []
+            return None
         try:
             async with asyncio.timeout(timeout):
                 return await _ask(app_state, user, collection_id, clock)
         except TimeoutError:
             pass
         except ApiError:
-            return []
+            return None
         except HomeboxNotFound:
-            return []
+            return None
         except HomeboxError:
             pass
         old = await saved(app_state.db, collection_id)
-        return old[0] if old else []
+        return old[0] if old else None
     except Exception:
         log.warning("tags could not be read for the prompt", exc_info=False)
-        return []
+        return None
 
 
 async def _ask(app_state, user: User, collection_id: str, clock) -> list[Tag]:

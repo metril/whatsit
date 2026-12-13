@@ -6,8 +6,11 @@ export const CHECK_TEXT: Record<Check, string> = {
   size_unconfirmed: "Check size",
   assortment: "Mixed box",
   ai_unsure: "Not sure",
+  duplicate: "Might be a duplicate",
+  new_tag: "New tag",
+  unchecked: "Not checked for duplicates yet",
 };
-const ORDER: Check[] = ["size_needed", "size_unconfirmed", "assortment", "ai_unsure"];
+const ORDER: Check[] = ["size_needed", "size_unconfirmed", "assortment", "ai_unsure", "duplicate", "new_tag", "unchecked"];
 
 /** Every check on any of the drafts, once, in a fixed order. */
 export const marksOf = (drafts: Draft[]): Check[] => ORDER.filter((c) => drafts.some((d) => d.checks.includes(c)));
