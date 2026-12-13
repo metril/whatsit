@@ -117,6 +117,13 @@ class ReceiptList(BaseModel):
     problem: str | None
 
 
+class ApproveIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revision: int = Field(ge=1, le=2**31)
+    request_id: str = Field(min_length=8, max_length=64)
+
+
 class LineIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

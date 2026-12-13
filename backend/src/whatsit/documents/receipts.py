@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from whatsit.documents.fields import current_value
-from whatsit.documents.match import proposals
+from whatsit.documents.proposals import proposals
 from whatsit.documents.schema import (
     LineItem,
     MatchResult,

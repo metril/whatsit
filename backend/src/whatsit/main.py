@@ -28,6 +28,7 @@ from whatsit.ai.client import Ai
 from whatsit.cleanup import Cleaner
 from whatsit.db import Database
 from whatsit.documents.check import DocumentChecker
+from whatsit.documents.save import save_receipt
 from whatsit.dupes import Checker
 from whatsit.errors import ApiError, install_error_handlers
 from whatsit.jobs import Jobs
@@ -175,6 +176,7 @@ def create_app(
             app.state.jobs = Jobs(app.state)
             app.state.checker = Checker(app.state)
             app.state.saver = Saver(app.state)
+            app.state.save_receipt = save_receipt  # the checker resumes saves through this
             app.state.documents = DocumentChecker(app.state)
             app.state.cleaner = Cleaner(app.state)
             app.state.pictures.on_ready.append(app.state.jobs.on_photo_ready)

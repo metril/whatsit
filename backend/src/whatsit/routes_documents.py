@@ -7,9 +7,9 @@ from fastapi.responses import JSONResponse
 
 from whatsit import drafts
 from whatsit.auth import CurrentUser
-from whatsit.documents import receipts
+from whatsit.documents import receipts, save
 from whatsit.documents.choices import get_choices, paperless_for, set_choices
-from whatsit.documents.schema import Choices, ChoicesIn, LineIn, Receipt, ReceiptList
+from whatsit.documents.schema import ApproveIn, Choices, ChoicesIn, LineIn, Receipt, ReceiptList
 from whatsit.errors import ApiError
 from whatsit.homebox_client import HomeboxError
 from whatsit.paperless_client import (
@@ -106,4 +106,16 @@ async def dismiss_receipt(
 
 @router.post("/{rid}/retry", status_code=202)
 async def retry_receipt(rid: Rid, request: Request, user: CurrentUser) -> Receipt:
-    return await receipts.retry(request.app.state, user, rid)
+    state = request.app.state
+    row = await receipts.own_receipt(state.db, user, rid)
+    if row["approved_at"] is not None and row["state"] in ("failed", "saving"):
+        return await save.retry_save(state, user, rid)
+    return await receipts.retry(state, user, rid)
+
+
+@router.post("/{rid}/approve")
+async def approve_receipt(
+    rid: Rid, body: ApproveIn, request: Request, user: CurrentUser
+) -> Receipt:
+    """The one press that lets a receipt reach Homebox; the same `request_id` saves once."""
+    return await save.approve(request.app.state, user, rid, body.revision, body.request_id)

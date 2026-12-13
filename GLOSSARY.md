@@ -18,5 +18,8 @@
 - **Label**: a sticker designed for one saved item, with a preview; it is printed only when a person ticks it and presses Print.
 - **Print**: one press of Print, which sends the ticked labels to the label maker in the order the items were shot, 100 at a time, once however many times the button is tapped.
 - **Stick view**: the Labels screen, where saved items and their labels are looked over, ticked and printed.
+- **Document**: a Paperless document carrying a tag or type a person chose; only those go to the AI.
+- **Receipt**: one document's matching: its lines, each tied to an item or left unmatched, kept private to the person whose Paperless token found it.
+- **Match**: the AI saying which item a receipt line is. Approving a receipt links the document on each matched item and fills its empty purchase and warranty fields; unmatched lines are ignored.
 
 Avoid: "group" alone, "location", "queue".

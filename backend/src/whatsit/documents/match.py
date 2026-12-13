@@ -7,13 +7,11 @@ dropped: that line is then unmatched."""
 import json
 import logging
 import uuid
-from calendar import monthrange
-from datetime import date
 from typing import Any
 
 from whatsit.ai.types import AiError
 from whatsit.documents.prompt import match_prompt
-from whatsit.documents.schema import DocField, MatchResult
+from whatsit.documents.schema import MatchResult
 from whatsit.documents.shortlist import Candidate, shortlist
 from whatsit.errors import ApiError
 from whatsit.homebox_client import HomeboxClient, HomeboxError
@@ -170,9 +168,6 @@ async def _store(db: Any, rid: str, result: MatchResult, candidates: list[Candid
     await db.execute_atomic(statements)
 
 
-# -- what the document proposes for an item ----------------------------------------------------
-
-
 async def _chosen(db: Any, user_id: int, collection: str, doc: Any) -> bool:
     """Does the document still have a tag or type the person chose now, in this collection?"""
     row = await db.fetchone(
@@ -186,39 +181,3 @@ async def _chosen(db: Any, user_id: int, collection: str, doc: Any) -> bool:
         set(json.loads(row["tag_ids"])) & set(doc.tags)
         or (doc.document_type is not None and doc.document_type in json.loads(row["type_ids"]))
     )
-
-
-def _day(text: str | None) -> date | None:
-    try:
-        return date.fromisoformat(text[:10]) if text else None
-    except ValueError:
-        return None
-
-
-def add_months(start: date, months: int) -> date:
-    index = start.year * 12 + start.month - 1 + months
-    year, month = divmod(index, 12)
-    return date(year, month + 1, min(start.day, monthrange(year, month + 1)[1]))
-
-
-def proposals(
-    result: MatchResult,
-    doc_created: str | None,
-    sender: str | None,
-    unit_price: float | None = None,
-) -> dict[DocField, str]:
-    """What to fill in. The date is the AI's, else the document's; the end of the warranty is
-    worked out here, never by the AI. Only fields with a value are listed."""
-    out: dict[DocField, str] = {}
-    bought = result.purchase_date or _day(doc_created)
-    if bought is not None:
-        out["purchase_date"] = bought.isoformat()
-    if vendor := (result.vendor or sender or "").strip():
-        out["purchase_from"] = vendor
-    if unit_price is not None:
-        out["purchase_price"] = f"{unit_price:.2f}".rstrip("0").rstrip(".") or "0"
-    if bought is not None and result.warranty_months:
-        out["warranty_expires"] = add_months(bought, result.warranty_months).isoformat()
-    if result.warranty_details and result.warranty_details.strip():
-        out["warranty_details"] = result.warranty_details.strip()
-    return out

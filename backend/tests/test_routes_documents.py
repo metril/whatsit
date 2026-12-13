@@ -153,7 +153,7 @@ async def test_view_reads_current_values(world):
         purchaseFrom="Hardware Co",
         purchasePrice=0,
         warrantyExpires="0001-01-01T00:00:00Z",
-        purchaseTime="2025-03-04T00:00:00Z",
+        purchaseDate="2025-03-04T00:00:00Z",
     )
     rid, (first, second) = await world.receipt(
         world.alex, lines=[("Drill", drill, 89.5), ("Gift wrap", None, 2)]

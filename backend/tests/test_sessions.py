@@ -298,6 +298,9 @@ CASES = {
     ),
     ("POST", "/api/v1/documents/{rid}/dismiss"): lambda i: dict(json={"revision": 99}),
     ("POST", "/api/v1/documents/{rid}/retry"): lambda i: {},
+    ("POST", "/api/v1/documents/{rid}/approve"): lambda i: dict(
+        json={"revision": 1, "request_id": "req-" + new_id()}
+    ),
 }
 IDS = ("{sid}", "{gid}", "{pid}", "{cid}", "{did}", "{lid}", "{prid}", "{rid}", "{lnid}")
 

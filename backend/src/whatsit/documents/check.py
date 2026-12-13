@@ -116,6 +116,20 @@ class DocumentChecker:
             except Exception:
                 log.exception("The document check for one person failed")
         await self._match()
+        await self._resume()
+
+    async def _resume(self) -> None:
+        """Receipts that were approved and are still saving (Homebox was away, or the app
+        restarted) go on from where they stopped. The saver is `state.save_receipt`, set by the app,
+        so that matching imports nothing from saving."""
+        rows = await self._db.fetchall(
+            "SELECT id FROM receipts WHERE state = 'saving' ORDER BY rowid"
+        )
+        for row in rows:
+            try:
+                await self._state.save_receipt(self._state, row["id"])
+            except Exception:
+                log.exception("One receipt could not be saved")
 
     async def _match(self) -> None:
         """The oldest queued documents, at most 50 a round. Pausing AI pauses only this: the

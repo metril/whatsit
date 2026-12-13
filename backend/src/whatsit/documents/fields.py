@@ -5,7 +5,7 @@ from typing import Any
 from whatsit.documents.schema import DocField
 
 HOMEBOX: dict[DocField, str] = {
-    "purchase_date": "purchaseTime",
+    "purchase_date": "purchaseDate",
     "purchase_from": "purchaseFrom",
     "purchase_price": "purchasePrice",
     "warranty_expires": "warrantyExpires",

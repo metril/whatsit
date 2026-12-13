@@ -12,7 +12,8 @@ from jobs_kit import Fake
 
 from whatsit.ai.types import AiError, Pause
 from whatsit.db import utcnow
-from whatsit.documents.match import match_receipt, proposals
+from whatsit.documents.match import match_receipt
+from whatsit.documents.proposals import proposals
 from whatsit.documents.schema import MatchResult
 from whatsit.paperless_client import REFUSED
 from whatsit.spending import Paused
