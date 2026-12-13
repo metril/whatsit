@@ -5,6 +5,10 @@ saved. Its date is the latest of its items' `saved_at` and its photos' `uploaded
 at each sweep and never stored: a photo added later restarts the count. A photo the person
 removed goes the same number of days after it was removed. Sessions that were never saved are
 never cleaned.
+
+An undo claims its draft (`undoing_at`) before it deletes in Homebox. A sweep never purges the
+photos of a group whose draft is claimed, and the purge checks that in the same statement that
+marks the photo, so a clean-up cannot slip in between the claim and the delete.
 """
 
 import asyncio
@@ -22,6 +26,10 @@ log = logging.getLogger(__name__)
 
 EVERY_S = 3600.0
 OPEN_DRAFT = "('ready', 'approved', 'saving', 'save_failed')"
+GUARD = (
+    "AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.group_id = photos.group_id "
+    f"AND (d.undoing_at IS NOT NULL OR (photos.deleted_at IS NULL AND d.state IN {OPEN_DRAFT})))"
+)
 
 
 class Cleaner:
@@ -94,8 +102,8 @@ class Cleaner:
         found = [await find_photo(self._db, pid) for pid in dict.fromkeys(due)]
         gone = [p for p in found if p is not None and p.purged_at is None]
         if gone:
-            await self._state.photos.purge(gone)
-        return len(gone)
+            return await self._state.photos.purge(gone, guard=GUARD)
+        return 0
 
     async def _saved_before(self, session_id: str, cutoff: str) -> bool:
         session = await find_session(self._db, session_id)

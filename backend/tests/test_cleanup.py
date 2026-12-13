@@ -1,13 +1,20 @@
 """Photo clean-up: files go a set time after a session was saved, never before."""
 
+import json
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from conftest import login_as, new_client
 from pictures import jpeg
 from shoot import add_draft, make_group, pictures_done, put_photo, shoot_one
 
-from whatsit.cleanup import Cleaner
+from whatsit.cleanup import GUARD, Cleaner
 from whatsit.db import utcnow
+from whatsit.errors import ApiError
+from whatsit.homebox_client import HomeboxClient, NewItem
+from whatsit.saving import snapshot
+from whatsit.sessions import find_draft, find_photo
+from whatsit.undo import undo
 
 
 def cleaner(hb, days_later: float = 0) -> Cleaner:
@@ -261,3 +268,90 @@ async def test_deleted_then_purged_photo_says_so_neutrally(hb):
     assert r.status_code == 410 and "Homebox" not in r.json()["error"]["message"]
     r = await hb.client.post(f"/api/v1/photos/{pid}/restore")
     assert r.status_code == 410 and "Homebox" not in r.json()["error"]["message"]
+
+
+async def undoable(hb):
+    """A saved session whose draft made an item in Homebox: (photo id, draft id, item id)."""
+    _, _, pid, did = await saved_session(hb)
+    db = hb.app.state.db
+    client = await hb.app.state.memberships.client(hb.user, hb.collection)
+    place = hb.fake.place("Shed")
+    hb.fake.trees[hb.collection].append(place)
+    item_id = await client.create_item(NewItem("Hammer", "", 1, place["id"], "", "", []))
+    now = utcnow()
+    await db.execute(
+        "UPDATE drafts SET homebox_id = ?, saved_item = ?, saved_at = ? WHERE id = ?",
+        (item_id, json.dumps(snapshot(await client.item(item_id))), now, did),
+    )
+    await db.execute(
+        "INSERT INTO save_steps (draft_id, step, outcome, finished_at) "
+        "VALUES (?, 'create', 'done', ?)",
+        (did, now),
+    )
+    return pid, did, item_id
+
+
+async def take_back(hb, did, *, anyway=False):
+    row = await find_draft(hb.app.state.db, did)
+    return await undo(hb.app.state.db, hb.app.state.memberships, row, row.revision, anyway, hb.user)
+
+
+async def test_cleanup_during_undo_keeps_photos(hb, monkeypatch):
+    pid, did, _ = await undoable(hb)
+    real = HomeboxClient.delete_item
+    swept = []
+
+    async def sweeping(self, item_id):
+        swept.append(await cleaner(hb, 31).sweep())
+        return await real(self, item_id)
+
+    monkeypatch.setattr(HomeboxClient, "delete_item", sweeping)
+    out = await take_back(hb, did)
+    assert swept == [0] and out.state == "ready"
+    assert len(on_disk(hb, pid)) == 3 and not await purged(hb, pid)
+    row = await hb.app.state.db.fetchone("SELECT undoing_at FROM drafts WHERE id = ?", (did,))
+    assert row["undoing_at"] is None
+
+
+async def test_undo_after_purge_claim_is_refused_and_item_kept(hb):
+    _, did, item_id = await undoable(hb)
+    assert await cleaner(hb, 31).sweep() == 1
+    hb.fake.calls.clear()
+    with pytest.raises(ApiError) as e:
+        await take_back(hb, did)
+    assert (e.value.status, e.value.code) == (422, "cannot_undo")
+    assert [c for c in hb.fake.calls if c[0] == "DELETE"] == []
+    assert item_id in hb.fake.items[hb.collection]
+
+
+async def test_purge_skips_guarded_rows_files_stay(hb):
+    pid, did, _ = await undoable(hb)
+    db = hb.app.state.db
+    store = hb.app.state.photos
+    guard = GUARD
+    row = await find_photo(db, pid)
+    await db.execute("UPDATE drafts SET undoing_at = ? WHERE id = ?", (utcnow(), did))
+    await store.purge([row], guard=guard)
+    assert not await purged(hb, pid) and len(on_disk(hb, pid)) == 3
+    await db.execute("UPDATE drafts SET undoing_at = NULL WHERE id = ?", (did,))
+    await store.purge([row], guard=guard)
+    assert await purged(hb, pid) and on_disk(hb, pid) == []
+
+
+async def test_failed_undo_releases_claim(hb):
+    pid, did, item_id = await undoable(hb)
+    hb.fake.items[hb.collection][item_id]["name"] = "Mallet"
+    with pytest.raises(ApiError) as e:
+        await take_back(hb, did)
+    assert (e.value.status, e.value.code) == (409, "item_changed")
+    row = await hb.app.state.db.fetchone("SELECT undoing_at FROM drafts WHERE id = ?", (did,))
+    assert row["undoing_at"] is None
+    assert await cleaner(hb, 31).sweep() == 1 and await purged(hb, pid)
+
+
+async def test_stale_undo_claim_cleared_at_start(hb, make_client, data_dir):
+    _, did, _ = await undoable(hb)
+    await hb.app.state.db.execute("UPDATE drafts SET undoing_at = ?", (utcnow(),))
+    app, _ = await make_client()
+    row = await app.state.db.fetchone("SELECT undoing_at FROM drafts WHERE id = ?", (did,))
+    assert row["undoing_at"] is None

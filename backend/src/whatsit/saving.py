@@ -70,6 +70,7 @@ STILL_PREPARING = "{n} photo was still being prepared and wasn't sent."
 STILL_PREPARING_MANY = "{n} photos were still being prepared and weren't sent."
 TARGET_GONE = "That item isn't in Homebox any more. Choose again or save as new."
 BULK = "sure"  # `approved_how` of a draft approved with "approve every sure draft"
+CHECK_HOMEBOX = "Check Homebox for {name}: it may already be there. Approve again to look for it."
 AUTO = "auto"  # `approved_how` of a draft that auto-save approved
 NOT_SURE = "This is no longer sure. Look at it again."
 QUANTITY_MOVED = "Its quantity was changed in Homebox, so none was added. Check it there."
@@ -764,7 +765,10 @@ class Saver:
                 await self._made(did, found)
                 return found
             if job.approved_how == AUTO and not await self._gate_open(did):
-                await self._release(did, unsent=True)  # not there, and nobody wants it now
+                # Not found, and nobody wants it now. The create may still be in Homebox, so the
+                # step stays: a later approval searches for the marker again before a second try.
+                name = item_name(str(job.value.get("name", "")), str(job.value.get("size", "")))
+                raise _Failed(CHECK_HOMEBOX.format(name=name))
             # Not there: one saver takes the second try (the row must still be as it was read).
             took = await self._db.fetchone(
                 "UPDATE save_steps SET started_at = ? WHERE draft_id = ? AND step = 'create' "

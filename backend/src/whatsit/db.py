@@ -104,6 +104,21 @@ class Database:
 
             await _transaction(self._conn, work)
 
+    async def fetch_atomic(
+        self, statements: list[tuple[str, tuple[Any, ...]]]
+    ) -> list[list[aiosqlite.Row]]:
+        """Like `execute_atomic`, and each statement's rows (its RETURNING) come back."""
+        out: list[list[aiosqlite.Row]] = []
+        async with self._lock:
+
+            async def work() -> None:
+                for sql, params in statements:
+                    cur = await self._conn.execute(sql, params)
+                    out.append(list(await cur.fetchall()))
+
+            await _transaction(self._conn, work)
+        return out
+
     async def _require_version(self, migrations_dir: Path) -> None:
         """Change nothing: the applied migrations must be exactly the ones this version knows."""
         cur = await self._conn.execute(

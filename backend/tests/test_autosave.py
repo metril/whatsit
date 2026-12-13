@@ -15,6 +15,7 @@ from test_saving import RECONNECT, kill_at
 import whatsit
 from whatsit.autosave import consider
 from whatsit.homebox_client import HomeboxClient
+from whatsit.saving import CHECK_HOMEBOX
 from whatsit.sessions import BLOCKERS
 
 SRC = Path(whatsit.__file__).parent
@@ -201,8 +202,39 @@ async def test_started_create_never_sent_checks_switch_on_retry(world):
     w.clock.advance(60)
     await w.state.saver.drain()
     row = await w.draft(did)
-    assert (row["state"], row["approved_by"]) == ("ready", None)
+    assert (row["state"], row["problem"]) == ("save_failed", CHECK_HOMEBOX.format(name="Hammer"))
     assert w.fake.posts == [] and w.items() == []
+    assert await w.steps(did) == {"create": "started"}
+
+
+async def test_lost_answer_switch_off_keeps_create_and_says_check_homebox(world, monkeypatch):
+    w = world
+    (did,) = await w.seed()
+    await arm(w, did)
+    real = HomeboxClient.newest_items
+
+    async def blind(self, n):
+        return []  # the marker search misses
+
+    monkeypatch.setattr(HomeboxClient, "newest_items", blind)
+    w.fake.lose_answer = True
+    assert await consider(w.state, did)
+    await w.state.saver.drain()
+    w.fake.lose_answer = False
+    assert len(w.fake.posts) == 1 and len(w.items()) == 1
+    await w.db.execute("UPDATE sessions SET auto_save_by = NULL, auto_save_at = NULL")
+    w.clock.advance(60)
+    await w.state.saver.drain()
+    row = await w.draft(did)
+    assert (row["state"], row["problem"]) == ("save_failed", CHECK_HOMEBOX.format(name="Hammer"))
+    assert await w.steps(did) == {"create": "started"} and len(w.fake.posts) == 1
+    monkeypatch.setattr(HomeboxClient, "newest_items", real)  # now the list shows it
+    await w.db.execute("UPDATE drafts SET approved_how = 'one' WHERE id = ?", (did,))
+    w.clock.advance(60)
+    await w.state.saver.save_session(SESSION)
+    await w.state.saver.drain()
+    assert (await w.draft(did))["state"] == "saved"
+    assert len(w.fake.posts) == 1 and len(w.items()) == 1
 
 
 async def test_auto_save_uses_only_switchers_key(world, monkeypatch):

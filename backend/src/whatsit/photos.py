@@ -379,18 +379,26 @@ class PhotoStore:
             if entry[1] == 0:
                 del self._locks[photo_id]
 
-    async def purge(self, rows: list[PhotoRef]) -> None:
+    async def purge(self, rows: list[PhotoRef], *, guard: str = "") -> int:
         """Mark photos as removed, all together, then delete their files. Marked first, so no row
         promises files that are gone; a kill in between leaves files that `finish_purges` removes
-        (at start-up and at every sweep)."""
+        (at start-up and at every sweep). `guard` is an `AND ...` condition on the photo row,
+        checked in the same statement as the mark: files go only for the rows it let through.
+        Returns how many were marked."""
         now = utcnow()
-        await self._db.execute_atomic(
+        got = await self._db.fetch_atomic(
             [
-                ("UPDATE photos SET purged_at = ? WHERE id = ? AND purged_at IS NULL", (now, r.id))
+                (
+                    f"UPDATE photos SET purged_at = ? WHERE id = ? AND purged_at IS NULL {guard} "
+                    "RETURNING id",
+                    (now, r.id),
+                )
                 for r in rows
             ]
         )
-        await self.finish_purges(rows)
+        marked = {row["id"] for rs in got for row in rs}
+        await self.finish_purges([r for r in rows if r.id in marked])
+        return len(marked)
 
     async def finish_purges(self, rows: list[PhotoRef] | None = None) -> None:
         """Delete the files of photos already marked as removed."""
