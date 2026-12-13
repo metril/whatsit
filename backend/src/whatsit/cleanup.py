@@ -12,6 +12,7 @@ import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
+from whatsit.chat.schema import KEEP_DAYS as CHAT_KEEP_DAYS
 from whatsit.drafts import drafts_view
 from whatsit.sessions import find_photo, find_session
 from whatsit.spending import stamp, utc_now
@@ -57,6 +58,10 @@ class Cleaner:
         await self._db.execute(  # their items go with them (ON DELETE CASCADE)
             "DELETE FROM tidies WHERE touched_at < ?",
             (stamp(self._clock() - timedelta(days=KEEP_DAYS)),),
+        )
+        await self._db.execute(  # their messages go with them (ON DELETE CASCADE)
+            "DELETE FROM chats WHERE touched_at < ?",
+            (stamp(self._clock() - timedelta(days=CHAT_KEEP_DAYS)),),
         )
         removed = 0
         for row in await self._db.fetchall(

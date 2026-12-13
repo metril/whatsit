@@ -126,6 +126,8 @@ async def _tidy(state: Any, tidy: Any, items: list[TidyItem]) -> Tidy:
         places=bool(tidy["places"]),
         created_at=tidy["created_at"],
         items=items,
+        origin=tidy["origin"],
+        chat_id=tidy["chat_id"],
     )
 
 

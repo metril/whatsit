@@ -52,6 +52,7 @@ class FakeHomebox:
         self.items: dict[str, dict[str, dict]] = {}  # collection id -> id -> item (GET shape)
         self.assets: dict[str, int] = {}  # collection id -> asset ids handed out
         self.puts: list[dict] = []
+        self.reads = 0  # GETs of entities and tags, for tests that count Homebox reads
         self.products: dict[str, list[dict]] = {}  # barcode -> what the product lookup finds
         self.barcode_queries: list[str] = []
         self.list_queries: list[list[tuple[str, str]]] = []  # each list read, as sent
@@ -126,6 +127,8 @@ class FakeHomebox:
         tenant = request.headers.get("x-tenant")
         self.requests.append(request)
         self.calls.append((request.method, path, key, tenant))
+        if request.method == "GET" and path.startswith(("/v1/entities", "/v1/tags")):
+            self.reads += 1
         if path == "/v1/status" and self.forced is None and not self.down:
             return httpx.Response(200, json={"build": {"version": "0.27.1"}})
         if isinstance(self.forced, Exception):
