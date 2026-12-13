@@ -90,7 +90,7 @@ async def test_reset_restore_keep_round_trip(admin):
     assert (await c.get(f"{BASE}/chat/history")).json()[0]["note"] == "restored"
     kept = (await c.post(f"{BASE}/chat/keep", json={"version": back["version"]})).json()
     assert kept["text"] == "one" and kept["version"] == back["version"] + 1
-    assert len((await c.get(f"{BASE}/chat/history")).json()) == 3
+    assert len((await c.get(f"{BASE}/chat/history")).json()) == 5
 
 
 async def test_restore_other_tasks_version_404(admin):
@@ -180,3 +180,22 @@ async def test_restore_checks_the_old_text_too(admin):
         r = await c.post(f"{BASE}/chat/restore/{vid}", json={"version": 1})
         assert r.status_code == 422, bad[:10]
     assert (await c.get(BASE)).json()[-1]["text"] == "fine"
+
+
+async def test_reset_and_keep_show_in_history(admin):
+    _, c = admin
+    v = (await c.put(f"{BASE}/chat", json={"text": "one", "version": 0})).json()
+    v = (await c.post(f"{BASE}/chat/reset", json={"version": v["version"]})).json()
+    hist = (await c.get(f"{BASE}/chat/history")).json()
+    assert [(h["note"], h["text"]) for h in hist] == [
+        ("reset", v["default_text"]),
+        ("edited", "one"),
+    ]
+    back = (
+        await c.post(f"{BASE}/chat/restore/{hist[1]['id']}", json={"version": v["version"]})
+    ).json()
+    assert back["text"] == "one"
+    kept = (await c.post(f"{BASE}/chat/keep", json={"version": back["version"]})).json()
+    hist = (await c.get(f"{BASE}/chat/history")).json()
+    assert [h["note"] for h in hist] == ["kept", "restored", "reset", "edited"]
+    assert hist[0]["text"] == kept["text"] == "one"

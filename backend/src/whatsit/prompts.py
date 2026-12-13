@@ -190,7 +190,7 @@ class PromptStore:
         return self.view(name)
 
     async def reset(self, name: PromptName, version: int, user_id: int | None):
-        await self._write(name, None, version, user_id)
+        await self._write(name, None, version, user_id, note="reset")
         return self.view(name)
 
     async def restore(self, name: PromptName, vid: int, version: int, user_id: int | None):
@@ -204,7 +204,7 @@ class PromptStore:
     async def keep(self, name: PromptName, version: int, user_id: int | None):
         """Keep the saved text as it is and stop saying the default has changed."""
         row = self._row(name)
-        await self._write(name, row.text, version, user_id)
+        await self._write(name, row.text, version, user_id, note="kept")
         return self.view(name)
 
     async def _write(self, name, text, version, user_id, *, note: str | None = None) -> None:
@@ -221,13 +221,14 @@ class PromptStore:
                     (name, text, new, based_on, user_id, now, text, new, based_on, user_id, now),
                 )
             ]
-            if note and text is not None:
+            shown = text if text is not None else TASKS[name].default
+            if note:
                 statements += [
                     (
                         "INSERT INTO prompt_versions "
                         "(name, text, based_on, note, user_id, created_at) "
                         "VALUES (?, ?, ?, ?, ?, ?)",
-                        (name, text, based_on, note, user_id, now),
+                        (name, shown, based_on, note, user_id, now),
                     ),
                     (
                         "DELETE FROM prompt_versions WHERE name = ? AND id NOT IN "
@@ -237,7 +238,7 @@ class PromptStore:
                 ]
             await self._db.execute_atomic(statements)
             self._rows[name] = _Row(text, new, based_on)
-            if note and text is not None:
+            if note:
                 made = await self._db.fetchone(
                     "SELECT v.id, u.name AS who FROM prompt_versions v "
                     "LEFT JOIN users u ON u.id = v.user_id "
@@ -246,7 +247,7 @@ class PromptStore:
                 )
                 kept = [
                     PromptVersionOut(
-                        id=made["id"], text=text, note=note, saved_by=made["who"], saved_at=now
+                        id=made["id"], text=shown, note=note, saved_by=made["who"], saved_at=now
                     ),
                     *self._history.get(name, []),
                 ]

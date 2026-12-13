@@ -968,7 +968,7 @@ class PromptView(BaseModel):
 class PromptVersionOut(BaseModel):
     id: int
     text: str
-    note: Literal["edited", "restored"]
+    note: Literal["edited", "restored", "reset", "kept"]
     saved_by: str | None  # the display name and nothing else
     saved_at: str
 
