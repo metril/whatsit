@@ -2,6 +2,7 @@
 
 import ast
 import asyncio
+import base64
 import json
 from pathlib import Path
 
@@ -32,8 +33,6 @@ STRANGER = "00000000-0000-0000-0000-00000000cccc"
 TOKEN = "pl-admin-token-1"
 NAMES = ["recognise", "correct", "label", "match", "find_look", "find_rank", "tidy", "chat"]
 CALLS = dict(recognise=2, correct=3, label=2, match=2, find_look=2, find_rank=3, tidy=2, chat=2)
-CHECKED = ["drafts", "tidies", "tidy_items", "receipts", "labels", "prompt_versions",
-           "photo_groups", "photos", "jobs", "chats", "chat_messages", "prompts"]  # fmt: skip
 
 
 class TryFake(Fake):
@@ -96,6 +95,7 @@ async def world(hb):
 
 
 def form(world, name, **over) -> dict:
+    """The JSON body of a try; a photo is sent as base64."""
     cid = world.collection
     fields = {
         "recognise": dict(photo=1, collection_id=cid),
@@ -108,17 +108,28 @@ def form(world, name, **over) -> dict:
         "chat": dict(collection_id=cid, question="where is the drill?"),
     }[name]
     fields = {**fields, **over}
-    files = {"photo": ("a.jpg", jpeg(), "image/jpeg")} if fields.pop("photo", None) else {}
-    return dict(data={"text": f"{MARK} read it", **{k: v for k, v in fields.items()}}, files=files)
+    if fields.pop("photo", None):
+        fields["photo"] = base64.b64encode(jpeg()).decode()
+    return {"text": f"{MARK} read it", **{k: v for k, v in fields.items() if v != ""}}
+
+
+async def post(world, name, body, client=None, **kw):
+    return await (client or world.client).post(f"{BASE}/{name}/try", json=body, **kw)
 
 
 async def run(world, name, client=None, **over):
-    return await (client or world.client).post(f"{BASE}/{name}/try", **form(world, name, **over))
+    return await post(world, name, form(world, name, **over), client)
 
 
 async def snapshot(world) -> dict:
     db = world.app.state.db
-    return {t: [tuple(r) for r in await db.fetchall(f'SELECT * FROM "{t}"')] for t in CHECKED}
+    names = await db.fetchall("SELECT name FROM sqlite_master WHERE type = 'table'")
+    skip = ("ai_usage", "memberships")  # spending rows; the cache every route fills
+    return {
+        r["name"]: [tuple(x) for x in await db.fetchall(f'SELECT * FROM "{r["name"]}"')]
+        for r in names
+        if r["name"] not in skip and not r["name"].startswith("sqlite_")
+    }
 
 
 def code(r):
@@ -146,15 +157,17 @@ async def test_try_rows_show_names_not_ids(world):
     assert world.item not in json.dumps(r.json())
 
 
-async def test_try_usage_task_is_try_and_counts_to_limit(world):
-    await run(world, "find_look")
-    db = world.app.state.db
-    rows = await db.fetchall("SELECT DISTINCT task, person_id FROM ai_usage")
+@pytest.mark.parametrize("name", NAMES)
+async def test_try_usage_task_is_try(world, name):
+    assert (await run(world, name)).status_code == 200
+    rows = await world.app.state.db.fetchall("SELECT DISTINCT task, person_id FROM ai_usage")
     assert [(r["task"], r["person_id"]) for r in rows] == [("try", world.user.id)]
+
+
+async def test_try_counts_to_limit(world):
     await world.app.state.settings.update({"monthly_limit_usd": 0.000001})
-    before = world.provider.calls
     r = await run(world, "find_look")
-    assert code(r) == (409, "ai_paused") and world.provider.calls == before
+    assert code(r) == (409, "ai_paused") and world.provider.calls == 0
 
 
 async def test_try_paused_409(world):
@@ -203,24 +216,21 @@ async def test_try_input_validation_422(world):
     assert code(await run(world, "tidy", item_id="")) == (422, "try_input")
     assert code(await run(world, "chat", question="")) == (422, "try_input")
     assert code(await run(world, "match", document_id="x")) == (422, "try_input")
-    r = await world.client.post(f"{BASE}/find_look/try", data={"text": "x"})
-    assert code(r) == (422, "try_input")
-    r = await world.client.post(
-        f"{BASE}/find_look/try", data={"text": "x"}, files={"photo": ("a.jpg", b"nope", "x/y")}
-    )
-    assert code(r) == (422, "not_a_photo")
+    for odd in ("\u00b2", "1" * 5000, "-1", "１２"):  # not an ASCII number: 422, never 500
+        assert (await run(world, "match", document_id=odd)).status_code == 422, odd
+    assert code(await post(world, "find_look", {"text": "x"})) == (422, "try_input")
+    assert (await post(world, "find_look", {"text": "x", "photo": "!!"})).status_code == 422
+    bad = {"text": "x", "photo": base64.b64encode(b"nope").decode()}
+    assert code(await post(world, "find_look", bad)) == (422, "not_a_photo")
     assert world.provider.calls == 0
 
 
 async def test_try_draft_is_validated_like_save(world):
     for bad in ("   ", "x" * 4001, f"before {FENCE} after"):
-        r = await world.client.post(
-            f"{BASE}/chat/try",
-            **{**form(world, "chat"), "data": {**form(world, "chat")["data"], "text": bad}},
-        )
+        r = await post(world, "chat", {**form(world, "chat"), "text": bad})
         assert r.status_code == 422, bad
     assert world.provider.calls == 0
-    r = await world.client.post(f"{BASE}/nope/try", **form(world, "chat"))
+    r = await post(world, "nope", form(world, "chat"))
     assert code(r) == (404, "prompt_not_found")
 
 
@@ -240,7 +250,7 @@ async def test_try_non_admin_403_and_signed_out_401(world):
     from conftest import new_client
 
     assert (
-        await new_client(world.app).post(f"{BASE}/chat/try", data={"text": "x"})
+        await new_client(world.app).post(f"{BASE}/chat/try", json={"text": "x"})
     ).status_code == 401
     await world.app.state.db.execute("UPDATE users SET is_admin = 0")
     assert code(await run(world, "chat")) == (403, "admin_required")
@@ -264,8 +274,7 @@ async def test_try_never_writes(world, name):
     files = set(Path(world.app.state.data_dir).rglob("*"))
     world.fake.calls.clear()
     world.paperless.requests.clear()
-    r = await world.client.post(f"{BASE}/{name}/try", **{
-        **form(world, name), "data": {**form(world, name)["data"], "text": hostile}})  # fmt: skip
+    r = await post(world, name, {**form(world, name), "text": hostile})
     assert r.status_code == 200, r.text
     assert {c[0] for c in world.fake.calls} <= {"GET"}, world.fake.calls
     assert not world.fake.puts and not world.fake.posts and not world.fake.uploads
@@ -311,3 +320,72 @@ def test_try_imports_no_writer():
                         assert full not in banned, full
         if isinstance(node, ast.Attribute):
             assert node.attr not in writers, node.attr
+            assert node.attr not in ("save", "printing", "undo", "saving"), node.attr
+
+
+async def test_try_takes_only_json_415(world):
+    for kind, content in (
+        ("multipart/form-data; boundary=x", b"--x--"),
+        ("application/x-www-form-urlencoded", b"text=x"),
+        ("text/plain", b"{}"),
+    ):
+        r = await world.client.post(
+            f"{BASE}/chat/try", content=content, headers={"content-type": kind}
+        )
+        assert code(r) == (415, "unsupported_type"), kind
+    assert world.provider.calls == 0
+    assert world.app.state.trying == set()
+
+
+async def test_try_size_cap_413(world, monkeypatch):
+    from whatsit import routes_prompts
+
+    monkeypatch.setattr(routes_prompts, "MAX_TRY_BYTES", 2000)
+    big = {**form(world, "chat"), "question": "x" * 3000}
+    assert code(await post(world, "chat", big)) == (413, "picture_too_large")
+    declared = await world.client.post(
+        f"{BASE}/chat/try",
+        content=b"{" + b" " * 3000 + b"}",
+        headers={"content-type": "application/json"},
+    )
+    assert declared.status_code == 413
+    assert world.provider.calls == 0 and world.app.state.trying == set()
+
+
+async def test_try_photo_over_20_mb_after_decoding_413(world, monkeypatch):
+    from whatsit import routes_prompts
+
+    monkeypatch.setattr(routes_prompts, "MAX_PHOTO", 100)
+    r = await post(world, "find_look", form(world, "find_look"))  # a real photo is over 100 bytes
+    assert code(r) == (413, "picture_too_large")
+    assert world.provider.calls == 0
+
+
+async def test_try_slow_parse_payload_refused_quickly(world):
+    import time
+
+    hostile = b"Content-Disposition: form-data" + b'; a="b"' * 200_000
+    started = time.monotonic()
+    r = await world.client.post(
+        f"{BASE}/chat/try",
+        content=hostile,
+        headers={"content-type": "multipart/form-data; boundary=x"},
+    )
+    assert r.status_code == 415 and time.monotonic() - started < 1.0
+    junk = await world.client.post(
+        f"{BASE}/chat/try", content=b"[" * 200_000, headers={"content-type": "application/json"}
+    )
+    assert junk.status_code == 422
+
+
+async def test_try_unknown_field_422(world):
+    r = await post(world, "chat", {**form(world, "chat"), "extra": 1})
+    assert r.status_code == 422
+
+
+async def test_try_all_failing_does_not_clear_a_pause(world):
+    jobs = world.app.state.jobs
+    world.provider.override = AiError("connection")
+    jobs.answered = lambda: pytest.fail("answered() after only failures")
+    r = await run(world, "find_look")
+    assert r.status_code == 200 and r.json()["current"]["error"]

@@ -1,19 +1,20 @@
 """The admin's editable prompts: list, edit, history, reset. Thin routes over `PromptStore`."""
 
 import asyncio
-from email.parser import BytesParser
-from email.policy import HTTP
 from typing import get_args
-from urllib.parse import parse_qsl
 
 from fastapi import APIRouter, Request
+from fastapi.exceptions import RequestValidationError
+from pydantic import Base64Bytes, BaseModel, ConfigDict, Field, ValidationError
+from starlette.requests import ClientDisconnect
 
 from whatsit.ai.types import AiError
 from whatsit.auth import AdminUser
 from whatsit.errors import ApiError
 from whatsit.find.photo import NotAPhoto
-from whatsit.prompts import PromptStore
+from whatsit.prompts import MAX_PROMPT, PromptStore
 from whatsit.routes_find import MAX_FIND_BYTES
+from whatsit.routes_sessions import IDLE_S
 from whatsit.schemas import (
     PromptIn,
     PromptName,
@@ -28,9 +29,8 @@ from whatsit.try_prompt import TryInput, try_prompt
 router = APIRouter(prefix="/api/v1/settings/prompts")
 
 TRY_SECONDS = 90
-MAX_FIELDS = 12
-MAX_TEXT = 20_000  # a form field that is not the photo
-BAD_FORM = "Send the draft and the example as a form."
+MAX_PHOTO = MAX_FIND_BYTES  # of the photo, once decoded
+MAX_TRY_BYTES = MAX_PHOTO * 4 // 3 + 65536  # the same photo as base64, and the words
 
 
 def _store(request: Request, name: str) -> PromptStore:
@@ -72,52 +72,43 @@ async def prompt_history(name: str, user: AdminUser, request: Request) -> list[P
     return _store(request, name).history(name)
 
 
-async def _form(request: Request) -> dict[str, bytes]:
-    """The multipart fields by name. The photo may be up to 20 MB; the rest are short."""
-    kind = request.headers.get("content-type", "")
-    plain = kind.startswith("application/x-www-form-urlencoded")
-    if not plain and not kind.startswith("multipart/form-data"):
-        raise ApiError(422, "try_input", BAD_FORM)
+class TryIn(BaseModel):
+    """What a try is sent as: JSON only, so another site can't post it without a preflight."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    text: str = Field(max_length=MAX_PROMPT * 4)  # checked like a save once it is read
+    photo: Base64Bytes | None = None
+    words: str | None = Field(default=None, max_length=1000)
+    collection_id: str | None = Field(default=None, max_length=100)
+    document_id: str | None = Field(default=None, max_length=100)
+    item_id: str | None = Field(default=None, max_length=100)
+    question: str | None = Field(default=None, max_length=1000)
+
+
+async def _json(request: Request) -> TryIn:
+    """The capped body, read with an idle limit, then parsed in one go."""
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        raise ApiError(415, "unsupported_type", "Send the try as JSON.")
     declared = request.headers.get("content-length")
-    if (
-        declared
-        and declared.isascii()
-        and declared.isdigit()
-        and int(declared) > MAX_FIND_BYTES + 65536
-    ):
+    if declared and declared.isascii() and declared.isdigit() and int(declared) > MAX_TRY_BYTES:
         raise ApiError(413, "picture_too_large", "That photo is over 20 MB.")
-    body = bytearray()
-    async for chunk in request.stream():
-        body += chunk
-        if len(body) > MAX_FIND_BYTES + 65536:
-            raise ApiError(413, "picture_too_large", "That photo is over 20 MB.")
-    if plain:
-        pairs = parse_qsl(bytes(body).decode(errors="replace"), keep_blank_values=True)
-        return {k: v.encode() for k, v in pairs[:MAX_FIELDS]}
+    data = bytearray()
+    chunks = request.stream().__aiter__()
     try:
-        message = BytesParser(policy=HTTP).parsebytes(
-            f"Content-Type: {kind}\r\n\r\n".encode() + bytes(body)
-        )
-        parts = list(message.iter_parts()) if message.is_multipart() else []
-        fields = {
-            str(p.get_param("name", header="content-disposition")): p.get_payload(decode=True)
-            for p in parts
-        }
-    except (ValueError, TypeError, LookupError):
-        raise ApiError(422, "try_input", BAD_FORM) from None
-    if len(fields) > MAX_FIELDS or any(
-        len(v or b"") > MAX_TEXT for k, v in fields.items() if k != "photo"
-    ):
-        raise ApiError(422, "try_input", BAD_FORM)
-    return {k: v or b"" for k, v in fields.items()}
-
-
-def _said(fields: dict[str, bytes], key: str) -> str | None:
+        while True:
+            try:
+                chunk = await asyncio.wait_for(chunks.__anext__(), IDLE_S)
+            except StopAsyncIteration:
+                break
+            data += chunk
+            if len(data) > MAX_TRY_BYTES:
+                raise ApiError(413, "picture_too_large", "That photo is over 20 MB.")
+    except (ClientDisconnect, TimeoutError):
+        raise ApiError(400, "upload_incomplete", "The photo did not arrive in full.") from None
     try:
-        text = fields[key].decode().strip() if key in fields else ""
-    except UnicodeDecodeError:
-        raise ApiError(422, "try_input", BAD_FORM) from None
-    return text or None
+        return TryIn.model_validate_json(bytes(data))
+    except ValidationError as e:
+        raise RequestValidationError(e.errors()) from None
 
 
 @router.post("/{name}/try")
@@ -132,19 +123,22 @@ async def try_route(name: str, user: AdminUser, request: Request) -> TryOut:
         raise ApiError(409, "trying", "Already trying a prompt.")
     state.trying.add(user.id)
     try:
-        fields = await _form(request)
+        body = await _json(request)
+        if body.photo is not None and len(body.photo) > MAX_PHOTO:
+            raise ApiError(413, "picture_too_large", "That photo is over 20 MB.")
         inp = TryInput(
-            photo=fields.get("photo") or None,
-            words=_said(fields, "words"),
-            collection_id=_said(fields, "collection_id"),
-            document_id=_said(fields, "document_id"),
-            item_id=_said(fields, "item_id"),
-            question=_said(fields, "question"),
+            photo=body.photo or None,
+            words=(body.words or "").strip() or None,
+            collection_id=(body.collection_id or "").strip() or None,
+            document_id=(body.document_id or "").strip() or None,
+            item_id=(body.item_id or "").strip() or None,
+            question=(body.question or "").strip() or None,
         )
         try:
             async with asyncio.timeout(TRY_SECONDS):
-                out = await try_prompt(state, user, name, _said(fields, "text") or "", inp)
-            state.jobs.answered()
+                out = await try_prompt(state, user, name, body.text, inp)
+            if out.current.error is None or out.draft.error is None:
+                state.jobs.answered()  # a call got through; two failures prove nothing
             return out
         except TimeoutError:
             raise ApiError(504, "try_slow", "That took too long. Try again.") from None

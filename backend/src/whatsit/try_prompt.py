@@ -135,7 +135,8 @@ def _need(name: str, inp: TryInput) -> None:
         value = getattr(inp, field)
         if not value or (isinstance(value, str) and not value.strip()):
             raise ApiError(422, "try_input", "Give the example this prompt needs first.")
-    if inp.document_id is not None and not inp.document_id.strip().isdigit():
+    doc = inp.document_id
+    if doc is not None and not (doc.isascii() and doc.isdigit() and len(doc) <= 12):
         raise ApiError(422, "try_input", "Give the example this prompt needs first.")
 
 
