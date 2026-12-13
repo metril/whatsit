@@ -157,11 +157,12 @@ export interface Seeded {
  * A session made through the same calls the phone makes: `shape` is the number of photos in each item.
  * Item numbers listed in `broken` get bytes that are not a picture, which whatsit keeps but cannot show.
  */
-export async function seedSession(page: Page, env: Env, shape: number[], opts: { collection?: string; broken?: number[]; place?: string[]; placeId?: string; exif?: boolean; large?: boolean } = {}): Promise<Seeded> {
+export async function seedSession(page: Page, env: Env, shape: number[], opts: { collection?: string; broken?: number[]; place?: string[]; placeId?: string; exif?: boolean; large?: boolean; /** Called once the session exists and before any photo is sent. */ ready?: (sid: string) => Promise<void> } = {}): Promise<Seeded> {
   const sid = randomUUID();
   const api = `${env.url}/api/v1`;
   const ok = async (r: Awaited<ReturnType<Page["request"]["put"]>>) => expect(r.status(), await r.text()).toBeLessThan(300);
   await ok(await page.request.put(`${api}/sessions/${sid}`, { data: { collection_id: opts.collection ?? COLLECTION_HOME } }));
+  await opts.ready?.(sid);
   const groups: string[][] = [];
   const photos: string[] = [];
   let seq = 1;

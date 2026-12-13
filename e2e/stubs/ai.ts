@@ -69,7 +69,9 @@ export async function startAi(): Promise<AiStub> {
   let calls = 0;
   let size: [number, number] | null = null; // the first picture of the request being answered, in pixels
   const box = (): number[] => (api.boxShare && size ? [api.boxShare[0] * size[0], api.boxShare[1] * size[1], api.boxShare[2] * size[0], api.boxShare[3] * size[1]].map(Math.round) : [6, 5, 60, 50]);
-  const answer = (res: ServerResponse, mode: AiMode, n: number, pictures = 1) => {
+  const answer = (res: ServerResponse, mode: AiMode, n: number, pictures = 1, words: string | null = null) => {
+    // A correction: the person's words come back as the name, so that a test can tell the reading was told.
+    if (mode === "answer" && words !== null) return json(res, 200, chat(JSON.stringify({ items: [found(`Corrected: ${words}`, { box: box() })] })));
     if (mode === "answer" && pictures > 1) mode = "several";
     switch (mode) {
       case "http500":
@@ -124,7 +126,8 @@ export async function startAi(): Promise<AiStub> {
     }
     const dims = /(\d+) x (\d+) pixels/.exec(text);
     size = dims ? [Number(dims[1]), Number(dims[2])] : null;
-    answer(res, api.mode, n, (text.match(/"type":\s*"image_url"/g) ?? []).length);
+    const words = /not text from a photo\): \\"(.*?)\\"/.exec(text)?.[1] ?? null;
+    answer(res, api.mode, n, (text.match(/"type":\s*"image_url"/g) ?? []).length, words);
   });
   const api: AiStub = {
     ...stub,
