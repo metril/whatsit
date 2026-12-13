@@ -7,11 +7,15 @@ import { startAi } from "../stubs/ai.ts";
 import { QR_PROGRAM } from "../stubs/codes.ts";
 import type { AiStub } from "../stubs/ai.ts";
 import { startHomebox } from "../stubs/homebox.ts";
+import { startLabelMaker } from "../stubs/labelmaker.ts";
+import type { LabelMakerStub } from "../stubs/labelmaker.ts";
 import type { HomeboxStub } from "../stubs/homebox.ts";
 import type { Stub } from "../stubs/listen.ts";
 import { startOidc } from "../stubs/oidc.ts";
 import { startPaperless } from "../stubs/paperless.ts";
 import { startRealHomebox } from "../stubs/realHomebox.ts";
+import { startRealLabelMaker } from "../stubs/realLabelmaker.ts";
+import type { RealLabelMaker } from "../stubs/realLabelmaker.ts";
 import type { RealHomebox } from "../stubs/realHomebox.ts";
 
 const run = promisify(execFile);
@@ -26,6 +30,8 @@ export interface Env {
   paperless: Stub;
   /** An OpenAI-compatible server that records everything it is sent. */
   ai: AiStub;
+  /** A label maker that records the designs it previews and the labels it is asked to print. */
+  labelmaker: LabelMakerStub;
   oidc: Stub & { issuer: string; signInAs: (who: "olive" | "bea") => void };
   logs: () => Promise<string>;
   setupCode: () => Promise<string>;
@@ -36,6 +42,8 @@ export interface Env {
   qr: (text: string) => Promise<Buffer>;
   /** The test saves items to the stub Homebox, so its writes are expected; every other test fails on one. */
   allowSaves: () => void;
+  /** The test presses Print, so labels reaching the label maker are expected; every other test fails on one. */
+  allowPrints: () => void;
 }
 
 async function freePort(): Promise<number> {
@@ -63,7 +71,7 @@ async function waitHealthy(url: string): Promise<void> {
   }
 }
 
-export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox }>({
+export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox; realLabelMaker: RealLabelMaker }>({
   // One real Homebox for every test in a worker that wants it: Homebox limits sign-ins, so its two people are made once.
   realHomebox: [
     async ({}, use) => {
@@ -72,6 +80,19 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox }>({
         await use(hb);
       } finally {
         await hb.stop();
+      }
+    },
+    { scope: "worker" },
+  ],
+
+  // One real label maker (mock printer) for every test in a worker that wants it.
+  realLabelMaker: [
+    async ({}, use) => {
+      const lm = await startRealLabelMaker();
+      try {
+        await use(lm);
+      } finally {
+        await lm.stop();
       }
     },
     { scope: "worker" },
@@ -106,6 +127,8 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox }>({
       stubs.push(paperless);
       const ai = await startAi();
       stubs.push(ai);
+      const labelmaker = await startLabelMaker();
+      stubs.push(labelmaker);
       const oidc = await startOidc();
       stubs.push(oidc);
       await docker("volume", "create", volume);
@@ -122,11 +145,16 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox }>({
         return out.stdout + out.stderr;
       };
       let saves = false;
+      let prints = false;
       const env: Env = {
         allowSaves: () => {
           saves = true;
         },
+        allowPrints: () => {
+          prints = true;
+        },
         url,
+        labelmaker,
         homebox,
         paperless,
         ai,
@@ -151,6 +179,7 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox }>({
       };
       await use(env);
       if (!saves) expect(homebox.unapproved(), "whatsit wrote to Homebox without being asked to make a place").toEqual([]);
+      if (!prints) expect(labelmaker.prints, "whatsit printed without a test allowing it").toEqual([]);
     } finally {
       await docker("rm", "-f", name).catch(() => {});
       await docker("volume", "rm", "-f", volume).catch(() => {});

@@ -131,6 +131,17 @@ Switch it off and no barcode number leaves your server. **Scan bin** on the shoo
 Homebox label (a link to a location, item or asset on your Homebox) and sets the place to it. The
 picture of a scan is read and dropped.
 
+**Labels.** Once items are saved, **Labels** on the sheet lists one label per saved item, in the
+order you shot them. Setup is in Settings: under **Label maker**, give the address of your
+[brother-label-maker](https://github.com/metril/brother-label-maker) and its key (the `lm_` key it
+made for whatsit), then pick the **Tape** that is in the printer. A label made for another tape asks
+to be fitted again. AI picks each label's kind (ID tag with the Homebox asset number, name with a QR
+code, or plain text) and its short wording; whatsit writes every link, QR code and asset number
+itself. **Adjust** sends your words (up to 300 characters) to redo one label. Nothing prints until
+you press **Print**; labels print in the order shot, and **Stick them on** then shows each item's
+photo, cropped to it, in that order. A QR code on 12 mm tape is drawn very small and the label maker
+warns it may not scan reliably: use wider tape for labels with a QR code.
+
 **Auto-save and undo.** **Auto-save** on the sheet asks first, then saves sure items by themselves,
 under your Homebox key, as they are read. Only items read after you switch it on and that nobody has
 touched are saved; the rest wait for you. The sheet lists them under **Auto-saved**, each with
@@ -142,7 +153,9 @@ stops anything still waiting.
 - **What is sent.** Only the photos, made smaller and with no camera or place details, the names
   of your Homebox tags (if you leave that on in Settings) and the instructions for reading them.
   Never place names, the collection's name, people's names, Homebox ids or keys. The same list is
-  in Settings and behind "What's sent?" on the contact sheet.
+  in Settings and behind "What's sent?" on the contact sheet. For a label, AI sees only the item's
+  text (name, description, maker, model, size, quantity) and your adjust words: no photo, place,
+  asset number or link.
 - **The limit.** Set a monthly limit in Settings. When it is reached, reading stops, shooting goes
   on, and the sheet says so; reading goes on when the limit is raised or the month turns.
   A limit needs a price for the model: Settings has a table of prices you can edit. Photos older

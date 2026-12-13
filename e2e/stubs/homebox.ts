@@ -41,12 +41,14 @@ export interface StubItem {
   serialNumber: string;
   notes: string;
   tagIds: string[];
+  /** Homebox gives every item made through its API the next number of its collection, like "000-001". */
+  assetId?: string;
   attachments: { id: string; title: string; primary: boolean; bytes: number }[];
   /** How many PUTs it has had. */
   puts: number;
 }
 
-export type SeedItem = Partial<Omit<StubItem, "attachments" | "puts" | "id">> & { name: string; parentId: string; attachments?: { title: string; primary: boolean }[] };
+export type SeedItem = Partial<Omit<StubItem, "attachments" | "puts" | "id" | "assetId">> & { name: string; parentId: string; attachments?: { title: string; primary: boolean }[] };
 
 export interface HomeboxStub extends Stub {
   /** Every request, in order. */
@@ -99,6 +101,7 @@ export async function startHomebox(): Promise<HomeboxStub> {
     [COLLECTION_SHED, []],
   ]);
   const items: StubItem[] = [];
+  const assets = new Map<string, number>();
   const tags = TAGS_AT_START.map((t) => ({ ...t }));
   let hold: Promise<void> | null = null;
   let waiting = 0;
@@ -176,6 +179,7 @@ export async function startHomebox(): Promise<HomeboxStub> {
         serialNumber: "",
         notes: "",
         tagIds: body.tagIds ?? [],
+        assetId: assetFor(tenant),
         attachments: [],
         puts: 0,
       };
@@ -235,6 +239,11 @@ export async function startHomebox(): Promise<HomeboxStub> {
     }
     json(res, method === "GET" ? 404 : 500, { error: "not something whatsit may do" });
   });
+  const assetFor = (tenant: string | null) => {
+    const n = (assets.get(tenant ?? "") ?? 0) + 1;
+    assets.set(tenant ?? "", n);
+    return `000-${String(n).padStart(3, "0")}`;
+  };
   const shown = (i: StubItem) => {
     const parent = [...trees.values()].map((t) => find(t, i.parentId)).find((n) => n !== undefined);
     const where = parent ? { id: parent.id, name: parent.name } : { id: i.parentId, name: "" };
@@ -247,6 +256,7 @@ export async function startHomebox(): Promise<HomeboxStub> {
       modelNumber: i.modelNumber,
       serialNumber: i.serialNumber,
       notes: i.notes,
+      assetId: i.assetId ?? "",
       parent: where,
       location: where,
       entityType: { id: ITEM_TYPE, isLocation: false },

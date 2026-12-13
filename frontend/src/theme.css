@@ -575,3 +575,34 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .scan p:empty { margin: 0; min-height: 0; }
 .shoot .scan .field-error { color: #ffb4ad; }
 .shoot .scan { display: inline-block; }
+
+/* Labels */
+.label-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: 18px 14px; }
+.label-card { display: grid; align-content: start; gap: 8px; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
+.label-pick { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 650; cursor: pointer; }
+.label-pick input { width: 24px; height: 24px; accent-color: var(--accent); flex: none; }
+.label-name { overflow-wrap: anywhere; }
+.label-picture { background: #fff; border: 1px solid var(--line); border-radius: 2px; padding: 6px; display: grid; place-items: center; }
+.label-picture[data-stale] { opacity: .5; }
+.label-picture img { max-width: 100%; height: auto; image-rendering: auto; }
+.label-kind { margin: 0; }
+.label-card p { margin: 0; overflow-wrap: anywhere; }
+.print-bar .save-line { justify-content: center; }
+
+/* Stick view: one item at a time, full screen */
+.picture-crop { position: relative; display: block; overflow: hidden; width: min(100cqw, 100cqh * var(--aspect)); aspect-ratio: var(--aspect); }
+.picture-crop img { position: absolute; max-width: none; }
+.scrim-full { padding: 0; place-items: stretch; background: var(--film); }
+.dialog-full { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; width: 100%; max-width: none; height: 100%; max-height: none; border-radius: 0; border: 0; background: var(--film); color: var(--on-film); padding: 12px 0 env(safe-area-inset-bottom); }
+.dialog-full h2 { margin: 0; padding: 0 16px; text-align: center; font-size: 1.5rem; overflow-wrap: anywhere; }
+.stick-stage { display: grid; place-items: center; min-height: 0; padding: 8px 16px; touch-action: pan-y; overflow: hidden; }
+.stick-slot { container-type: size; display: grid; place-items: center; width: 100%; height: 100%; min-height: 0; }
+.stick-slot .picture { width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; }
+.stick-slot .picture-note, .stick-name { font-size: 1.5rem; font-weight: 700; text-align: center; overflow-wrap: anywhere; margin: 0; }
+.stick-count, .stick-stage .lede { color: var(--on-film); opacity: .8; margin: 8px 0 0; text-align: center; }
+.stick-shot { margin: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; width: 100%; height: 100%; min-height: 0; }
+.stick-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 12px 16px 16px; }
+.stick-bar .btn { min-height: 64px; font-size: 1.25rem; }
+.stick-bar .btn:last-child { grid-column: 1 / -1; min-height: 48px; font-size: 1rem; }
+@media (min-width: 900px) { .stick-bar { max-width: 40rem; width: 100%; margin: 0 auto; } }
+@media (prefers-reduced-motion: no-preference) { .stick-shot { animation: fade .2s ease-out; } }

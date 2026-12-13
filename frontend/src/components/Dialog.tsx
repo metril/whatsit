@@ -11,6 +11,7 @@ export function Dialog({
   children,
   tall,
   focusSelf,
+  full,
 }: {
   title: string;
   onClose: () => void;
@@ -19,6 +20,8 @@ export function Dialog({
   tall?: boolean;
   /** Start with focus on the dialog itself, for content that decides where focus goes. */
   focusSelf?: boolean;
+  /** Fills the screen at every size. */
+  full?: boolean;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const titleId = useId();
@@ -69,8 +72,8 @@ export function Dialog({
   }, [focusSelf]);
 
   return createPortal(
-    <div className={tall ? "scrim scrim-tall" : "scrim"} onMouseDown={(e) => e.target === e.currentTarget && close.current()}>
-      <div className={tall ? "dialog dialog-tall" : "dialog"} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} ref={box}>
+    <div className={full ? "scrim scrim-full" : tall ? "scrim scrim-tall" : "scrim"} onMouseDown={(e) => e.target === e.currentTarget && close.current()}>
+      <div className={full ? "dialog dialog-full" : tall ? "dialog dialog-tall" : "dialog"} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} ref={box}>
         <h2 id={titleId}>{title}</h2>
         {children}
       </div>

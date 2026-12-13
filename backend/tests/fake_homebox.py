@@ -29,6 +29,7 @@ def new_id() -> str:
 
 class FakeHomebox:
     def __init__(self, mock: respx.MockRouter, state_file: Path | None = None) -> None:
+        self.mock = mock  # so a test can add another fake service beside this one
         self.keys: dict[str, list[dict]] = {}  # key -> [{"id", "name"}]
         self.trees: dict[str, list[dict]] = {}  # collection id -> [{"id","name","children"}]
         self.types: dict[str, list[dict]] = {}  # collection id -> entity types
@@ -49,6 +50,7 @@ class FakeHomebox:
         self.upload_limit: int | None = None  # attachments bigger than this get 413
         self.tags: dict[str, list[dict]] = {}  # collection id -> [{"id", "name"}]
         self.items: dict[str, dict[str, dict]] = {}  # collection id -> id -> item (GET shape)
+        self.assets: dict[str, int] = {}  # collection id -> asset ids handed out
         self.puts: list[dict] = []
         self.products: dict[str, list[dict]] = {}  # barcode -> what the product lookup finds
         self.barcode_queries: list[str] = []
@@ -89,7 +91,7 @@ class FakeHomebox:
             return
         state = {
             "keys": self.keys, "trees": self.trees, "types": self.types, "items": self.items,
-            "ids": _peek(_ids), "clock": _peek(_clock),
+            "ids": _peek(_ids), "clock": _peek(_clock), "assets": self.assets,
         }  # fmt: skip
         tmp = self.state_file.with_suffix(".tmp")
         tmp.write_text(json.dumps(state))
@@ -101,6 +103,7 @@ class FakeHomebox:
         state = json.loads(path.read_text())
         self.keys, self.trees = state["keys"], state["trees"]
         self.types, self.items = state["types"], state["items"]
+        self.assets = state.get("assets", {})
         _ids, _clock = itertools.count(state["ids"]), itertools.count(state["clock"])
 
     def calls_with(self, key: str) -> list[tuple[str, str, str, str | None]]:
@@ -227,6 +230,7 @@ class FakeHomebox:
                     "parent": {"id": body.get("parentId")},
                     "attachments": [],
                     "archived": False,
+                    "assetId": self._asset(tenant),
                     "createdAt": (
                         datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=next(_clock))
                     ).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -240,6 +244,11 @@ class FakeHomebox:
                 httpx.Response(201, json={"id": node["id"], "name": node["name"]})
             )
         return httpx.Response(404, json={"error": "nope"})
+
+    def _asset(self, tenant: str) -> str:
+        """Like Homebox: the next asset id of the collection, `000-001`, `000-002`, ..."""
+        self.assets[tenant] = self.assets.get(tenant, 0) + 1
+        return f"000-{self.assets[tenant]:03d}"
 
     async def _after_write(self, ok: httpx.Response) -> httpx.Response:
         self._save()

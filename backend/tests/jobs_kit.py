@@ -100,7 +100,7 @@ class Fake:
                 await asyncio.Event().wait()
             if isinstance(step, BaseException):
                 raise step
-            return Reply(json.dumps({"items": step}), 100, 20)
+            return Reply(json.dumps(step if isinstance(step, dict) else {"items": step}), 100, 20)
         finally:
             self.active -= 1
 

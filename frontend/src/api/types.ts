@@ -36,6 +36,8 @@ export interface Settings {
   paperless_url: string | null;
   labelmaker_url: string | null;
   labelmaker_key: Secret;
+  /** The tape the labels are made for. */
+  label_tape: Tape;
   /** Days after saving that a session's photo files are deleted. */
   photo_keep_days: number;
   ai: {
@@ -59,6 +61,7 @@ export type SettingsIn = Partial<{
   paperless_url: string | null;
   labelmaker_url: string | null;
   labelmaker_key: string | null;
+  label_tape: Tape | null;
   photo_keep_days: number | null;
   ai_provider: Provider | null;
   ai_model: string | null;
@@ -314,4 +317,48 @@ export interface Scan {
   codes: string[];
   place: Place | null;
   item: ItemHit | null;
+}
+
+export type TapeFamily = "tze" | "hse_2_1" | "hse_3_1";
+export interface Tape {
+  width_mm: number;
+  family: TapeFamily;
+}
+export type LabelState = "waiting" | "designing" | "ready" | "failed";
+export type LabelKind = "id_tag" | "name_qr" | "text";
+export interface Label {
+  id: string;
+  draft_id: string;
+  name: string;
+  photo_id: string | null;
+  /** The photo's files were deleted some days after saving. */
+  photo_purged: boolean;
+  crop: [number, number, number, number] | null;
+  state: LabelState;
+  /** Made for another tape. */
+  stale: boolean;
+  kind: LabelKind | null;
+  lines: string[];
+  show_qr: boolean;
+  warnings: string[];
+  problem: string | null;
+  picked: boolean;
+  revision: number;
+  printed: { by: string; at: string } | null;
+}
+export interface Print {
+  id: string;
+  by: string;
+  state: "sending" | "printing" | "done" | "failed";
+  label_ids: string[];
+  printed_ids: string[];
+  problem: string | null;
+  created_at: string;
+}
+export interface LabelsOut {
+  labels: Label[];
+  tape: Tape;
+  prints: Print[];
+  /** The label maker is set up. */
+  ready: boolean;
 }

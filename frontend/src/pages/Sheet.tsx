@@ -320,6 +320,7 @@ export function Sheet({ user }: { user: User }) {
     onHand: () => setHand({ group: g, n }),
   });
   const all = results.data?.drafts ?? [];
+  const savedCount = all.filter((d) => d.state === "saved").length;
   const editorsOf = (g: Group, followId?: string) => {
     const stale = results.data?.groups[g.id]?.stale === true;
     const mine = byGroup.get(g.id) ?? [];
@@ -347,6 +348,7 @@ export function Sheet({ user }: { user: User }) {
         <div className="row">
           <Link className="btn btn-primary" to={`/shoot/${session.id}`} onClick={addPhotos}>Add photos</Link>
           <Button busy={busy} onClick={() => void finish(!session.finished)}>{session.finished ? "Reopen" : "Finish"}</Button>
+          {savedCount > 0 && <Link className="btn" to={`/sessions/${session.id}/labels`}>Labels ({savedCount})</Link>}
           <AutoSaveSwitch auto={session.auto_save} onSet={setAutoSave} />
           {(groups.length > 1 || selecting) && <Button ref={selectButton} onClick={() => (selecting ? endSelecting() : setSelecting(true))}>{selecting ? "Stop selecting" : "Select"}</Button>}
         </div>

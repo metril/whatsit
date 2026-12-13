@@ -84,6 +84,11 @@ Secret = Annotated[str | None, Field(repr=False), AfterValidator(_secret_text)]
 OidcSecret = Annotated[str | None, Field(repr=False), AfterValidator(_oidc_secret_text)]
 
 
+class Tape(BaseModel):
+    width_mm: float
+    family: Literal["tze", "hse_2_1", "hse_3_1"] = "tze"
+
+
 class SettingsIn(BaseModel):
     """What the settings API may change. null clears; unknown keys are rejected."""
 
@@ -94,6 +99,7 @@ class SettingsIn(BaseModel):
     paperless_url: str | None = None
     labelmaker_url: str | None = None
     labelmaker_key: Secret = None
+    label_tape: Tape | None = None
     ai_provider: Provider | None = None
     ai_model: Text | None = None
     monthly_limit_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
@@ -269,6 +275,7 @@ class Settings(BaseModel):
     paperless_url: str | None
     labelmaker_url: str | None
     labelmaker_key: SecretState
+    label_tape: Tape
     photo_keep_days: int
     ai: AiOut
 
@@ -625,3 +632,65 @@ class RevisionIn(BaseModel):
 
 class UndoIn(RevisionIn):
     anyway: bool = False
+
+
+LabelState = Literal["waiting", "designing", "ready", "failed"]
+LabelKindName = Literal["id_tag", "name_qr", "text"]
+
+
+class Printed(BaseModel):
+    by: str
+    at: str
+
+
+class Label(BaseModel):
+    id: str
+    draft_id: str
+    name: str
+    photo_id: str | None
+    photo_purged: bool = False
+    crop: tuple[float, float, float, float] | None
+    state: LabelState
+    stale: bool
+    kind: LabelKindName | None
+    lines: list[str]
+    show_qr: bool
+    warnings: list[str]
+    problem: str | None
+    picked: bool
+    revision: int
+    printed: Printed | None
+
+
+class Print(BaseModel):
+    id: str
+    by: str
+    state: Literal["sending", "printing", "done", "failed"]
+    label_ids: list[str]
+    printed_ids: list[str]
+    problem: str | None
+    created_at: str
+
+
+class PrintIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: Annotated[str, Field(min_length=8, max_length=64)]
+
+
+class LabelsOut(BaseModel):
+    labels: list[Label]
+    tape: Tape
+    prints: list[Print]
+    ready: bool
+
+
+class AdjustIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revision: Annotated[int, Field(ge=1, le=2**31)]
+    words: Annotated[str, Field(min_length=1, max_length=300)]
+
+
+class PickIn(RevisionIn):
+    on: bool

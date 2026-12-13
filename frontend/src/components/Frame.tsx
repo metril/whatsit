@@ -1,22 +1,38 @@
 import { useState } from "react";
+import type { CSSProperties, SyntheticEvent } from "react";
 import type { ReactNode } from "react";
 import { pictureUrl } from "../api/client.ts";
-import type { Photo } from "../api/types.ts";
+import type { Box, Photo } from "../api/types.ts";
+import { cropGeometry } from "../lib/crop.ts";
 import { Grease } from "./Film.tsx";
 
 export const CANT_SHOW = "This photo can't be shown, but whatsit has kept it.";
 export const REMOVED = "Removed after saving. Homebox has a copy.";
 export const BEING_MADE = "The picture is still being made.";
 
-/** A photo's picture, or a plain sentence saying why there isn't one. */
-export function Picture({ photo, size, alt, polled = 0 }: { photo: Photo; size: "thumb" | "view"; alt: string; polled?: number }) {
+/**
+ * A photo's picture, or a plain sentence saying why there isn't one. With a `crop` only that part shows:
+ * a clipped frame of the crop's shape holds the whole photo, scaled and shifted (works in every browser).
+ */
+export function Picture({ photo, size, alt, polled = 0, crop = null }: { photo: Photo; size: "thumb" | "view"; alt: string; polled?: number; crop?: Box | null }) {
   const [failedAt, setFailedAt] = useState<string | null>(null);
+  const [seen, setSeen] = useState<number | null>(null); // the photo's shape, once it has loaded
   const mark = `${photo.state}@${polled}`;
   const failed = failedAt === mark; // a new state, or a new poll, is tried afresh
   if (photo.purged) return <span className="picture-note">{REMOVED}</span>;
   if (photo.state === "unreadable") return <span className="picture-note">{CANT_SHOW}</span>;
   if (photo.state === "stored" || failed) return <span className="picture-note" role="status">{BEING_MADE}</span>;
-  return <img className="picture" src={pictureUrl(photo.id, size)} alt={alt} loading="lazy" onError={() => setFailedAt(mark)} />;
+  const src = pictureUrl(photo.id, size);
+  if (!crop) return <img className="picture" src={src} alt={alt} loading="lazy" onError={() => setFailedAt(mark)} />;
+  const ratio = photo.width && photo.height ? photo.width / photo.height : seen;
+  const onLoad = (e: SyntheticEvent<HTMLImageElement>) => setSeen(e.currentTarget.naturalWidth / (e.currentTarget.naturalHeight || 1) || null);
+  if (!ratio) return <img className="picture" style={{ visibility: "hidden" }} src={src} alt={alt} onLoad={onLoad} onError={() => setFailedAt(mark)} />;
+  const g = cropGeometry(crop, ratio);
+  return (
+    <span className="picture-crop" style={{ "--aspect": g.aspect } as CSSProperties}>
+      <img src={src} alt={alt} style={{ width: `${g.width}%`, height: `${g.height}%`, left: `${g.left}%`, top: `${g.top}%` }} onError={() => setFailedAt(mark)} />
+    </span>
+  );
 }
 
 export interface FrameProps {

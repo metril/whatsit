@@ -7,12 +7,15 @@ import type {
   DraftEdit,
   DraftsOut,
   Group,
+  Label,
+  LabelsOut,
   GroupIn,
   Health,
   ItemHit,
   Me,
   MergeIn,
   OidcIn,
+  Print,
   PriceIn,
   PriceList,
   Place,
@@ -26,6 +29,7 @@ import type {
   TargetIn,
   SettingsIn,
   Tag,
+  Tape,
   TestResult,
   TestService,
   UndoChange,
@@ -192,11 +196,22 @@ export const api = {
   undo: (id: string, revision: number, anyway = false) => request<Draft>("POST", `/drafts/${enc(id)}/undo`, anyway ? { revision, anyway } : { revision }),
   scan: async (cid: string, blob: Blob) =>
     request<Scan>("POST", `/collections/${enc(cid)}/scan`, undefined, { raw: { bytes: await blob.arrayBuffer(), type: blob.type || "image/jpeg" }, timeoutMs: limits.photoBaseMs }),
+  labels: (sid: string) => request<LabelsOut>("GET", `/sessions/${enc(sid)}/labels`),
+  makeLabels: (sid: string) => request<LabelsOut>("POST", `/sessions/${enc(sid)}/labels`),
+  adjustLabel: (id: string, revision: number, words: string) => request<Label>("POST", `/labels/${enc(id)}/adjust`, { revision, words }),
+  retryLabel: (id: string, revision: number) => request<Label>("POST", `/labels/${enc(id)}/retry`, { revision }),
+  pickLabel: (id: string, revision: number, on: boolean) => request<Label>("PUT", `/labels/${enc(id)}/pick`, { revision, on }),
+  print: (sid: string, requestId: string) => request<Print>("POST", `/sessions/${enc(sid)}/prints`, { request_id: requestId }),
+  printStatus: (id: string) => request<Print>("GET", `/prints/${enc(id)}`),
+  tapes: () => request<Tape[]>("GET", "/labelmaker/tapes"),
   handDraft: (gid: string, body: { name: string; quantity: number }) => request<Draft>("POST", `/groups/${enc(gid)}/drafts`, body),
 };
 
 /** Where a picture is served: only the re-encoded one, never the original. */
 export const pictureUrl = (photoId: string, size: "thumb" | "view") => `/api/v1/photos/${enc(photoId)}/image?size=${size}`;
+
+/** A label's picture; the revision keeps an old one from being shown after a new design. */
+export const labelPreviewUrl = (id: string, revision: number) => `/api/v1/labels/${enc(id)}/preview?r=${revision}`;
 
 /** What the phone's uploader sends. A 401 here never closes the camera, and every call says whose photos these are. */
 export const upload = {

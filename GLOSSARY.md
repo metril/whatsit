@@ -15,5 +15,8 @@
 - **Auto-save**: a switch one person turns on for a session: sure drafts read after that go to Homebox as they are found, with that person's key, until it is turned off.
 - **Undo**: a person takes back an item whatsit just saved, which deletes it from Homebox; only items whatsit created, never ones it added photos to.
 - **Crop**: the part of a photo that becomes the item's main picture.
+- **Label**: a sticker designed for one saved item, with a preview; it is printed only when a person ticks it and presses Print.
+- **Print**: one press of Print, which sends the ticked labels to the label maker in the order the items were shot, 100 at a time, once however many times the button is tapped.
+- **Stick view**: the Labels screen, where saved items and their labels are looked over, ticked and printed.
 
 Avoid: "group" alone, "location", "queue".

@@ -69,6 +69,26 @@ async def test_undo_deletes_unchanged_item(world):
     assert row["revision"] == before["revision"] + 1
 
 
+async def test_undo_deletes_the_label_row(world):
+    w = world
+    did = await saved(w)
+    await w.db.execute(
+        "INSERT INTO labels (id, draft_id, session_id, state, created_at) "
+        "VALUES ('l1', ?, ?, 'ready', 'now')",
+        (did, SESSION),
+    )
+    group = (await w.draft(did))["group_id"]
+    await w.db.execute(
+        "INSERT INTO jobs (id, kind, group_id, version, state, asked, photo_ids, created_at, "
+        "draft_id, draft_rev) VALUES ('j1', 'label', ?, 0, 'queued', 1, '[]', 'now', ?, 2)",
+        (group, did),
+    )
+    await run(w, did)
+    assert await w.db.fetchone("SELECT 1 FROM labels") is None
+    job = await w.db.fetchone("SELECT state FROM jobs WHERE id = 'j1'")
+    assert job["state"] == "superseded"
+
+
 async def test_undo_after_change_lists_changes(world):
     w = world
     did = await saved(w)

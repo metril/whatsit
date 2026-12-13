@@ -180,6 +180,12 @@ def _moment(text: str) -> float:
     return datetime.fromisoformat(text).timestamp()
 
 
+def asset_of(item: dict) -> str | None:
+    """The asset id Homebox gave an item; none when it has none yet (`""`, `000-000`)."""
+    asset = item.get("assetId")
+    return asset if isinstance(asset, str) and asset not in ("", "000-000") else None
+
+
 class Saver:
     def __init__(self, state, *, clock: Callable[[], float] = time.time) -> None:
         self._state = state  # db, memberships, photos
@@ -934,10 +940,11 @@ class Saver:
 
     async def _finish(self, did: str, item_id: str, left_out: int = 0) -> None:
         job = await self._load(did)
-        kept = None
+        kept = asset = None
         if job.target_id is None:  # an item whatsit made: remember how it looks, for undo
             made = await (await self._client(job)).item(item_id)
             kept = json.dumps(snapshot(made))
+            asset = asset_of(made)
         note = None
         if left_out:
             text = STILL_PREPARING if left_out == 1 else STILL_PREPARING_MANY
@@ -949,11 +956,12 @@ class Saver:
         # that was there already has no place to keep.
         done = await self._db.fetchone(
             "UPDATE drafts SET state = 'saved', saved_at = ?, homebox_id = ?, problem = NULL, "
-            "note = ?, saved_item = ?, undone_at = NULL, revision = revision + 1, touched_at = ? "
+            "note = ?, saved_item = ?, asset_id = ?, undone_at = NULL, revision = revision + 1, "
+            "touched_at = ? "
             "WHERE id = ? AND state = 'saving' "
             "AND (? OR (SELECT place_id FROM photo_groups g WHERE g.id = drafts.group_id) = ?) "
             "RETURNING id",
-            (now, item_id, note, kept, now, did, job.target_id is not None, job.place_id),
+            (now, item_id, note, kept, asset, now, did, job.target_id is not None, job.place_id),
         )
         if done is None:
             raise _Later(self._clock())  # moved just now: put it there too

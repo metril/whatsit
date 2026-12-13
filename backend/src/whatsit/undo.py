@@ -92,4 +92,10 @@ async def undo(
     if done is None:
         raise CHANGED
     await db.execute("DELETE FROM save_steps WHERE draft_id = ?", (draft.id,))
+    await db.execute("DELETE FROM labels WHERE draft_id = ?", (draft.id,))
+    await db.execute(  # a design waiting for the old row must not meet the next one
+        "UPDATE jobs SET state = 'superseded', finished_at = ? "
+        "WHERE kind = 'label' AND draft_id = ? AND state = 'queued'",
+        (when, draft.id),
+    )
     return await _fresh(db, draft.id, homebox_url)

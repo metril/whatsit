@@ -25,6 +25,7 @@ class SettingsValues:
     paperless_url: str | None = None
     labelmaker_url: str | None = None
     labelmaker_key: str | None = _secret()
+    label_tape: dict = field(default_factory=lambda: {"width_mm": 12.0, "family": "tze"})
     ai_provider: str | None = None
     ai_model: str | None = None
     monthly_limit_usd: float | None = None
@@ -185,6 +186,8 @@ class SettingsStore:
             merged["ai_send_tags"] = True
         if merged["barcode_lookup"] is None:
             merged["barcode_lookup"] = True
+        if merged["label_tape"] is None:
+            merged["label_tape"] = SettingsValues().label_tape
         if merged["photo_keep_days"] is None:
             merged["photo_keep_days"] = SettingsValues.photo_keep_days
         self._values = SettingsValues(**merged)
