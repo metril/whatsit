@@ -408,3 +408,18 @@ async def test_lost_final_update_keeps_the_claim_so_photos_stay(hb, monkeypatch)
         await take_back(hb, did)
     assert e.value.code == "undo_incomplete"
     assert await cleaner(hb, 31).sweep() == 0 and not await purged(hb, pid)
+
+
+async def test_unfinished_undo_keeps_its_claim_across_a_restart(hb, make_client):
+    pid, did, _ = await undoable(hb)
+    db = hb.app.state.db
+    await db.execute(
+        "UPDATE drafts SET state = 'skipped', undoing_at = ? WHERE id = ?", (utcnow(), did)
+    )
+    app, _ = await make_client()  # a restart
+    row = await app.state.db.fetchone("SELECT undoing_at FROM drafts WHERE id = ?", (did,))
+    assert row["undoing_at"] is not None
+    assert (
+        await Cleaner(app.state, clock=lambda: datetime.now(UTC) + timedelta(days=31)).sweep() == 0
+    )
+    assert len(on_disk(hb, pid)) == 3

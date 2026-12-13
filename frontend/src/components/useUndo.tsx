@@ -24,6 +24,7 @@ export function useUndo(onUndone: (d: Draft) => void) {
     } catch (e) {
       if (e instanceof ApiError && e.code === "item_changed" && !anyway) setAsk({ draft: d, changes: e.changes ?? [] });
       else {
+        if (e instanceof ApiError && e.code === "undo_incomplete") onUndone(d); // the old Undo button goes
         setProblem(e instanceof Error ? e.message : "That didn't work. Try again.");
         if (!anyway) setAsk(null);
       }

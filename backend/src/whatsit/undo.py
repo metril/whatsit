@@ -37,9 +37,7 @@ WORDS = {
 }
 CANNOT = ApiError(422, "cannot_undo", "This item cannot be taken back.")
 RUNNING = ApiError(409, "undo_running", "This item is being taken back right now.")
-INCOMPLETE = ApiError(
-    409, "undo_incomplete", "The item was taken out of Homebox but this entry could not be updated."
-)
+INCOMPLETE = ApiError(409, "undo_incomplete", "Taken out of Homebox. Its photos are kept here.")
 PURGED = ApiError(422, "cannot_undo", "Its photos are only in Homebox now.")
 
 

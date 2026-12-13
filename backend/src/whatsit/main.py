@@ -194,7 +194,9 @@ def create_app(
             app.state.cleaner = Cleaner(app.state)
             app.state.pictures.on_ready.append(app.state.jobs.on_photo_ready)
             await app.state.photos.recover()
-            await db.execute("UPDATE drafts SET undoing_at = NULL")  # an undo that was cut short
+            await db.execute(
+                "UPDATE drafts SET undoing_at = NULL WHERE state = 'saved'"
+            )  # an undo cut short; an unfinished one keeps its claim and its photos
             await app.state.spending.recover()
             if not app.state.settings.get().session_secret:
                 await app.state.settings.update_internal(
