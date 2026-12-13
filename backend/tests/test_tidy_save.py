@@ -734,6 +734,60 @@ async def test_dismissing_or_asking_again_keeps_a_reached_rows_record(hb, monkey
     assert (await row(hb, iid))["before"] == before
     shown = (await hb.client.get(item_url(tid, iid))).json()
     assert shown["state"] == "dismissed" and shown["reached"]
+    c = await confirm(hb, tid, iid)  # a way out of the dead end
+    assert c.status_code == 200 and c.json()["state"] == "saved"
+
+
+async def test_failed_after_restart_row_keeps_its_record(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    before = (await row(hb, iid))["before"]
+    await hb.app.state.db.execute(  # what a restart mid-save does
+        "UPDATE tidy_items SET state = 'failed', problem = 'x', revision = revision + 1 "
+        "WHERE id = ?", (iid,),
+    )  # fmt: skip
+    for tail in ("/again", "/dismiss"):
+        r = await hb.client.post(
+            item_url(tid, iid, tail), json={"revision": await revision(hb, iid)}
+        )
+        assert r.status_code == 409 and r.json()["error"]["code"] == "reached", tail
+    assert (await row(hb, iid))["before"] == before and (await row(hb, iid))["state"] == "failed"
+    assert (await hb.client.get(item_url(tid, iid))).json()["reached"]
+    c = await confirm(hb, tid, iid)
+    assert c.status_code == 200 and c.json()["state"] == "saved"
+
+
+async def test_dismiss_without_a_record_needs_no_homebox(hb, monkeypatch):
+    from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
+
+    item = put(hb, "IMG_1")
+    tid, iid = await make(hb, item, fields={"name": NAME})
+    reads = []
+
+    async def down(self, *args):
+        reads.append(args)
+        raise HomeboxUnavailable("down")
+
+    monkeypatch.setattr(HomeboxClient, "item", down)
+    monkeypatch.setattr(HomeboxClient, "places", down)
+    d = await hb.client.post(
+        item_url(tid, iid, "/dismiss"), json={"revision": await revision(hb, iid)}
+    )
+    assert d.status_code == 200 and d.json()["state"] == "dismissed" and reads == []
+
+
+async def test_dismiss_with_a_record_and_homebox_down_is_refused(hb, monkeypatch):
+    from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
+
+    item, tid, iid = await reached_row(hb, monkeypatch)
+
+    async def down(self, *args):
+        raise HomeboxUnavailable("down")
+
+    monkeypatch.setattr(HomeboxClient, "item", down)
+    d = await hb.client.post(
+        item_url(tid, iid, "/dismiss"), json={"revision": await revision(hb, iid)}
+    )
+    assert d.status_code == 503 and (await row(hb, iid))["state"] == "ready"
 
 
 async def test_again_after_a_failed_save_that_never_landed_still_works(hb, monkeypatch):
@@ -747,6 +801,7 @@ async def test_again_after_a_failed_save_that_never_landed_still_works(hb, monke
 
     monkeypatch.setattr(HomeboxClient, "update_item", down)
     assert (await approve(hb, tid, iid, fields=["name"])).status_code == 503
+    assert (await row(hb, iid))["before"] and "intended" in (await row(hb, iid))["before"]
     d = await hb.client.post(
         item_url(tid, iid, "/dismiss"), json={"revision": await revision(hb, iid)}
     )

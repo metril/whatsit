@@ -82,6 +82,23 @@ describe("the tidy run", () => {
     expect(screen.queryByRole("button", { name: "Suggest again" })).not.toBeInTheDocument();
   });
 
+  it("a set-aside or failed row that may be in Homebox can be marked as saved", async () => {
+    const f = fakeTidy([tidyItem(1, { state: "failed", reached: true })]);
+    const user = userEvent.setup();
+    open();
+    await screen.findByRole("heading", { name: "Thing 1" });
+    expect(screen.queryByRole("button", { name: "Suggest again" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Mark as saved" }));
+    await waitFor(() => expect(f.calls.some((c) => c.path === "confirm")).toBe(true));
+  });
+
+  it("a reached ready row offers no Not now", async () => {
+    fakeTidy([tidyItem(1, { reached: true, suggestions: [{ field: "description" as const, now: "", value: "A box", reason: "r", sure: true, fills: true, changed: false }], tags: [], place: null })]);
+    open();
+    await screen.findByRole("heading", { name: "Thing 1" });
+    expect(screen.queryByRole("button", { name: "Not now" })).not.toBeInTheDocument();
+  });
+
   it("changed field cannot be ticked", async () => {
     const suggestions = [{ field: "description" as const, now: "Edited", value: "A box", reason: "r", sure: true, fills: false, changed: true }];
     fakeTidy([tidyItem(1, { suggestions, tags: [], place: null })]);

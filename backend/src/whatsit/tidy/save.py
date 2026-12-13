@@ -299,7 +299,7 @@ async def confirm(state: Any, user: User, tid: str, iid: str, revision: int) -> 
     if row["revision"] != revision:
         raise STALE
     meant = intended_of(row)
-    if row["state"] != "ready" or not meant:
+    if row["state"] not in ("ready", "failed", "dismissed") or not meant:
         raise NOT_CHANGEABLE
     client = await state.memberships.client(user, cid)
     try:
@@ -319,7 +319,8 @@ async def confirm(state: Any, user: User, tid: str, iid: str, revision: int) -> 
     claimed = await db.fetchall(
         "UPDATE tidy_items SET state = 'saved', revision = revision + 1, applied = ?, before = ?, "
         "after = ?, saved_at = ?, problem = NULL "
-        "WHERE id = ? AND revision = ? AND state = 'ready' RETURNING id",
+        "WHERE id = ? AND revision = ? AND state IN ('ready', 'failed', 'dismissed') "
+        "RETURNING id",
         (json.dumps(meant["applied"]), json.dumps(before), json.dumps(snapshot(current)),
          utcnow(), iid, revision),
     )  # fmt: skip

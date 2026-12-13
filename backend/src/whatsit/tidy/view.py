@@ -120,16 +120,14 @@ def _shown(state: Any, row: Any, item: dict | None, tree: list | None) -> TidyIt
         saved_at=row["saved_at"],
         applied=json.loads(row["applied"]) if row["applied"] else [],
     )
-    if row["state"] == "dismissed" and (meant := intended_of(row)):  # set aside, record kept
+    if meant := intended_of(row):  # an unconfirmed save, in whatever state the row is now
         head["reached"] = item is not None and not unmatched(item, meant)
     if row["state"] not in REVIEWED or not row["result"]:
         return TidyItem(**head)
     result = json.loads(row["result"])
     seen = json.loads(row["seen"]) if row["seen"] else {}
     now_item = item
-    meant = intended_of(row) if row["state"] == "ready" else None
-    reached = bool(meant) and now_item is not None and not unmatched(now_item, meant)
-    head["reached"] = reached
+    reached = head.get("reached", False)
     suggestions = []
     for field in ORDER:
         said = result.get("fields", {}).get(field)
@@ -206,8 +204,7 @@ async def item_view(state: Any, user: User, tid: str, iid: str, *, fresh: bool) 
     which empty fields a suggestion fills, and to give place paths."""
     tidy, row = await _own_item(state.db, user, tid, iid)
     item, tree = None, None
-    keeps_intent = row["state"] == "dismissed" and intended_of(row) is not None
-    if fresh and ((row["state"] in REVIEWED and row["result"]) or keeps_intent):
+    if fresh and ((row["state"] in REVIEWED and row["result"]) or intended_of(row) is not None):
         cid = tidy["collection_id"]
         try:
             await state.memberships.require(user, cid)
@@ -242,13 +239,32 @@ async def _touch(db: Any, tid: str) -> None:
     await db.execute("UPDATE tidies SET touched_at = ? WHERE id = ?", (utcnow(), tid))
 
 
+async def _refuse_if_reached(state: Any, user: User, tidy: Any, row: Any) -> None:
+    """A row that holds an unconfirmed save keeps it while the change may be in Homebox. With no
+    record nothing is read. With one, Homebox is read (and a failed read refuses: the record is
+    protected); a change that is not there is a stale record and may go."""
+    meant = intended_of(row)
+    if not meant:
+        return
+    cid = tidy["collection_id"]
+    try:
+        await state.memberships.require(user, cid)
+        client = await state.memberships.client(user, cid)
+        current = await client.item(row["item_id"])
+    except HomeboxNotFound:
+        return
+    except HomeboxError as exc:
+        raise await state.memberships.translate(user, cid, exc) from None
+    if not unmatched(current, meant):
+        raise REACHED
+
+
 async def again(state: Any, user: User, tid: str, iid: str, revision: int) -> TidyItem:
     """Ask the AI afresh: what it said and what it saw are dropped and the item is queued."""
-    tidy, _ = await _own_item(state.db, user, tid, iid)
+    tidy, row = await _own_item(state.db, user, tid, iid)
     if tidy["origin"] == "chat":
         raise NOT_AGAIN  # the Tidier would replace what chat proposed with sure suggestions
-    if (await item_view(state, user, tid, iid, fresh=True)).reached:
-        raise REACHED  # its record is all that says it may be in Homebox, ready or set aside
+    await _refuse_if_reached(state, user, tidy, row)
     try:
         await _bump(
             state.db, iid, revision, ("ready", "none", "failed", "dismissed"),
@@ -265,10 +281,9 @@ async def again(state: Any, user: User, tid: str, iid: str, revision: int) -> Ti
 
 async def dismiss(state: Any, user: User, tid: str, iid: str, revision: int) -> TidyItem:
     """Put an item aside. Saying so twice changes nothing."""
-    _, row = await _own_item(state.db, user, tid, iid)
+    tidy, row = await _own_item(state.db, user, tid, iid)
     if row["state"] != "dismissed":
-        if (await item_view(state, user, tid, iid, fresh=True)).reached:
-            raise REACHED  # set aside, it could no longer be marked as saved
+        await _refuse_if_reached(state, user, tidy, row)
         await _bump(state.db, iid, revision, ("queued", "ready", "none", "failed"),
                     "state = 'dismissed'")  # fmt: skip
         await _touch(state.db, tid)
