@@ -90,6 +90,24 @@ async def _facts(db: Database, draft_id: str) -> tuple[LabelFacts, str] | None:
     return facts, row["group_id"]
 
 
+def facts_of_item(item: dict) -> LabelFacts:
+    """What a Homebox item says about itself, for a label tried and never kept. No place."""
+    text = lambda key: str(item.get(key) or "")  # noqa: E731
+    quantity = item.get("quantity")
+    return LabelFacts(
+        draft_id="",
+        item_id=text("id"),
+        asset_id=text("assetId") or None,
+        place_path=[],
+        name=text("name"),
+        description=text("description"),
+        manufacturer=text("manufacturer"),
+        model_number=text("modelNumber"),
+        size="",
+        quantity=quantity if isinstance(quantity, int) else 1,
+    )
+
+
 def _tape(values) -> Tape:
     return Tape.model_validate(values.label_tape)
 

@@ -228,6 +228,7 @@ def create_app(
     app.state.oidc_tests = {}
     app.state.activation_lock = asyncio.Lock()
     app.state.finding = set()  # people with a find under way: one at a time
+    app.state.trying = set()  # admins with a try of a prompt under way: one at a time
     app.state.chatting = set()  # people with a chat question under way: one at a time
     app.add_middleware(SessionMiddleware)
     install_error_handlers(app)

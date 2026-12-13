@@ -982,3 +982,18 @@ class PromptIn(BaseModel):
 class VersionIn(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     version: int
+
+
+class TryRow(BaseModel):
+    label: str
+    value: str
+
+
+class TryRows(BaseModel):
+    rows: list[TryRow]
+    error: str | None  # why this side has no rows; the other side may still have them
+
+
+class TryOut(BaseModel):
+    current: TryRows
+    draft: TryRows

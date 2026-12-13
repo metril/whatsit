@@ -16,6 +16,11 @@ class NotAPhoto(Exception):
 
 
 def ai_image(data: bytes, provider: Provider) -> AiImage:
+    """Blocking: run it in a thread. See `view_jpeg`; then made to fit the provider."""
+    return prepare(view_jpeg(data), provider)
+
+
+def view_jpeg(data: bytes) -> bytes:
     """Blocking: run it in a thread. The format and size are checked from the header before the
     picture is decoded; it is turned upright by its EXIF, which is then dropped for good."""
     try:
@@ -35,7 +40,7 @@ def ai_image(data: bytes, provider: Provider) -> AiImage:
             plain.paste(upright.convert("RGB"))  # a fresh picture: no info, EXIF or profile
         out = io.BytesIO()
         plain.save(out, "JPEG", quality=HANDOFF_QUALITY)
-        return prepare(out.getvalue(), provider)
+        return out.getvalue()
     except NotAPhoto:
         raise
     except MemoryError:
