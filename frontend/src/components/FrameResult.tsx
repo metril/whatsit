@@ -4,7 +4,6 @@ import { CHECK_TEXT, marksOf, STATE_ORDER, STATE_TEXT } from "../lib/aiText.ts";
 import { Button } from "./Button.tsx";
 import { Grease } from "./Film.tsx";
 import { Picture } from "./Frame.tsx";
-import { targetText } from "../lib/targets.ts";
 
 export interface ResultProps {
   /** What the service says about the item; none until the first answer. */
@@ -28,7 +27,7 @@ function Tick() {
 export function Marks({ drafts }: { drafts: Draft[] }) {
   const marks = marksOf(drafts);
   const sure = drafts.some((d) => d.sure && d.state === "ready");
-  const aims = [...new Set(drafts.flatMap((d) => (d.target_id && d.state !== "saved" ? [d.target_id] : [])))];
+  const aims = [...new Set(drafts.flatMap((d) => (d.target_id && d.state !== "saved" ? [d.target_name ?? "an item in Homebox"] : [])))];
   if (marks.length === 0 && !sure && aims.length === 0) return null;
   return (
     <ul className="marks" aria-label="Checks">
@@ -43,9 +42,9 @@ export function Marks({ drafts }: { drafts: Draft[] }) {
           <Grease>{CHECK_TEXT[c]}</Grease>
         </li>
       ))}
-      {aims.map((id) => (
-        <li key={id}>
-          <Grease>{targetText(id)}</Grease>
+      {aims.map((name) => (
+        <li key={name}>
+          <Grease>{`Adds photos to ${name}`}</Grease>
         </li>
       ))}
     </ul>

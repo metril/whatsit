@@ -30,6 +30,7 @@ export function draft(group: string, name: string, over: Partial<Draft> = {}): D
     duplicates: [],
     sure: false,
     target_id: null,
+    target_name: null,
     add_quantity: false,
     ...over,
   };
@@ -161,6 +162,7 @@ export function fakeDrafts() {
       }
       const d = find(params.did);
       d.target_id = body.item_id;
+      d.target_name = s.items.find((i) => i.id === body.item_id)?.name ?? null;
       d.add_quantity = body.add_quantity;
       d.duplicates = [];
       d.checks = d.checks.filter((c) => c !== "duplicate");

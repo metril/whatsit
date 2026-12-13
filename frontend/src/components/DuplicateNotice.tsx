@@ -38,7 +38,7 @@ export function DuplicateNotice({
                     Might already be in Homebox: <strong>{d.name}</strong> ({WHY[d.why]})
                   </p>
                   <div className="row">
-                    <Button busy={busy} onClick={() => onAddPhotos(d)}>Add photos to it</Button>
+                    <Button data-opener="notice" busy={busy} onClick={() => onAddPhotos(d)}>Add photos to it</Button>
                     {link && (
                       <a className="btn" href={link} target="_blank" rel="noopener noreferrer">
                         Open in Homebox

@@ -5,7 +5,6 @@ import { api, ApiError } from "../api/client.ts";
 import { putDraft, useSessionTags } from "../api/query.ts";
 import type { Box, Draft, DraftEdit, ItemHit, Photo } from "../api/types.ts";
 import { useDrafts as useTouched } from "../lib/drafts.ts";
-import { rememberItem } from "../lib/targets.ts";
 import { Button } from "./Button.tsx";
 import { CropBox } from "./CropBox.tsx";
 import { DuplicateNotice } from "./DuplicateNotice.tsx";
@@ -49,6 +48,8 @@ const SIZE_CODES = new Set(["needs_size", "check_size"]);
  * One item found in a photo, to check and change. The crop and the size are side by side, before
  * Approve. Fields save when they lose focus; only what was touched is sent, with the revision seen.
  */
+type Opener = "add" | "notice" | "choose";
+
 export function DraftEditor({
   draft,
   photos,
@@ -81,7 +82,21 @@ export function DraftEditor({
   const [problem, setProblem] = useState<{ size: boolean; text: string } | null>(null);
   const [qtyError, setQtyError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [picker, setPicker] = useState<{ suggested?: ItemHit } | null>(null);
+  const [picker, setPicker] = useState<{ suggested?: ItemHit; from: Opener } | null>(null);
+  const root = useRef<HTMLElement>(null);
+  const refocus = useRef<Opener | null>(null);
+  /** Close the picker and put focus on a control that is still there, as the one that opened it is gone. */
+  const closePicker = (to: Opener) => {
+    refocus.current = to;
+    setPicker(null);
+  };
+  useEffect(() => {
+    if (picker || !refocus.current) return;
+    const there = root.current?.querySelector<HTMLElement>(`[data-opener="${refocus.current}"]`);
+    if (!there) return; // the answer that brings it up may still be on its way
+    there.focus();
+    refocus.current = null;
+  }, [picker, draft.target_id, draft.duplicates]);
   const sizeInput = useRef<HTMLInputElement>(null);
   const sendRef = useRef<() => Promise<boolean>>(async () => true);
   const lostRef = useRef(onLost);
@@ -238,10 +253,9 @@ export function DraftEditor({
     await run(async () => {
       try {
         took(await api.setTarget(latest.current.draft.id, { revision: revision.current, item_id: item?.id ?? null, add_quantity: addQuantity }));
-        if (item) rememberItem(item.id, item.name);
         setNote(null);
         setProblem(null);
-        setPicker(null);
+        closePicker("choose");
       } catch (e) {
         if (e instanceof ApiError && e.code === "draft_changed") refresh();
         throw e;
@@ -273,7 +287,7 @@ export function DraftEditor({
   );
   const state = draft.state;
   return (
-    <article className="draft-editor" data-state={state} data-stale={stale || undefined} aria-label={`Details: ${draft.name || "unnamed item"}`}>
+    <article ref={root} className="draft-editor" data-state={state} data-stale={stale || undefined} aria-label={`Details: ${draft.name || "unnamed item"}`}>
       <div className="de-photo" role="group" aria-label="Photo and size">
         <CropBox photos={photos} photoId={draft.photo_id} crop={crop} readOnly={locked} onChange={cropChanged} followId={followId} onUsePhoto={(id) => void send({ photo_id: id })} />
         <div className="de-size">
@@ -325,16 +339,16 @@ export function DraftEditor({
         {problem?.size && <p className="field-error">Needs a size. See Size above.</p>}
         {state === "save_failed" && draft.problem && <Notice tone="error">{draft.problem}</Notice>}
         {state === "saving" && draft.problem && <Notice tone="info">{draft.problem}</Notice>}
-        {!locked && !draft.target_id && <DuplicateNotice duplicates={draft.duplicates} busy={busy} onDifferent={() => void different()} onAddPhotos={(m) => setPicker({ suggested: { id: m.id, name: m.name, place: "", url: m.url } })} />}
+        {!locked && !draft.target_id && !picker && <DuplicateNotice duplicates={draft.duplicates} busy={busy} onDifferent={() => void different()} onAddPhotos={(m) => setPicker({ suggested: { id: m.id, name: m.name, place: "", url: m.url }, from: "notice" })} />}
         {!locked && draft.target_id && (
           <div className="row">
-            <Button busy={busy} onClick={() => setPicker({})}>Choose another item</Button>
+            <Button data-opener="choose" busy={busy} onClick={() => setPicker({ from: "choose" })}>Choose another item</Button>
             <Button busy={busy} onClick={() => void aimNew()}>Add it as a new item instead</Button>
           </div>
         )}
-        {!locked && !draft.target_id && state === "ready" && !picker && <Button onClick={() => setPicker({})}>Add to an item in Homebox</Button>}
+        {!locked && !draft.target_id && state === "ready" && !picker && <Button data-opener="add" onClick={() => setPicker({ from: "add" })}>Add to an item in Homebox</Button>}
         {!locked && picker && (
-          <ItemPicker sessionId={sessionId} quantity={draft.quantity} suggested={picker.suggested} onPick={(item, add) => aim(item, add)} onClose={() => setPicker(null)} />
+          <ItemPicker sessionId={sessionId} quantity={draft.quantity} suggested={picker.suggested} onPick={(item, add) => aim(item, add)} onClose={() => closePicker(picker.from)} />
         )}
         {state === "saved" && draft.homebox_url && (
           <a className="btn" href={draft.homebox_url} target="_blank" rel="noopener noreferrer">Open in Homebox</a>

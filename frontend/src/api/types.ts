@@ -243,6 +243,8 @@ export interface Draft {
   sure: boolean;
   /** The item in Homebox that photos are added to; null makes a new item. */
   target_id: string | null;
+  /** That item's name, as Homebox gave it when it was chosen. */
+  target_name: string | null;
   add_quantity: boolean;
 }
 export interface ItemHit {

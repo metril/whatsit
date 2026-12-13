@@ -258,6 +258,34 @@ describe("duplicates, new tags and existing items", () => {
     await waitFor(() => expect(screen.queryByText(/Adds photos to/)).not.toBeInTheDocument());
   });
 
+  it("focus goes back to the control that opened the picker", async () => {
+    const { s } = setup({ duplicates: [dup], checks: ["duplicate"] });
+    s.items = [hit];
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Add photos to it" }));
+    expect(screen.queryByText(/Might already be in Homebox:/)).not.toBeInTheDocument(); // not left beside the picker
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "Add photos to it" })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Add photos to it" }));
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "Add photos to it" })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Add photos to it" }));
+    await user.click(screen.getByRole("button", { name: /Claw hammer/ }));
+    await screen.findByText("Adds photos to Claw hammer");
+    expect(screen.getByRole("button", { name: "Choose another item" })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Choose another item" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "Choose another item" })).toHaveFocus();
+  });
+
+  it("focus returns to Add to an item in Homebox after Cancel", async () => {
+    setup();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Add to an item in Homebox" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "Add to an item in Homebox" })).toHaveFocus();
+  });
+
   it("says plainly that saving has begun when the target is refused", async () => {
     const { s } = setup({ duplicates: [dup], checks: ["duplicate"] });
     s.items = [hit];

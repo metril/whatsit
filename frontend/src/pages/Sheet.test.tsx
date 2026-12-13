@@ -725,12 +725,43 @@ describe("sure drafts", () => {
     const s = three();
     s.ai.drafts = [
       ready(1, "Claw hammer", { state: "saved", note: "The quantity could not be raised. Photos were added." }),
-      ready(2, "Spirit level", { target_id: "i9" }),
-      ready(3, "Odd bracket"),
+      ready(2, "Spirit level", { target_id: "i9", target_name: "Garden shears" }),
+      ready(3, "Odd bracket", { target_id: "i8" }),
     ];
     open();
     expect(await screen.findByText("The quantity could not be raised. Photos were added.")).toBeInTheDocument();
-    expect(screen.getByText("Adds photos to an item in Homebox")).toBeInTheDocument();
+    expect(screen.getByText("Adds photos to Garden shears")).toBeInTheDocument(); // the server's name, so it survives a reload
+    expect(screen.getByText("Adds photos to an item in Homebox")).toBeInTheDocument(); // no name known
+  });
+
+  it("the page and the undo bar follow the real height of the bottom bars", async () => {
+    const seen: number[] = [];
+    const real = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get: () => 130 });
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        cb: () => void;
+        constructor(cb: () => void) {
+          this.cb = cb;
+        }
+        observe() {
+          seen.push(1);
+          this.cb();
+        }
+        disconnect() {}
+      },
+    );
+    try {
+      three();
+      open();
+      await screen.findByRole("button", { name: "Approve 2 sure" });
+      await waitFor(() => expect(document.documentElement.style.getPropertyValue("--bars-h")).toBe("130px"));
+      expect(seen.length).toBeGreaterThan(0);
+    } finally {
+      vi.unstubAllGlobals();
+      if (real) Object.defineProperty(HTMLElement.prototype, "offsetHeight", real);
+    }
   });
 });
 
