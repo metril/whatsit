@@ -22,6 +22,18 @@ def label_reply(**over) -> dict:
     return {**base, **over}
 
 
+def match_reply(*lines: dict, **over) -> dict:
+    """A `MatchResult` as the AI would answer it; each line is `line(...)`."""
+    base = dict(kind="receipt", vendor="Acme Ltd", purchase_date="2026-01-05",
+                warranty_months=None, warranty_details=None, lines=list(lines))  # fmt: skip
+    return {**base, **over}
+
+
+def match_line(text="Cordless drill", item=None, **over) -> dict:
+    base = dict(text=text, quantity=1, unit_price=89.5, item=item, reason="same maker and model")
+    return {**base, **over}
+
+
 @dataclass
 class Resp:
     status: int = 200

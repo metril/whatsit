@@ -71,9 +71,12 @@ def _day(text: str | None) -> datetime | None:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
-async def shortlist(client: HomeboxClient, doc: PaperDoc, limit: int = 30) -> list[Candidate]:
+async def shortlist(
+    client: HomeboxClient, doc: PaperDoc, limit: int = 30, newest: list[dict] | None = None
+) -> list[Candidate]:
     """Up to `limit` items, best first. An item scores one for each search that found it, plus one
-    when it was created within 60 days after the document's date; ties go to the newest."""
+    when it was created within 60 days after the document's date; ties go to the newest.
+    `newest` is the collection's newest items when the caller already has them."""
     when = _day(doc.created) or _day(doc.modified) or datetime.now(UTC)
     rows: dict[str, dict] = {}
     hits: dict[str, int] = {}
@@ -84,7 +87,7 @@ async def shortlist(client: HomeboxClient, doc: PaperDoc, limit: int = 30) -> li
                 hits[row["id"]] = hits.get(row["id"], 0) + 1
     since = when - timedelta(days=LEAD_DAYS)
     fresh = 0
-    for row in await client.newest_items(100):
+    for row in newest if newest is not None else await client.newest_items(100):
         created = _day(row.get("createdAt"))
         if not isinstance(row.get("id"), str) or is_place(row) or created is None:
             continue

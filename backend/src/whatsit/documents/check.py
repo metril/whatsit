@@ -15,6 +15,7 @@ from typing import Any
 
 from whatsit.db import utcnow
 from whatsit.documents.choices import FIRST_LOOK_DAYS
+from whatsit.documents.match import match_receipt
 from whatsit.errors import ApiError
 from whatsit.paperless_client import (
     REFUSED,
@@ -28,6 +29,7 @@ from whatsit.schemas import User
 log = logging.getLogger(__name__)
 
 PERIOD_S = 900.0
+MATCH_PER_ROUND = 50
 JITTER_S = 60.0
 _ON = "(tag_ids != '[]' OR type_ids != '[]') AND collection_id IS NOT NULL"
 
@@ -47,6 +49,7 @@ class DocumentChecker:
     # -- lifecycle ----------------------------------------------------------------------------
 
     async def start(self) -> None:
+        await self._db.execute("UPDATE receipts SET state = 'queued' WHERE state = 'matching'")
         self._loop = asyncio.create_task(self._forever())
 
     async def stop(self) -> None:
@@ -112,6 +115,26 @@ class DocumentChecker:
                 await self.check_person(row["user_id"])
             except Exception:
                 log.exception("The document check for one person failed")
+        await self._match()
+
+    async def _match(self) -> None:
+        """The oldest queued documents, at most 50 a round. Pausing AI pauses only this: the
+        documents stay queued and the next round tries again."""
+        rows = await self._db.fetchall(
+            "SELECT r.id FROM receipts r JOIN document_choices c ON c.user_id = r.user_id "
+            "WHERE r.state = 'queued' AND c.problem IS NULL AND c.collection_id IS NOT NULL "
+            "AND (c.tag_ids != '[]' OR c.type_ids != '[]') "
+            "ORDER BY r.created_at, r.rowid LIMIT ?",
+            (MATCH_PER_ROUND,),
+        )
+        newest: dict[tuple[int, str], list[dict]] = {}
+        for row in rows:
+            if self._state.jobs.gate() is not None:
+                return
+            try:
+                await match_receipt(self._state, row["id"], newest=newest)
+            except Exception:
+                log.exception("One document could not be matched")
 
     # -- one person ---------------------------------------------------------------------------
 
