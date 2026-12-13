@@ -213,7 +213,7 @@ class Checker:
         ]
         for other in await self._db.fetchall(
             "SELECT id, value FROM drafts WHERE session_id = ? AND id != ? "
-            "AND state NOT IN ('skipped', 'saved')",
+            "AND state NOT IN ('skipped', 'saved', 'merged')",
             (row["session_id"], row["id"]),
         ):
             if other["id"] in dismissed:

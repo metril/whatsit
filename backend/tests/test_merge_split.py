@@ -215,3 +215,64 @@ async def test_retake_other_group_photo_refused(hb):
         content=jpeg(),
     )
     assert r.status_code == 422  # no such photo
+
+
+# -- review fixes -----------------------------------------------------------------------------
+
+
+async def test_merged_draft_is_never_a_duplicate(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    assert await pictures_done(hb.app, pid) == "ready"
+    keep = await _draft(hb, sid, gid, pid, name="Hammer")
+    other = await _draft(hb, sid, gid, pid, name="Hammer")
+    url, body = _merge(sid, keep, other)
+    assert (await hb.client.post(url, json=body)).status_code == 200
+    await hb.app.state.checker.check(keep)
+    shown = (await _shown(hb, sid))[keep]
+    assert shown["duplicates"] == [] and "duplicate" not in shown["checks"]
+
+
+async def test_merge_refused_while_a_moved_draft_is_saving(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    gid2 = await make_group(hb.client, sid)
+    pid2 = (await put_photo(hb.client, sid, gid2, jpeg(), seq=2)).pid
+    for p in (pid, pid2):
+        assert await pictures_done(hb.app, p) == "ready"
+    keep = await _draft(hb, sid, gid, pid, name="Hammer")
+    other = await _draft(hb, sid, gid2, pid2, name="Mallet")
+    busy = await _draft(hb, sid, gid2, pid2, name="Saw")
+    await hb.app.state.db.execute("UPDATE drafts SET state = 'saving' WHERE id = ?", (busy,))
+    url, body = _merge(sid, keep, other)
+    r = await hb.client.post(url, json=body)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "draft_locked"
+    assert (await _row(hb, busy))["group_id"] == gid2
+    assert (await _row(hb, other))["state"] == "ready"
+    assert (await _row(hb, keep))["revision"] == 1
+
+
+async def test_merge_refused_for_a_draft_that_is_not_open(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    keep = await _draft(hb, sid, gid, pid, name="Hammer")
+    other = await _draft(hb, sid, gid, pid, name="Mallet")
+    for state in ("saved", "skipped"):
+        await hb.app.state.db.execute("UPDATE drafts SET state = ? WHERE id = ?", (state, other))
+        url, body = _merge(sid, keep, other)
+        r = await hb.client.post(url, json=body)
+        assert r.status_code == 409 and r.json()["error"]["code"] == "draft_locked"
+
+
+async def test_retake_refuses_a_deleted_photo_and_itself(hb):
+    sid, gid, old, _ = await shoot_one(hb)
+    params = {"group": gid, "taken_at": "2026-12-12T10:01:00Z", "seq": 2}
+    me = new_id()
+    r = await hb.client.put(
+        f"/api/v1/sessions/{sid}/photos/{me}", params={**params, "replaces": me}, content=jpeg()
+    )
+    assert r.status_code == 422 and r.json()["error"]["code"] == "bad_replaces"
+    assert (await hb.client.delete(f"/api/v1/photos/{old}")).status_code == 204
+    r = await hb.client.put(
+        f"/api/v1/sessions/{sid}/photos/{new_id()}",
+        params={**params, "replaces": old},
+        content=jpeg(),
+    )
+    assert r.status_code == 422 and r.json()["error"]["code"] == "bad_replaces"

@@ -27,6 +27,11 @@ def _link(request: Request) -> str | None:
     return request.app.state.settings.get().homebox_url
 
 
+def _wake(request: Request) -> None:
+    if checker := getattr(request.app.state, "checker", None):
+        checker.wake()
+
+
 async def _picked(
     request: Request, user: CurrentUser, draft: DraftRow, ids: list[str]
 ) -> list[Tag]:
@@ -96,9 +101,11 @@ async def merge_drafts(sid: UUID, body: MergeIn, request: Request, user: Current
         if draft is None or draft.session_id != session.id:
             raise NOT_FOUND
         found.append((draft, pick.revision))
-    return await drafts.merge(
+    made = await drafts.merge(
         db, request.app.state.jobs, *found[0], found[1:], homebox_url=_link(request)
     )
+    _wake(request)
+    return made
 
 
 @router.post("/drafts/{did}/split", status_code=201)

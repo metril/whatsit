@@ -666,7 +666,10 @@ def _lock_check(draft_id: str, revision: int, extra: str = "", params: tuple[Any
     )
 
 
-async def _why_not_merged(db: Database, picks: list[tuple[DraftRow, int]]) -> ApiError | None:
+async def _why_not_merged(
+    db: Database, picks: list[tuple[DraftRow, int]], far: list[str]
+) -> ApiError | None:
+    marks = ", ".join("?" for _ in far)
     for draft, revision in picks:
         row = await db.fetchone(
             "SELECT state, revision FROM drafts WHERE id = ?",
@@ -684,12 +687,21 @@ async def _why_not_merged(db: Database, picks: list[tuple[DraftRow, int]]) -> Ap
             return ApiError(
                 409, "draft_locked", "Only items not yet saved to Homebox can be merged."
             )
+    busy = (
+        await db.fetchone(
+            f"SELECT 1 FROM drafts WHERE state = 'saving' AND group_id IN ({marks})", tuple(far)
+        )
+        if far
+        else None
+    )
+    if busy is not None:
+        return ApiError(409, "draft_locked", "An item with these photos is being saved. Wait.")
     return None
 
 
 async def merge(
     db: Database,
-    jobs,
+    jobs: Jobs,
     keep: DraftRow,
     keep_rev: int,
     others: list[tuple[DraftRow, int]],
@@ -713,7 +725,7 @@ async def merge(
         )
         by_id = {r["id"]: r for r in now}
         if len(by_id) != len(ids) or any(by_id[d.id]["revision"] != r for d, r in picks):
-            raise await _why_not_merged(db, picks) or CHANGED
+            raise await _why_not_merged(db, picks, []) or CHANGED
         value = json.loads(by_id[keep.id]["value"])
         checks = json.loads(by_id[keep.id]["checks"])
         for other, _ in others:
@@ -738,6 +750,11 @@ async def merge(
         marks = ", ".join("?" for _ in far)
         if far:
             statements += [
+                (  # a draft being saved is saved from its group as it was: do not move it
+                    "UPDATE drafts SET revision = NULL WHERE state = 'saving' "
+                    f"AND group_id IN ({marks})",
+                    tuple(far),
+                ),
                 (
                     "UPDATE drafts SET group_id = ?, touched_at = COALESCE(touched_at, ?), "
                     "position = position + (SELECT COALESCE(MAX(position) + 1, 0) FROM drafts "
@@ -771,7 +788,7 @@ async def merge(
         try:
             await db.execute_atomic(statements)
         except sqlite3.IntegrityError:
-            refusal = await _why_not_merged(db, picks)
+            refusal = await _why_not_merged(db, picks, far)
             if refusal is not None:
                 raise refusal from None
             continue
