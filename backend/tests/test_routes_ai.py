@@ -21,6 +21,8 @@ FORBIDDEN = (
     "whatsit.spending",
     "whatsit.recognise",
     "whatsit.drafts",
+    "whatsit.labels",
+    "whatsit.routes_labels",
 )
 
 

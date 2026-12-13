@@ -69,6 +69,18 @@ async def test_undo_deletes_unchanged_item(world):
     assert row["revision"] == before["revision"] + 1
 
 
+async def test_undo_deletes_the_label_row(world):
+    w = world
+    did = await saved(w)
+    await w.db.execute(
+        "INSERT INTO labels (id, draft_id, session_id, state, created_at) "
+        "VALUES ('l1', ?, ?, 'ready', 'now')",
+        (did, SESSION),
+    )
+    await run(w, did)
+    assert await w.db.fetchone("SELECT 1 FROM labels") is None
+
+
 async def test_undo_after_change_lists_changes(world):
     w = world
     did = await saved(w)

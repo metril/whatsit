@@ -92,4 +92,5 @@ async def undo(
     if done is None:
         raise CHANGED
     await db.execute("DELETE FROM save_steps WHERE draft_id = ?", (draft.id,))
+    await db.execute("DELETE FROM labels WHERE draft_id = ?", (draft.id,))
     return await _fresh(db, draft.id, homebox_url)

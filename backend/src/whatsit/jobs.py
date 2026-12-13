@@ -21,6 +21,7 @@ from whatsit.ai.client import finish
 from whatsit.codes import Code
 from whatsit.db import utcnow
 from whatsit.errors import ApiError
+from whatsit.labels.design import design
 from whatsit.recognise import Item, hints_for, read, tags_for
 from whatsit.recognise.correct import correct
 from whatsit.services.ai import NAMES
@@ -513,6 +514,23 @@ class Jobs:
                 raise ApiError(409, "busy", "Wait for the last correction in this photo.") from None
         self._wake.set()
 
+    async def queue_label(
+        self, draft_id: str, group_id: str, revision: int, words: str | None, person_id: int
+    ) -> None:
+        """Design the label of a saved item, now: always asked, version 0. One at a time for a
+        draft. Raises 409 `busy`."""
+        now = stamp(self._clock())
+        try:
+            await self._db.execute(
+                "INSERT INTO jobs (id, kind, group_id, version, person_id, state, asked, "
+                "attempts, run_after, photo_ids, created_at, draft_id, words, draft_rev) "
+                "VALUES (?, 'label', ?, 0, ?, 'queued', 1, 0, ?, '[]', ?, ?, ?, ?)",
+                (str(uuid4()), group_id, person_id, now, now, draft_id, words, revision),
+            )
+        except sqlite3.IntegrityError:
+            raise ApiError(409, "busy", "Wait for this label to finish.") from None
+        self._wake.set()
+
     async def _sweep(self) -> None:
         now = self._clock()
         self._next_sweep = now + SWEEP_EVERY
@@ -620,7 +638,7 @@ class Jobs:
         for _ in range(5):
             row = await self._db.fetchone(
                 "SELECT j.id FROM jobs j JOIN photo_groups g ON g.id = j.group_id "
-                "WHERE j.state = 'queued' AND j.kind IN ('recognise', 'correct') "
+                "WHERE j.state = 'queued' AND j.kind IN ('recognise', 'correct', 'label') "
                 "AND j.attempts < ? "
                 "AND (j.run_after IS NULL OR j.run_after <= ?) "
                 f"AND (j.asked = 1 OR g.created_at >= ?){' AND j.asked = 1' if asked_only else ''} "
@@ -668,6 +686,12 @@ class Jobs:
             "WHERE id = ? AND state = 'running'",
             (state, problem, stamp(self._clock()), job_id),
         )
+        if problem is not None:  # a label says why it has no design
+            await self._db.execute(
+                "UPDATE labels SET state = 'failed', problem = ? WHERE state = 'designing' "
+                "AND draft_id = (SELECT draft_id FROM jobs WHERE id = ? AND kind = 'label')",
+                (problem, job_id),
+            )
         if problem is not None:  # a correction says why it changed nothing, on its draft
             await self._db.execute(
                 "UPDATE drafts SET problem = ? WHERE state = 'ready' AND id = "
@@ -684,7 +708,26 @@ class Jobs:
             after = self._clock() + timedelta(seconds=self._wait(GLITCH_S[n - 1]))
             await self._requeue(job["id"], after=after)
 
+    async def _work_label(self, job: Any, fp: tuple) -> None:
+        try:
+            outcome, problem = await design(self._state, job)
+        except AiError as exc:
+            await self._failed_call(job, exc, fp)
+            return
+        except Paused as stop:
+            await self._paused(job, stop, fp)
+            return
+        await self._end(job["id"], outcome, problem)
+        self._glitches.pop(job["id"], None)
+        if outcome != "superseded":
+            self._contact(rejected=False)
+            if self._gate and self._gate.reason == "limit":
+                self._gate = None  # a call settled: money may be free again
+
     async def _work(self, job: Any, fp: tuple) -> None:
+        if job["kind"] == "label":
+            await self._work_label(job, fp)
+            return
         db, state = self._db, self._state
         group = await find_group(db, job["group_id"])
         session = await find_session(db, group.session_id) if group else None

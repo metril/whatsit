@@ -46,6 +46,8 @@ SENDS = [
     "Barcode numbers, only if you leave the lookup switched on in Settings: Homebox asks public "
     "product databases about them.",
     "When you correct an item: your words and the item as it stands now, as text.",
+    "When making labels: each saved item's name, description, maker, model, size and quantity, "
+    "as text.",
     "Nothing else: no place names, collection name, names of people in Whatsit, Homebox ids "
     "or Homebox keys.",
 ]

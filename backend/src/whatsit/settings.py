@@ -25,6 +25,7 @@ class SettingsValues:
     paperless_url: str | None = None
     labelmaker_url: str | None = None
     labelmaker_key: str | None = _secret()
+    label_tape: dict = field(default_factory=lambda: {"width_mm": 12.0, "family": "tze"})
     ai_provider: str | None = None
     ai_model: str | None = None
     monthly_limit_usd: float | None = None
