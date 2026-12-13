@@ -319,6 +319,21 @@ export interface Scan {
   item: ItemHit | null;
 }
 
+export interface FoundItem {
+  id: string;
+  name: string;
+  /** Top down; empty when Homebox can't say where it is. */
+  place: string[];
+  reason: string;
+  likely: boolean;
+  url: string | null;
+}
+export interface Found {
+  state: "found" | "not_found" | "nothing";
+  looked_for: string;
+  results: FoundItem[];
+}
+
 export type TapeFamily = "tze" | "hse_2_1" | "hse_3_1";
 export interface Tape {
   width_mm: number;

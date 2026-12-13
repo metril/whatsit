@@ -15,6 +15,12 @@ import { Wordmark } from "./Film.tsx";
 
 const icon = {
   home: <path d="M4 11.5 12 5l8 6.5V20h-5v-5H9v5H4z" />,
+  search: (
+    <>
+      <circle cx="10.500" cy="10.500" r="6" />
+      <path d="m15 15 5 5" />
+    </>
+  ),
   doc: <path d="M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5" />,
   link: <path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.700l1-1" />,
   gear: (
@@ -79,6 +85,7 @@ export function Shell({ user }: { user: User }) {
         <Wordmark />
         <nav className="nav" aria-label="Main">
           <Item to="/" label="Home" glyph="home" />
+          <Item to="/find" label="Find" glyph="search" />
           <Item to="/documents" label="Documents" glyph="doc" count={ready} />
           <Item to="/connections" label="Connections" glyph="link" />
           {user.is_admin && <Item to="/settings" label="Settings" glyph="gear" />}
