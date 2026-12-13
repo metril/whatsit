@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, docThumbUrl } from "../api/client.ts";
-import { useReceipt } from "../api/query.ts";
+import { useAiStatus, useReceipt } from "../api/query.ts";
 import type { DocReceipt } from "../api/types.ts";
 import { newId } from "../capture/outbox.ts";
 import { Button } from "../components/Button.tsx";
@@ -35,6 +35,7 @@ export function Receipt() {
   const [asking, setAsking] = useState(false);
   const request = useRef<string | null>(null); // one per press, kept until it works
   const r = q.data;
+  const paused = useAiStatus().data?.paused;
 
   const put = (made: DocReceipt) => {
     client.setQueryData(["document", receiptId], made);
@@ -93,6 +94,7 @@ export function Receipt() {
           </div>
           <div className="receipt-main stack">
             {working && <Notice>{working}</Notice>}
+            {r.state === "queued" && paused && <Notice>{paused.message}</Notice>}
             {r.state === "saved" && <Notice tone="ok">Saved to Homebox.</Notice>}
             {r.state === "dismissed" && <Notice>You said this isn't for any item.</Notice>}
             {r.problem && <Notice tone={r.state === "failed" ? "error" : "info"}>{r.problem}</Notice>}

@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, docThumbUrl } from "../api/client.ts";
-import { useConnections, useDocChoices, useReceipts } from "../api/query.ts";
+import { useAiStatus, useConnections, useDocChoices, useReceipts } from "../api/query.ts";
 import type { DocState, DocSummary } from "../api/types.ts";
 import { Button } from "../components/Button.tsx";
 import { Notice } from "../components/Notice.tsx";
@@ -27,7 +27,8 @@ function Card({ r }: { r: DocSummary }) {
         <h2 className="doc-title"><Link to={`/documents/${r.id}`}>{r.title}</Link></h2>
         {meta && <p className="muted">{meta}</p>}
         <p>{r.matched} of {r.total} {r.total === 1 ? "line" : "lines"} matched</p>
-        {STATE[r.state] && <p><span className={r.state === "failed" ? "tag tag-bad" : "tag"}>{STATE[r.state]}</span></p>}
+        {r.problem && <p>{r.problem}</p>}
+        {STATE[r.state] && <p><span className="tag">{STATE[r.state]}</span></p>}
       </div>
     </li>
   );
@@ -41,9 +42,10 @@ export function Documents() {
   const choices = useDocChoices(connected);
   const list = useReceipts();
   const check = useAction();
+  const paused = useAiStatus().data?.paused;
 
   const off = choices.data && (!choices.data.collection_id || (choices.data.tag_ids.length === 0 && choices.data.type_ids.length === 0));
-  const receipts = (list.data?.receipts ?? []).filter((r) => r.state !== "dismissed");
+  const receipts = list.data?.receipts ?? [];
 
   async function checkNow() {
     if (check.state.status === "busy") return;
@@ -76,10 +78,11 @@ export function Documents() {
       </div>
       {top}
       {active && choices.data?.unreachable && <Notice>Paperless can't be reached just now. Documents already found are shown below.</Notice>}
+      {paused && receipts.some((r) => r.state === "queued") && <Notice>{paused.message}</Notice>}
       {check.state.status === "error" && <Notice tone="error">{check.state.message}</Notice>}
-      {list.data?.problem && <Notice tone="error">{list.data.problem}</Notice>}
+      {list.data?.problem && !paperless?.needs_reconnect && <Notice tone="error">{list.data.problem}</Notice>}
       {list.isError && <Problem error={list.error} onRetry={() => void list.refetch()} />}
-      {!list.data && !list.isError && <div className="skeleton" role="status" aria-label="Loading"><div className="bar lg" /><div className="bar" /></div>}
+      {!list.data && !list.isError && !top && <div className="skeleton" role="status" aria-label="Loading"><div className="bar lg" /><div className="bar" /></div>}
       {list.data && receipts.length === 0 && active && <p className="muted">Nothing to look at yet. New documents show up here after a check.</p>}
       {receipts.length > 0 && (
         <ul className="doc-list" aria-label="Documents">

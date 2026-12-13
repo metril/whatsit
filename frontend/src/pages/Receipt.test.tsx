@@ -100,11 +100,31 @@ describe("a receipt", () => {
     expect(await screen.findByRole("heading", { name: "Documents" })).toBeInTheDocument();
   });
 
-  it("shows why a receipt is waiting or failed", async () => {
-    fakeDocs([receipt({ state: "failed", problem: "The AI spending limit is reached.", lines: [] })]);
+  it("a queued receipt says why when AI is paused", async () => {
+    const b = fakeBackend();
+    b.aiStatus = { ...b.aiStatus, on: false, paused: { reason: "limit", message: "The monthly AI limit is reached." } };
+    fakeDocs([receipt({ state: "queued", lines: [] })]);
     open();
-    expect(await screen.findByText("The AI spending limit is reached.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Approve receipt" })).not.toBeInTheDocument();
+    expect(await screen.findByText("The monthly AI limit is reached.")).toBeInTheDocument();
+  });
+
+  it("a stale change shows the refusal and reads the receipt again", async () => {
+    const f = fakeDocs([receipt({ lines: [line(1, { proposals: [{ ...date, current: "2026-01-01" }] })] })]);
+    f.lineFails = { status: 409, code: "stale", message: "This receipt changed. Reload and try again." };
+    open();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("checkbox", { name: /Replace/ }));
+    expect(await screen.findByText("This receipt changed. Reload and try again.")).toBeInTheDocument();
+    f.lineFails = null;
+    expect(screen.getByRole("checkbox", { name: /Replace/ })).not.toBeChecked();
+  });
+
+  it("focus returns to the item button when the picker closes", async () => {
+    fakeDocs([receipt()]);
+    open();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Change item" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Change item" })).toHaveFocus());
   });
 });

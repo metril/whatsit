@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { api } from "../api/client.ts";
 import type { DocField, DocLine } from "../api/types.ts";
 import { FIELD_NAMES } from "../lib/docFields.ts";
@@ -27,6 +27,12 @@ export function ReceiptLine({
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const id = useId();
+  const opener = useRef<HTMLDivElement>(null);
+  const close = () => {
+    setPicking(false);
+    // The picker is gone: put focus back where it came from.
+    requestAnimationFrame(() => opener.current?.querySelector("button")?.focus());
+  };
   const replacing = line.proposals.filter((p) => p.replace).map((p) => p.field);
 
   async function change(itemId: string | null, replace: DocField[]) {
@@ -34,7 +40,7 @@ export function ReceiptLine({
     setProblem(null);
     try {
       await onChange(itemId, replace);
-      setPicking(false);
+      if (picking) close();
     } catch (e) {
       setProblem(e instanceof Error ? e.message : "That didn't work. Try again.");
     }
@@ -48,7 +54,7 @@ export function ReceiptLine({
         <p className="rline-text">{line.text}</p>
         {price && <p className="rline-price">{price}</p>}
       </div>
-      <div className="rline-item">
+      <div className="rline-item" ref={opener}>
         {line.item ? <p className="rline-name">{line.item.name}</p> : <p className="muted">No item</p>}
         {editable && !picking && (
           <Button busy={busy} onClick={() => setPicking(true)}>{line.item ? "Change item" : "Choose an item"}</Button>
@@ -59,7 +65,7 @@ export function ReceiptLine({
         <ItemPicker
           search={(q, signal) => api.receiptItems(receiptId, q, signal)}
           onPick={(item) => change(item.id, [])}
-          onClose={() => setPicking(false)}
+          onClose={close}
         />
       )}
       {line.reason && <p className="muted rline-reason">{line.reason}</p>}
@@ -78,6 +84,7 @@ export function ReceiptLine({
                         id={`${id}-${i}`}
                         type="checkbox"
                         checked={p.replace}
+                        disabled={busy}
                         aria-label={`Replace ${FIELD_NAMES[p.field].toLowerCase()}`}
                         onChange={(e) => void change(line.item!.id, e.target.checked ? [...replacing, p.field] : replacing.filter((f) => f !== p.field))}
                       />

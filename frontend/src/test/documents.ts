@@ -65,11 +65,12 @@ export interface FakeDocs {
   approveFails: { status: number; code: string; message: string }[];
   checkFails: { status: number; code: string; message: string } | null;
   listFails: boolean;
+  lineFails: { status: number; code: string; message: string } | null;
 }
 
 /** An in-memory stand-in for /documents. */
 export function fakeDocs(rs: DocReceipt[] = []): FakeDocs {
-  const f: FakeDocs = { choices: choices(), receipts: rs, checking: false, items: [], calls: [], approveFails: [], checkFails: null, listFails: false };
+  const f: FakeDocs = { choices: choices(), receipts: rs, checking: false, items: [], calls: [], approveFails: [], checkFails: null, listFails: false, lineFails: null };
   const base = "/api/v1/documents";
   const note = async (request: Request, path: string) => {
     const text = await request.clone().text();
@@ -107,6 +108,7 @@ export function fakeDocs(rs: DocReceipt[] = []): FakeDocs {
     }),
     http.put(`${base}/:rid/lines/:lnid`, async ({ request, params }) => {
       await note(request, `line ${String(params.lnid)}`);
+      if (f.lineFails) return err(f.lineFails);
       const body = f.calls.at(-1)!.body as { revision: number; item_id: string | null; replace: string[] };
       const r = find(params.rid);
       const l = r.lines.find((x) => x.id === params.lnid)!;

@@ -72,4 +72,14 @@ describe("the documents page", () => {
     expect(await screen.findByText(/Paperless can't be reached just now/)).toBeInTheDocument();
     expect(within(screen.getByRole("main")).getByRole("link", { name: "Hardware store" })).toBeInTheDocument();
   });
+
+  it("queued receipts say why AI is paused, and failed ones show their problem", async () => {
+    const b = fakeBackend();
+    b.connections.paperless = { server_configured: true, connected: true, account: "ada", needs_reconnect: false };
+    b.aiStatus = { ...b.aiStatus, on: true, paused: { reason: "limit", message: "The monthly AI limit is reached." } };
+    fakeDocs([receipt({ state: "queued", lines: [] }), receipt({ id: "r2", title: "Bad one", state: "failed", problem: "Homebox didn't answer.", lines: [] })]);
+    renderApp("/documents");
+    expect(await screen.findByText("The monthly AI limit is reached.")).toBeInTheDocument();
+    expect(screen.getByText("Homebox didn't answer.")).toBeInTheDocument();
+  });
 });
