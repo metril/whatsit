@@ -82,7 +82,10 @@ function Card({
       if (e instanceof ApiError && e.code === "item_changed") setAsk((e.changes ?? []).map((c) => (typeof c === "string" ? { field: c, saved: undefined, now: undefined } : c)));
       else {
         setProblem(e instanceof Error ? e.message : "That didn't work. Try again.");
-        if (e instanceof ApiError && e.status === 409) onStale();
+        if (e instanceof ApiError && e.status === 409) {
+          request.current = null;
+          onStale();
+        }
         else if (e instanceof ApiError && e.status !== 0) {
           // The server answered and let the item go with a new revision: ask afresh, keep the ticks.
           request.current = null;
@@ -213,11 +216,53 @@ export function TidyRun({ admin = false }: { admin?: boolean }) {
   const reads = useQueries({
     queries: ready.map((i) => ({ queryKey: ["tidy-item", tidyId, i.id, i.revision], queryFn: () => api.tidyItem(tidyId, i.id) })),
   });
+  // Items reread after a server error: once the new read arrives, ticks that no longer hold are dropped.
+  const afterError = useRef<Record<string, number>>({});
+  const [cleared, setCleared] = useState<string | null>(null);
   const fresh = new Map<string, TidyItem>();
   ready.forEach((i, n) => {
     const d = reads[n]?.data;
     if (d) fresh.set(i.id, d);
   });
+  const arrived = ready.map((i) => (fresh.get(i.id)?.revision ?? 0) > (afterError.current[i.id] ?? Infinity)).join();
+  useEffect(() => {
+    const gone: Record<string, Ticks> = {};
+    let changedN = 0;
+    let goneN = 0;
+    for (const i of ready) {
+      const f = fresh.get(i.id);
+      const was = afterError.current[i.id];
+      if (!f || was === undefined || f.revision <= was) continue;
+      delete afterError.current[i.id];
+      const had = ticks[key(i)];
+      if (!had) continue;
+      const next: Ticks = { fields: [], tags: [], place: false };
+      for (const field of had.fields) {
+        const s = f.suggestions.find((x) => x.field === field);
+        if (!s) goneN++;
+        else if (s.changed) changedN++;
+        else next.fields.push(field);
+      }
+      for (const name of had.tags) {
+        if (f.tags.some((t) => t.name === name)) next.tags.push(name);
+        else goneN++;
+      }
+      if (had.place) {
+        if (!f.place) goneN++;
+        else if (f.place.changed) changedN++;
+        else next.place = true;
+      }
+      gone[key(i)] = next;
+    }
+    if (Object.keys(gone).length === 0) return;
+    setTicks((old) => ({ ...old, ...gone }));
+    const total = changedN + goneN;
+    if (total > 0) {
+      const why = [changedN && `${changedN === total ? "" : `${changedN} `}changed in Homebox`, goneN && `${goneN === total ? "" : `${goneN} `}no longer suggested`].filter(Boolean).join(", ");
+      setCleared(`${total} ${total === 1 ? "tick" : "ticks"} cleared: ${why}.`);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [arrived]);
   const failedRead = reads.find((r) => r.isError)?.error;
 
   const phase = !q.data ? "loading" : waiting.length > 0 ? "working" : ready.length > 0 ? "ready" : "done";
@@ -237,6 +282,7 @@ export function TidyRun({ admin = false }: { admin?: boolean }) {
     void client.invalidateQueries({ queryKey: ["tidies"] });
   };
   const reread = (i: TidyItem) => {
+    afterError.current[i.id] = i.revision;
     void client.invalidateQueries({ queryKey: ["tidy", tidyId] });
     void client.invalidateQueries({ queryKey: ["tidy-item", tidyId, i.id] });
   };
@@ -287,7 +333,7 @@ export function TidyRun({ admin = false }: { admin?: boolean }) {
           {ready.length > 0 && (
             <div className="tidy-bar">
               <Button variant="primary" unavailable={off || fresh.size === 0} onClick={tickSure}>Tick all sure</Button>
-              <p role="status" aria-label="Ticked">{count} {count === 1 ? "item" : "items"} with something ticked</p>
+              <p role="status" aria-label="Ticked">{count} {count === 1 ? "item" : "items"} with something ticked{cleared && ` ${cleared}`}</p>
             </div>
           )}
           <ul className="tidy-cards">

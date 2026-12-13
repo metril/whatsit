@@ -12,13 +12,26 @@ const CAP = 25;
 type Scope = "all" | "place" | "search";
 
 /** Choose what to tidy: all of a collection, a place, or a search. The worst items come first and are ticked. */
-export function TidyPicker({ collectionId, offline, paused, onStarted }: { collectionId: string; offline: boolean; paused: boolean; onStarted: (t: Tidy) => void }) {
+export function TidyPicker({
+  collectionId,
+  offline,
+  paused,
+  onStarted,
+}: {
+  collectionId: string;
+  offline: boolean;
+  paused: boolean;
+  onStarted: (t: Tidy) => void;
+}) {
   const [scope, setScope] = useState<Scope>("all");
   const [place, setPlace] = useState<PickedPlace | null>(null);
   const [inside, setInside] = useState(true);
   const [q, setQ] = useState("");
   const [asking, setAsking] = useState(false);
-  const [shown, setShown] = useState<{ items: Candidate[]; total: number } | null>(null);
+  const [shown, setShown] = useState<{
+    items: Candidate[];
+    total: number;
+  } | null>(null);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [photos, setPhotos] = useState(false);
   const [places, setPlaces] = useState(false);
@@ -34,8 +47,15 @@ export function TidyPicker({ collectionId, offline, paused, onStarted }: { colle
     return () => clearTimeout(t);
   }, [shown]);
 
-  const body = { place_id: scope === "place" ? (place?.id ?? null) : null, inside, q: scope === "search" ? q.trim() || null : null };
-  const ready = scope === "all" || (scope === "place" && !!place) || (scope === "search" && q.trim() !== "");
+  const body = {
+    place_id: scope === "place" ? (place?.id ?? null) : null,
+    inside,
+    q: scope === "search" ? q.trim() || null : null,
+  };
+  const ready =
+    scope === "all" ||
+    (scope === "place" && !!place) ||
+    (scope === "search" && q.trim() !== "");
   async function show() {
     if (offline || !ready) return;
     const done = await look.run(() => api.tidyPreview(collectionId, body));
@@ -45,8 +65,11 @@ export function TidyPicker({ collectionId, offline, paused, onStarted }: { colle
   }
   async function go() {
     if (offline || paused || ticked.size === 0) return;
-    const ids = shown?.items.filter((c) => ticked.has(c.id)).map((c) => c.id) ?? [];
-    const done = await start.run(() => api.startTidy(collectionId, { item_ids: ids, photos, places }));
+    const ids =
+      shown?.items.filter((c) => ticked.has(c.id)).map((c) => c.id) ?? [];
+    const done = await start.run(() =>
+      api.startTidy(collectionId, { item_ids: ids, photos, places }),
+    );
     if (done) onStarted(done.value);
   }
   function flip(id: string, on: boolean) {
@@ -70,7 +93,12 @@ export function TidyPicker({ collectionId, offline, paused, onStarted }: { colle
           ] as const
         ).map(([v, text]) => (
           <label key={v} className="tidy-radio">
-            <input type="radio" name="tidy-scope" checked={scope === v} onChange={() => (setScope(v), forget())} />
+            <input
+              type="radio"
+              name="tidy-scope"
+              checked={scope === v}
+              onChange={() => (setScope(v), forget())}
+            />
             {text}
           </label>
         ))}
@@ -78,11 +106,18 @@ export function TidyPicker({ collectionId, offline, paused, onStarted }: { colle
       {scope === "place" && (
         <div className="tidy-where">
           <div className="row">
-            <Button unavailable={offline} onClick={() => setAsking(true)}>Choose a place</Button>
+            <Button unavailable={offline} onClick={() => setAsking(true)}>
+              Choose a place
+            </Button>
             <span>{place ? place.path.join(" › ") : "No place chosen."}</span>
           </div>
           <label className="tidy-check">
-            <input type="checkbox" checked={inside} disabled={offline} onChange={(e) => (setInside(e.target.checked), forget())} />
+            <input
+              type="checkbox"
+              checked={inside}
+              disabled={offline}
+              onChange={(e) => (setInside(e.target.checked), forget())}
+            />
             Include places inside
           </label>
         </div>
@@ -90,7 +125,14 @@ export function TidyPicker({ collectionId, offline, paused, onStarted }: { colle
       {scope === "search" && (
         <div className="field">
           <label htmlFor="tidy-q">Search</label>
-          <input id="tidy-q" type="search" value={q} disabled={offline} maxLength={200} onChange={(e) => (setQ(e.target.value), forget())} />
+          <input
+            id="tidy-q"
+            type="search"
+            value={q}
+            disabled={offline}
+            maxLength={200}
+            onChange={(e) => (setQ(e.target.value), forget())}
+          />
         </div>
       )}
       {asking && (
@@ -102,30 +144,58 @@ export function TidyPicker({ collectionId, offline, paused, onStarted }: { colle
         />
       )}
       <div className="row">
-        <Button busy={look.state.status === "busy"} unavailable={offline || !ready} onClick={() => void show()}>Show items</Button>
+        <Button
+          busy={look.state.status === "busy"}
+          unavailable={offline || !ready}
+          onClick={() => void show()}
+        >
+          Show items
+        </Button>
       </div>
-      {look.state.status === "error" && <Notice tone="error">{look.state.message}</Notice>}
+      {look.state.status === "error" && (
+        <Notice tone="error">{look.state.message}</Notice>
+      )}
 
       {shown && (
         <section className="tidy-items" aria-label="Items">
-          <h2 ref={head} tabIndex={-1}>Items to tidy</h2>
+          <h2 ref={head} tabIndex={-1}>
+            Items to tidy
+          </h2>
           {shown.items.length === 0 ? (
             <Notice>Nothing to tidy here.</Notice>
           ) : (
             <>
-              <p className="state" role="status">{ticked.size} of {CAP} chosen</p>
-              {shown.total > shown.items.length && <p className="muted">{shown.total} match. The {shown.items.length} that need it most are listed.</p>}
+              <p className="state" role="status">
+                {ticked.size} of {CAP} chosen
+              </p>
+              {shown.total > shown.items.length && (
+                <p className="muted">
+                  {shown.total} match. The {shown.items.length} that need it
+                  most are listed.
+                </p>
+              )}
               <ul className="tidy-list">
                 {shown.items.map((c) => {
                   const on = ticked.has(c.id);
                   return (
                     <li key={c.id}>
                       <label className="tidy-pick">
-                        <input type="checkbox" checked={on} disabled={offline || (!on && ticked.size >= CAP)} onChange={(e) => flip(c.id, e.target.checked)} />
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          disabled={offline || (!on && ticked.size >= CAP)}
+                          onChange={(e) => flip(c.id, e.target.checked)}
+                        />
                         <span className="tidy-pick-text">
                           <strong>{c.name}</strong>{" "}
-                          {c.place.length > 0 && <span className="muted">{c.place.join(" › ")}</span>}{" "}
-                          {c.reasons.length > 0 && <span className="tidy-why">{c.reasons.join(" · ")}</span>}
+                          {c.place.length > 0 && (
+                            <span className="muted">{c.place.join(" › ")}</span>
+                          )}{" "}
+                          {c.reasons.length > 0 && (
+                            <span className="tidy-why">
+                              {c.reasons.join(" · ")}
+                            </span>
+                          )}
                         </span>
                       </label>
                     </li>
@@ -137,20 +207,37 @@ export function TidyPicker({ collectionId, offline, paused, onStarted }: { colle
         </section>
       )}
       <div className="tidy-options">
-          <label className="tidy-check">
-            <input type="checkbox" checked={photos} onChange={(e) => setPhotos(e.target.checked)} />
-            Look at photos too (costs more)
-          </label>
-          <label className="tidy-check">
-            <input type="checkbox" checked={places} onChange={(e) => setPlaces(e.target.checked)} />
-            Suggest places
-          </label>
+        <label className="tidy-check">
+          <input
+            type="checkbox"
+            checked={photos}
+            onChange={(e) => setPhotos(e.target.checked)}
+          />
+          Look at photos too (costs more)
+        </label>
+        <label className="tidy-check">
+          <input
+            type="checkbox"
+            checked={places}
+            onChange={(e) => setPlaces(e.target.checked)}
+          />
+          Suggest places
+        </label>
       </div>
       <div className="row">
-        <Button variant="primary" busy={start.state.status === "busy"} unavailable={offline || paused || ticked.size === 0} onClick={() => void go()}>Suggest</Button>
+        <Button
+          variant="primary"
+          busy={start.state.status === "busy"}
+          unavailable={offline || paused || ticked.size === 0}
+          onClick={() => void go()}
+        >
+          Suggest
+        </Button>
         <WhatsSent />
       </div>
-      {start.state.status === "error" && <Notice tone="error">{start.state.message}</Notice>}
+      {start.state.status === "error" && (
+        <Notice tone="error">{start.state.message}</Notice>
+      )}
     </div>
   );
 }

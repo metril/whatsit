@@ -108,6 +108,27 @@ describe("the tidy run", () => {
     expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
   });
 
+  it("after a server error, ticks for what changed or went are dropped and said", async () => {
+    const f = fakeTidy();
+    f.approveFails = [{ status: 500, code: "server_error", message: "Homebox hiccup." }];
+    const user = userEvent.setup();
+    open();
+    await user.click(await box(/Description/));
+    await user.click(screen.getByRole("checkbox", { name: /tools/ }));
+    await user.click(screen.getByRole("checkbox", { name: /red things/ }));
+    // meanwhile: the description changed in Homebox and the "tools" tag is no longer suggested
+    f.tidy.items[0].suggestions[0].changed = true;
+    f.tidy.items[0].tags = f.tidy.items[0].tags.filter((t) => t.name !== "tools");
+    await user.click(screen.getByRole("button", { name: "Save ticked" }));
+    await screen.findByText("Homebox hiccup.");
+    await waitFor(() => expect(screen.getByRole("status", { name: "Ticked" })).toHaveTextContent("2 ticks cleared: 1 changed in Homebox, 1 no longer suggested."));
+    expect(screen.getByRole("checkbox", { name: /Description/ })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /red things/ })).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Save ticked" }));
+    await waitFor(() => expect(f.calls.filter((c) => c.path === "approve")).toHaveLength(2));
+    expect(f.calls.filter((c) => c.path === "approve")[1].body).toMatchObject({ fields: [], tags: ["red things"] });
+  });
+
   it("save needs something ticked", async () => {
     const f = fakeTidy();
     const user = userEvent.setup();
