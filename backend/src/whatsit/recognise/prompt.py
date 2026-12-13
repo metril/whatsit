@@ -52,6 +52,9 @@ SENDS = [
     "name, maker, model and serial of the items it might cover.",
     "When you use Find: that photo, made smaller, and the name, maker, model and description of "
     "the items it might be.",
+    "When you tidy items: each item's name, description, maker, model, notes and tag names; "
+    "your place names only if you ask for places; its main photo, made smaller, only if you ask "
+    "for photos.",
     "Nothing else: no place names, collection name, names of people in Whatsit, Homebox ids "
     "or Homebox keys.",
 ]
