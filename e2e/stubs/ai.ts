@@ -5,6 +5,15 @@ import type { Stub } from "./listen.ts";
 /** In "answer", a request with two or more pictures holds two kinds of thing; one with a single picture, one. */
 export type AiMode = "answer" | "several" | "nothing" | "hang" | "http500" | "limited" | "notjson" | "refusal" | "hostile";
 
+/** The label the stub designs: an ID tag unless the person says to drop the ID, then a name and QR label. */
+function labelAnswer(text: string): Record<string, unknown> {
+  const offered = /Kinds offered: ([a-z_, ]+)\./.exec(text)?.[1] ?? "";
+  const dropped = /drop the ID/i.test(text.slice(text.indexOf("The person's words")));
+  const kind = dropped || !offered.includes("id_tag") ? "name_qr" : "id_tag";
+  const name = /\\"name\\": ?\\"(.*?)\\"/.exec(text)?.[1] ?? "Item";
+  return { kind, name, line: "", show_place: true, show_qr: true, bold: false };
+}
+
 export interface Recorded {
   method: string;
   path: string;
@@ -69,7 +78,10 @@ export async function startAi(): Promise<AiStub> {
   let calls = 0;
   let size: [number, number] | null = null; // the first picture of the request being answered, in pixels
   const box = (): number[] => (api.boxShare && size ? [api.boxShare[0] * size[0], api.boxShare[1] * size[1], api.boxShare[2] * size[0], api.boxShare[3] * size[1]].map(Math.round) : [6, 5, 60, 50]);
+  const labels = new WeakMap<ServerResponse, string>(); // requests to design a label, by the text asked
   const answer = (res: ServerResponse, mode: AiMode, n: number, pictures = 1, words: string | null = null) => {
+    const label = labels.get(res);
+    if (label !== undefined && mode === "answer") return json(res, 200, chat(JSON.stringify(labelAnswer(label))));
     // A correction: the person's words come back as the name, so that a test can tell the reading was told.
     if (mode === "answer" && words !== null) return json(res, 200, chat(JSON.stringify({ items: [found(`Corrected: ${words}`, { box: box() })] })));
     if (mode === "answer" && pictures > 1) mode = "several";
@@ -119,6 +131,7 @@ export async function startAi(): Promise<AiStub> {
     if (url.pathname === "/v1/models") return json(res, 200, { data: [{ id: "stub-vision" }] });
     if (url.pathname !== "/v1/chat/completions") return json(res, 404, { error: { message: "no such route" } });
     const n = ++calls;
+    if (text.includes("You design one small label")) labels.set(res, text);
     if (api.mode === "hang") {
       waiting.push(res);
       res.on("close", () => waiting.splice(0, waiting.length, ...waiting.filter((w) => w !== res)));
