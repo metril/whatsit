@@ -201,7 +201,7 @@ function Card({
         <p className="state">
           {WAITING[item.state] ?? (item.state === "undone" ? "Undone." : item.state === "dismissed" ? "Set aside for now." : item.state === "none" ? "Nothing to suggest." : item.state === "failed" ? "Couldn't be looked at." : item.state === "gone" ? "No longer in Homebox." : "")}
         </p>
-        {again && !chat && <div className="row"><Button busy={busy} unavailable={off} onClick={() => void act(() => api.tidyAgain(tid, item.id, item.revision))}>Suggest again</Button></div>}
+        {again && !chat && !item.reached && <div className="row"><Button busy={busy} unavailable={off} onClick={() => void act(() => api.tidyAgain(tid, item.id, item.revision))}>Suggest again</Button></div>}
       </>
     );
   };

@@ -720,8 +720,33 @@ async def test_again_refuses_a_reached_row(hb, monkeypatch):
     assert got["before"] == before and got["state"] == "ready"
 
 
-async def test_again_drops_a_stale_intent(hb, monkeypatch):
+async def test_dismissing_or_asking_again_keeps_a_reached_rows_record(hb, monkeypatch):
     item, tid, iid = await reached_row(hb, monkeypatch)
+    before = (await row(hb, iid))["before"]
+    rev = await revision(hb, iid)
+    d = await hb.client.post(item_url(tid, iid, "/dismiss"), json={"revision": rev})
+    assert d.status_code == 409 and d.json()["error"]["code"] == "reached"
+    # a row set aside before the rule, with its record: again refuses, and it shows as reached
+    await hb.app.state.db.execute("UPDATE tidy_items SET state = 'dismissed' WHERE id = ?", (iid,))
+    rev = await revision(hb, iid)
+    a = await hb.client.post(item_url(tid, iid, "/again"), json={"revision": rev})
+    assert a.status_code == 409 and a.json()["error"]["code"] == "reached"
+    assert (await row(hb, iid))["before"] == before
+    shown = (await hb.client.get(item_url(tid, iid))).json()
+    assert shown["state"] == "dismissed" and shown["reached"]
+
+
+async def test_again_after_a_failed_save_that_never_landed_still_works(hb, monkeypatch):
+    from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
+
+    item = put(hb, "IMG_1")
+    tid, iid = await make(hb, item, fields={"name": NAME})
+
+    async def down(self, item_id, current, changes):
+        raise HomeboxUnavailable("down")
+
+    monkeypatch.setattr(HomeboxClient, "update_item", down)
+    assert (await approve(hb, tid, iid, fields=["name"])).status_code == 503
     d = await hb.client.post(
         item_url(tid, iid, "/dismiss"), json={"revision": await revision(hb, iid)}
     )
@@ -729,8 +754,7 @@ async def test_again_drops_a_stale_intent(hb, monkeypatch):
     a = await hb.client.post(
         item_url(tid, iid, "/again"), json={"revision": await revision(hb, iid)}
     )
-    assert a.status_code == 200
-    assert (await row(hb, iid))["before"] is None
+    assert a.status_code == 200 and (await row(hb, iid))["before"] is None
 
 
 async def test_save_failing_after_chat_deleted_dismisses(hb, monkeypatch):

@@ -120,6 +120,8 @@ def _shown(state: Any, row: Any, item: dict | None, tree: list | None) -> TidyIt
         saved_at=row["saved_at"],
         applied=json.loads(row["applied"]) if row["applied"] else [],
     )
+    if row["state"] == "dismissed" and (meant := intended_of(row)):  # set aside, record kept
+        head["reached"] = item is not None and not unmatched(item, meant)
     if row["state"] not in REVIEWED or not row["result"]:
         return TidyItem(**head)
     result = json.loads(row["result"])
@@ -204,13 +206,14 @@ async def item_view(state: Any, user: User, tid: str, iid: str, *, fresh: bool) 
     which empty fields a suggestion fills, and to give place paths."""
     tidy, row = await _own_item(state.db, user, tid, iid)
     item, tree = None, None
-    if fresh and row["state"] in REVIEWED and row["result"]:
+    keeps_intent = row["state"] == "dismissed" and intended_of(row) is not None
+    if fresh and ((row["state"] in REVIEWED and row["result"]) or keeps_intent):
         cid = tidy["collection_id"]
         try:
             await state.memberships.require(user, cid)
             client = await state.memberships.client(user, cid)
             item = await client.item(row["item_id"])
-            if json.loads(row["result"]).get("place"):
+            if row["result"] and json.loads(row["result"]).get("place"):
                 tree = await client.places()
         except HomeboxNotFound:
             item = tree = None  # gone: the stored suggestions still show
@@ -245,7 +248,7 @@ async def again(state: Any, user: User, tid: str, iid: str, revision: int) -> Ti
     if tidy["origin"] == "chat":
         raise NOT_AGAIN  # the Tidier would replace what chat proposed with sure suggestions
     if (await item_view(state, user, tid, iid, fresh=True)).reached:
-        raise REACHED  # its record is all that says it may be in Homebox
+        raise REACHED  # its record is all that says it may be in Homebox, ready or set aside
     try:
         await _bump(
             state.db, iid, revision, ("ready", "none", "failed", "dismissed"),
@@ -264,6 +267,8 @@ async def dismiss(state: Any, user: User, tid: str, iid: str, revision: int) -> 
     """Put an item aside. Saying so twice changes nothing."""
     _, row = await _own_item(state.db, user, tid, iid)
     if row["state"] != "dismissed":
+        if (await item_view(state, user, tid, iid, fresh=True)).reached:
+            raise REACHED  # set aside, it could no longer be marked as saved
         await _bump(state.db, iid, revision, ("queued", "ready", "none", "failed"),
                     "state = 'dismissed'")  # fmt: skip
         await _touch(state.db, tid)
