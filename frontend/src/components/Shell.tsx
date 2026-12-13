@@ -12,8 +12,7 @@ import { Dialog } from "./Dialog.tsx";
 import { OutboxBar } from "./OutboxBar.tsx";
 import { Notice } from "./Notice.tsx";
 import { Wordmark } from "./Film.tsx";
-import { useChosenCollection } from "../lib/useChosenCollection.ts";
-import { TIDY_KEY } from "../pages/Tidy.tsx";
+import { TIDY_KEY, useChosenCollection } from "../lib/useChosenCollection.ts";
 
 const icon = {
   home: <path d="M4 11.5 12 5l8 6.5V20h-5v-5H9v5H4z" />,

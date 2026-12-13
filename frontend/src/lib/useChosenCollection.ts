@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { useCollections } from "../api/query.ts";
 
+export const TIDY_KEY = "whatsit.tidyCollection";
+
 const read = (key: string) => {
   try {
     return localStorage.getItem(key);

@@ -41,7 +41,7 @@ export const tidy = (items: TidyItem[] = [tidyItem(1)], over: Partial<Tidy> = {}
   collection_id: CID,
   photos: false,
   places: true,
-  created_at: "2026-12-10T10:00:00Z",
+  created_at: "2026-12-10T12:00:00Z",
   items,
   ...over,
 });
@@ -90,8 +90,13 @@ export function fakeTidy(items: TidyItem[] = [tidyItem(1)]): FakeTidy {
     http.post(`${base}/tidies/:tid/items/:iid/approve`, async ({ request, params }) => {
       await note(request, "approve");
       const fail = f.approveFails.shift();
-      if (fail) return err(fail);
       const it = find(params.iid);
+      if (fail?.status === 0) return HttpResponse.error();
+      if (fail) {
+        // Like the server: a refused or failed save lets the item go and moves the revision on.
+        if (fail.status !== 409) it.revision += 1;
+        return err(fail);
+      }
       const body = f.calls.at(-1)!.body as { fields: string[]; tags: string[]; place: boolean };
       Object.assign(it, { state: "saved", revision: it.revision + 2, applied: [...body.fields, ...(body.tags.length ? ["tags"] : []), ...(body.place ? ["place"] : [])], saved_at: "2026-12-10T11:00:00Z" });
       return HttpResponse.json(structuredClone(it));

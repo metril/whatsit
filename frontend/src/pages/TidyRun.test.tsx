@@ -33,7 +33,7 @@ describe("the tidy run", () => {
   });
 
   it("tick all sure skips replacements new tags and place", async () => {
-    fakeTidy();
+    const f = fakeTidy();
     const user = userEvent.setup();
     open();
     await user.click(await screen.findByRole("button", { name: "Tick all sure" }));
@@ -42,6 +42,8 @@ describe("the tidy run", () => {
     expect(screen.getByRole("checkbox", { name: /tools/ })).toBeChecked(); // existing tag
     expect(screen.getByRole("checkbox", { name: /red things/ })).not.toBeChecked(); // new tag
     expect(screen.getByRole("checkbox", { name: /Place/ })).not.toBeChecked();
+    expect(f.calls.some((c) => c.path === "approve")).toBe(false);
+    expect(screen.getByRole("status", { name: "Ticked" })).toHaveTextContent("1 item with something ticked");
   });
 
   it("changed field cannot be ticked", async () => {
@@ -65,7 +67,23 @@ describe("the tidy run", () => {
     await waitFor(() => expect(last(f, "again")).toEqual({ revision: 2 }));
   });
 
-  it("save sends only ticked fields and one request id", async () => {
+  it("a network failure keeps the same request id", async () => {
+    const f = fakeTidy();
+    f.approveFails = [{ status: 0, code: "", message: "" }];
+    const user = userEvent.setup();
+    open();
+    await user.click(await box(/Description/));
+    await user.click(screen.getByRole("button", { name: "Save ticked" }));
+    await screen.findByRole("alert");
+    await user.click(screen.getByRole("button", { name: "Save ticked" }));
+    await waitFor(() => expect(f.calls.filter((c) => c.path === "approve")).toHaveLength(2));
+    const [a, b] = f.calls.filter((c) => c.path === "approve").map((c) => c.body as Record<string, unknown>);
+    expect(typeof a.request_id).toBe("string");
+    expect(b).toEqual(a);
+    expect(await screen.findByText(/Saved/)).toBeInTheDocument();
+  });
+
+  it("save sends only ticked fields; after a server error the ticks stay and save works again", async () => {
     const f = fakeTidy();
     f.approveFails = [{ status: 500, code: "server_error", message: "Homebox hiccup." }];
     const user = userEvent.setup();
@@ -74,12 +92,18 @@ describe("the tidy run", () => {
     await user.click(screen.getByRole("checkbox", { name: /red things/ }));
     await user.click(screen.getByRole("button", { name: "Save ticked" }));
     expect(await screen.findByText("Homebox hiccup.")).toBeInTheDocument();
+    // the server moved the revision on: the item is read again and the ticks are still there
+    await waitFor(() => expect(f.calls.filter((c) => c.path === "approve")).toHaveLength(1));
+    await waitFor(() => expect(isOff(screen.getByRole("button", { name: "Save ticked" }))).toBe(false));
+    expect(screen.getByRole("checkbox", { name: /Description/ })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /red things/ })).toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: /^Name/, checked: true })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Save ticked" }));
     await waitFor(() => expect(f.calls.filter((c) => c.path === "approve")).toHaveLength(2));
     const [a, b] = f.calls.filter((c) => c.path === "approve").map((c) => c.body as Record<string, unknown>);
     expect(a).toMatchObject({ revision: 2, fields: ["description"], tags: ["red things"], place: false });
-    expect(typeof a.request_id).toBe("string");
-    expect(b.request_id).toBe(a.request_id);
+    expect(b).toMatchObject({ revision: 3, fields: ["description"], tags: ["red things"], place: false });
+    expect(b.request_id).not.toBe(a.request_id);
     expect(await screen.findByText(/Saved/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
   });
@@ -181,6 +205,29 @@ describe("the tidy run", () => {
     fakeTidy();
     open();
     await waitFor(() => expect(screen.getByRole("heading", { name: "Suggestions" })).toHaveFocus());
+  });
+
+  it("focus stays where the person is ticking when another item arrives", async () => {
+    tidyPoll.ms = 30;
+    const f = fakeTidy([tidyItem(1), tidyItem(2, { state: "queued", suggestions: [], tags: [], place: null })]);
+    const user = userEvent.setup();
+    open();
+    await user.click(await box(/Description/));
+    const tick = screen.getByRole("checkbox", { name: /Description/ });
+    await waitFor(() => expect(tick).toHaveFocus());
+    Object.assign(f.tidy.items[1], tidyItem(2));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Save ticked" })).toHaveLength(2), { timeout: 3000 });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(tick).toHaveFocus();
+    expect(tick).toBeChecked();
+  });
+
+  it("the undo problem is announced", async () => {
+    fakeTidy([tidyItem(1, { state: "undone", problem: "Everything else is back. Move it back in Homebox." })]);
+    open();
+    expect(await screen.findByRole("status", { name: "Note" })).toHaveTextContent("Move it back in Homebox.");
   });
 
   it("announces how many are ready", async () => {

@@ -5,14 +5,13 @@ import { AiPause } from "../components/AiPause.tsx";
 import { Notice } from "../components/Notice.tsx";
 import { Problem } from "../components/Problem.tsx";
 import { TidyPicker } from "../components/TidyPicker.tsx";
-import { useChosenCollection } from "../lib/useChosenCollection.ts";
+import { TIDY_KEY, useChosenCollection } from "../lib/useChosenCollection.ts";
 import { useOnline } from "../lib/useOnline.ts";
 
-export const TIDY_KEY = "whatsit.tidyCollection";
 /** Pauses that last until a person fixes them. */
 const LASTING = new Set(["ai_off", "limit", "no_price", "bad_key", "no_credit", "unsupported"]);
 
-const day = (iso: string) => new Date(iso).toLocaleDateString("en", { month: "short", day: "numeric", timeZone: "UTC" });
+const day = (iso: string) => new Date(iso).toLocaleDateString("en", { month: "short", day: "numeric" });
 
 function summary(t: TidyT) {
   const n = (...s: string[]) => t.items.filter((i) => s.includes(i.state)).length;

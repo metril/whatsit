@@ -69,7 +69,8 @@ describe("the Tidy page", () => {
     const f = fakeTidy();
     f.tidies = [tidy([tidyItem(1), tidyItem(2, { state: "saved" })])];
     renderApp("/tidy");
-    const link = await screen.findByRole("link", { name: /Dec 10/ });
+    const date = new Date("2026-12-10T12:00:00Z").toLocaleDateString("en", { month: "short", day: "numeric" });
+    const link = await screen.findByRole("link", { name: new RegExp(date) });
     expect(link).toHaveAttribute("href", `/tidy/${TID}`);
     expect(link).toHaveTextContent("1 ready");
   });

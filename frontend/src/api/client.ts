@@ -237,7 +237,7 @@ export const api = {
   /** Read fresh from Homebox: only this one knows what changed there and where the item is now. */
   tidyItem: (id: string, iid: string) => request<TidyItem>("GET", `/tidies/${enc(id)}/items/${enc(iid)}`),
   approveTidyItem: (id: string, iid: string, body: TidyApproveIn) => request<TidyItem>("POST", `/tidies/${enc(id)}/items/${enc(iid)}/approve`, body),
-  /** The server saves what it calls sure on every ready item. The page itself only ticks them. */
+  /** For later: the server saves what it calls sure on every ready item. No button uses it; the page only ticks. */
   approveTidySure: (id: string) => request<{ approved: number; left: number }>("POST", `/tidies/${enc(id)}/approve-sure`),
   undoTidyItem: (id: string, iid: string, revision: number, anyway = false) =>
     request<TidyItem>("POST", `/tidies/${enc(id)}/items/${enc(iid)}/undo`, anyway ? { revision, anyway } : { revision }),

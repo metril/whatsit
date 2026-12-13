@@ -704,4 +704,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
   .tidy-run { max-width: 62rem; }
   .tidy-bar { position: sticky; top: 8px; z-index: 5; }
   .tidy-card .film-body { grid-template-columns: minmax(0, 1fr); }
+  .fd-rows { grid-template-columns: 1fr 1fr; gap: 16px; }
+  .fd-rows div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }

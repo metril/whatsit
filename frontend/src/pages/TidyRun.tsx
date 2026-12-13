@@ -48,6 +48,7 @@ function Card({
   onTicks,
   onItem,
   onStale,
+  onReread,
 }: {
   tid: string;
   item: TidyItem;
@@ -59,6 +60,7 @@ function Card({
   onTicks: (t: Ticks) => void;
   onItem: (made: TidyItem) => void;
   onStale: () => void;
+  onReread: () => void;
 }) {
   const head = useRef<HTMLHeadingElement>(null);
   const request = useRef<string | null>(null); // one per press, kept until it works
@@ -81,6 +83,11 @@ function Card({
       else {
         setProblem(e instanceof Error ? e.message : "That didn't work. Try again.");
         if (e instanceof ApiError && e.status === 409) onStale();
+        else if (e instanceof ApiError && e.status !== 0) {
+          // The server answered and let the item go with a new revision: ask afresh, keep the ticks.
+          request.current = null;
+          onReread();
+        }
       }
     }
     setBusy(false);
@@ -179,7 +186,9 @@ function Card({
         <h3 id={`${item.id}-h`} ref={head} tabIndex={-1}>{item.name}</h3>
         {item.url && <a className="tidy-open" href={item.url} target="_blank" rel="noreferrer noopener">Open in Homebox<span className="sr-only"> (new tab)</span></a>}
         {body()}
-        {(problem || item.problem) && <p className={problem ? "field-error" : "state-problem"} role={problem ? "alert" : undefined}>{problem ?? item.problem}</p>}
+        {(problem || item.problem) && (
+          <p className={problem ? "field-error" : "state-problem"} role={problem ? "alert" : "status"} aria-label={problem ? undefined : "Note"}>{problem ?? item.problem}</p>
+        )}
       </Film>
       {ask && (
         <UndoDialog name={item.name} changes={ask} busy={busy} verb="Undo anyway" onDelete={() => undo(true)} onKeep={() => setAsk(null)} />
@@ -199,7 +208,7 @@ export function TidyRun({ admin = false }: { admin?: boolean }) {
   const items = q.data?.items ?? [];
   const ready = items.filter((i) => i.state === "ready");
   const waiting = items.filter((i) => i.state === "queued" || i.state === "suggesting");
-  const key = (i: TidyItem) => `${i.id}:${i.revision}`;
+  const key = (i: TidyItem) => i.id; // ticks follow the item across revisions; an answer from the server clears them
 
   const reads = useQueries({
     queries: ready.map((i) => ({ queryKey: ["tidy-item", tidyId, i.id, i.revision], queryFn: () => api.tidyItem(tidyId, i.id) })),
@@ -212,15 +221,24 @@ export function TidyRun({ admin = false }: { admin?: boolean }) {
   const failedRead = reads.find((r) => r.isError)?.error;
 
   const phase = !q.data ? "loading" : waiting.length > 0 ? "working" : ready.length > 0 ? "ready" : "done";
+  // Focus moves on the first load and when everything is done, never while someone is ticking.
+  const was = useRef("loading");
   useEffect(() => {
-    if (phase === "loading") return;
+    const before = was.current;
+    was.current = phase;
+    if (phase === "loading" || (before !== "loading" && phase !== "done")) return;
     const t = setTimeout(() => head.current?.focus(), 0);
     return () => clearTimeout(t);
   }, [phase]);
 
   const put = (made: TidyItem) => {
+    setTicks((t) => Object.fromEntries(Object.entries(t).filter(([k]) => k !== made.id)));
     client.setQueryData<typeof q.data>(["tidy", tidyId], (old) => old && { ...old, items: old.items.map((i) => (i.id === made.id ? made : i)) });
     void client.invalidateQueries({ queryKey: ["tidies"] });
+  };
+  const reread = (i: TidyItem) => {
+    void client.invalidateQueries({ queryKey: ["tidy", tidyId] });
+    void client.invalidateQueries({ queryKey: ["tidy-item", tidyId, i.id] });
   };
   const stale = (i: TidyItem) => {
     setTicks((t) => Object.fromEntries(Object.entries(t).filter(([k]) => k !== key(i))));
@@ -269,7 +287,7 @@ export function TidyRun({ admin = false }: { admin?: boolean }) {
           {ready.length > 0 && (
             <div className="tidy-bar">
               <Button variant="primary" unavailable={off || fresh.size === 0} onClick={tickSure}>Tick all sure</Button>
-              <p>{count} {count === 1 ? "item" : "items"} with something ticked</p>
+              <p role="status" aria-label="Ticked">{count} {count === 1 ? "item" : "items"} with something ticked</p>
             </div>
           )}
           <ul className="tidy-cards">
@@ -285,6 +303,7 @@ export function TidyRun({ admin = false }: { admin?: boolean }) {
                 onTicks={(t) => setTicks((old) => ({ ...old, [key(i)]: t }))}
                 onItem={put}
                 onStale={() => stale(i)}
+                onReread={() => reread(i)}
               />
             ))}
           </ul>
