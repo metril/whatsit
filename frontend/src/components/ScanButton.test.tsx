@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
+import { api } from "../api/client.ts";
 import { server } from "../test/server.ts";
 import { fakeDrafts } from "../test/drafts.ts";
 import { SID } from "../test/sessions.ts";
@@ -41,7 +42,7 @@ describe("scan", () => {
     s.items = [];
     answer({ codes: ["x"], place: null, item });
     const onPick = vi.fn().mockResolvedValue(undefined);
-    render(<ItemPicker sessionId={SID} collectionId={CID} quantity={2} takeStill={still} onPick={onPick} onClose={() => {}} />);
+    render(<ItemPicker search={(q, signal) => api.findItems(SID, q, signal)} collectionId={CID} quantity={2} takeStill={still} onPick={onPick} onClose={() => {}} />);
     await user.click(screen.getByRole("button", { name: "Scan its label" }));
     await vi.waitFor(() => expect(onPick).toHaveBeenCalledWith(item, false));
   });

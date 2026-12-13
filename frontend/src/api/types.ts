@@ -362,3 +362,70 @@ export interface LabelsOut {
   /** The label maker is set up. */
   ready: boolean;
 }
+
+/** Documents from Paperless. */
+export interface Named {
+  id: number;
+  name: string;
+}
+export interface DocChoices {
+  connected: boolean;
+  collection_id: string | null;
+  tag_ids: number[];
+  type_ids: number[];
+  tags: Named[];
+  types: Named[];
+  checked_at: string | null;
+  problem: string | null;
+  /** Paperless could not be asked just now; the saved choices are still shown. */
+  unreachable: boolean;
+}
+export interface DocChoicesIn {
+  collection_id: string;
+  tag_ids: number[];
+  type_ids: number[];
+}
+export type DocField = "purchase_date" | "purchase_from" | "purchase_price" | "warranty_expires" | "warranty_details";
+export interface DocProposal {
+  field: DocField;
+  value: string;
+  /** What the item has now; null when empty or not read. */
+  current: string | null;
+  replace: boolean;
+}
+export interface DocLine {
+  id: string;
+  text: string;
+  quantity: number | null;
+  unit_price: number | null;
+  item: { id: string; name: string } | null;
+  reason: string;
+  proposals: DocProposal[];
+  /** The item is also on an earlier line. */
+  shared: boolean;
+  state: "waiting" | "saved" | "failed";
+  problem: string | null;
+}
+export type DocState = "queued" | "matching" | "ready" | "failed" | "saving" | "saved" | "dismissed";
+export interface DocSummary {
+  id: string;
+  doc_id: number;
+  title: string;
+  created: string | null;
+  sender: string | null;
+  link: string;
+  state: DocState;
+  revision: number;
+  problem: string | null;
+  saved_at: string | null;
+  matched: number;
+  total: number;
+}
+export interface DocReceipt extends Omit<DocSummary, "matched" | "total"> {
+  lines: DocLine[];
+}
+export interface DocList {
+  receipts: DocSummary[];
+  checking: boolean;
+  problem: string | null;
+}

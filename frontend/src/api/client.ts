@@ -3,6 +3,11 @@ import type {
   CollectionList,
   Connections,
   ConnService,
+  DocChoices,
+  DocChoicesIn,
+  DocField,
+  DocList,
+  DocReceipt,
   Draft,
   DraftEdit,
   DraftsOut,
@@ -202,6 +207,18 @@ export const api = {
   retryLabel: (id: string, revision: number) => request<Label>("POST", `/labels/${enc(id)}/retry`, { revision }),
   pickLabel: (id: string, revision: number, on: boolean) => request<Label>("PUT", `/labels/${enc(id)}/pick`, { revision, on }),
   print: (sid: string, requestId: string) => request<Print>("POST", `/sessions/${enc(sid)}/prints`, { request_id: requestId }),
+  documentChoices: () => request<DocChoices>("GET", "/documents/choices"),
+  setDocumentChoices: (body: DocChoicesIn) => request<DocChoices>("PUT", "/documents/choices", body),
+  checkDocuments: () => request<{ checking: boolean }>("POST", "/documents/check"),
+  receipts: () => request<DocList>("GET", "/documents"),
+  receipt: (id: string) => request<DocReceipt>("GET", `/documents/${enc(id)}`),
+  receiptItems: (id: string, q: string, signal?: AbortSignal) => request<ItemHit[]>("GET", `/documents/${enc(id)}/items?q=${enc(q)}`, undefined, { signal }),
+  setLine: (id: string, lineId: string, body: { revision: number; item_id: string | null; replace: DocField[] }) =>
+    request<DocReceipt>("PUT", `/documents/${enc(id)}/lines/${enc(lineId)}`, body),
+  approveReceipt: (id: string, revision: number, requestId: string) =>
+    request<DocReceipt>("POST", `/documents/${enc(id)}/approve`, { revision, request_id: requestId }),
+  dismissReceipt: (id: string, revision: number) => request<DocReceipt>("POST", `/documents/${enc(id)}/dismiss`, { revision }),
+  retryReceipt: (id: string) => request<DocReceipt>("POST", `/documents/${enc(id)}/retry`),
   printStatus: (id: string) => request<Print>("GET", `/prints/${enc(id)}`),
   tapes: () => request<Tape[]>("GET", "/labelmaker/tapes"),
   handDraft: (gid: string, body: { name: string; quantity: number }) => request<Draft>("POST", `/groups/${enc(gid)}/drafts`, body),
@@ -245,3 +262,6 @@ export function loginUrl(next: string): string {
 
 /** Set by the app: called on a 401 from any call except the setup code and the state read, so every screen reacts the same way. */
 export const hooks = { onUnauthorized: () => {} };
+
+/** The thumbnail of a document; the server asks Paperless with the signed-in person's own token. */
+export const docThumbUrl = (id: string) => `/api/v1/documents/${enc(id)}/thumb`;

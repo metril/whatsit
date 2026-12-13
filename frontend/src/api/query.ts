@@ -113,3 +113,23 @@ export function useLabels(sessionId: string) {
     refetchIntervalInBackground: false,
   });
 }
+
+/** How often documents are read again while any is being checked, matched or saved. Tests shorten it. */
+export const docPoll = { ms: 5000 };
+const docBusy = (s: string) => s === "queued" || s === "matching" || s === "saving";
+const stopped = (e: unknown) => e instanceof ApiError && (e.status === 401 || e.status === 404);
+export const useDocChoices = (enabled = true) => useQuery({ queryKey: ["doc-choices"], queryFn: api.documentChoices, enabled });
+export const useReceipts = () =>
+  useQuery({
+    queryKey: ["documents"],
+    queryFn: api.receipts,
+    refetchInterval: (q) => (!stopped(q.state.error) && q.state.data && (q.state.data.checking || q.state.data.receipts.some((r) => docBusy(r.state))) ? docPoll.ms : false),
+    refetchIntervalInBackground: false,
+  });
+export const useReceipt = (id: string) =>
+  useQuery({
+    queryKey: ["document", id],
+    queryFn: () => api.receipt(id),
+    refetchInterval: (q) => (!stopped(q.state.error) && q.state.data && docBusy(q.state.data.state) ? docPoll.ms : false),
+    refetchIntervalInBackground: false,
+  });

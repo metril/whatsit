@@ -6,6 +6,7 @@ import { Link } from "react-router-dom";
 import { useConnections, useMe, useSettings } from "../api/query.ts";
 import type { Conn, ConnService } from "../api/types.ts";
 import { Button } from "../components/Button.tsx";
+import { DocumentChoices } from "../components/DocumentChoices.tsx";
 import { Dialog } from "../components/Dialog.tsx";
 import { Field } from "../components/Field.tsx";
 import { Film, Grease } from "../components/Film.tsx";
@@ -100,6 +101,7 @@ function Panel({ service, conn, admin, signInPending }: { service: ConnService; 
           <div>
             <Button variant="danger" busy={disconnect.state.status === "busy"} onClick={() => setConfirming(true)}>Disconnect</Button>
             {disconnect.state.status === "error" && <Notice tone="error">{disconnect.state.message}</Notice>}
+            {service === "paperless" && <DocumentChoices />}
           </div>
         ) : (
           <form className="stack-s" onSubmit={submit} noValidate>
