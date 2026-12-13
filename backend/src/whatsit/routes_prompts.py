@@ -3,19 +3,22 @@
 import asyncio
 from typing import get_args
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import Base64Bytes, BaseModel, ConfigDict, Field, ValidationError
 from starlette.requests import ClientDisconnect
 
 from whatsit.ai.types import AiError
 from whatsit.auth import AdminUser
+from whatsit.drafts import find_items
 from whatsit.errors import ApiError
 from whatsit.find.photo import NotAPhoto
+from whatsit.homebox_client import HomeboxError
 from whatsit.prompts import MAX_PROMPT, PromptStore
 from whatsit.routes_find import MAX_FIND_BYTES
 from whatsit.routes_sessions import IDLE_S
 from whatsit.schemas import (
+    ItemHit,
     PromptIn,
     PromptName,
     PromptVersionOut,
@@ -43,6 +46,23 @@ def _store(request: Request, name: str) -> PromptStore:
 async def list_prompts(user: AdminUser, request: Request) -> list[PromptView]:
     store = request.app.state.ai.prompts
     return [store.view(name) for name in get_args(PromptName)]
+
+
+@router.get("/items")
+async def prompt_items(
+    request: Request,
+    user: AdminUser,
+    collection_id: str = Query(max_length=100),
+    q: str = Query(min_length=1, max_length=100),
+) -> list[ItemHit]:
+    """For choosing an item to try on: a read-only search of a collection the admin is in."""
+    memberships = request.app.state.memberships
+    await memberships.require(user, collection_id)  # first: someone else's looks like none
+    client = await memberships.client(user, collection_id)
+    try:
+        return await find_items(client, q, homebox_url=request.app.state.settings.get().homebox_url)
+    except HomeboxError as exc:
+        raise await memberships.translate(user, collection_id, exc) from None
 
 
 @router.put("/{name}")

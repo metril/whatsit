@@ -64,7 +64,13 @@ export function fakePrompts() {
     (history[name] ??= []).unshift({ id: v.version * 10, text: v.text, note, saved_by: "Ada Admin", saved_at: "2026-12-13T09:30:00Z" });
     return HttpResponse.json(structuredClone(v));
   };
+  const items = [{ id: "i1", name: "Claw hammer", place: "Shed", url: null }];
   server.use(
+    http.get(`${base}/items`, ({ request }) => {
+      const url = new URL(request.url);
+      calls.push({ method: "GET", path: `items ${url.searchParams.get("collection_id")} ${url.searchParams.get("q")}`, body: undefined });
+      return HttpResponse.json(items);
+    }),
     http.get(base, () => HttpResponse.json(structuredClone(views))),
     http.get(`${base}/:name/history`, ({ params }) => HttpResponse.json(history[params.name as PromptName] ?? [])),
     http.put(`${base}/:name`, ({ request, params }) =>

@@ -141,6 +141,11 @@ class CustomRule(BaseModel):
         return text
 
 
+class CustomField(BaseModel):
+    name: str
+    type: Literal["text"] = "text"  # the only kind whatsit writes
+
+
 class FieldRules(BaseModel):
     """What the admin says about each field, and the Homebox custom fields the AI may fill."""
 

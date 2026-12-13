@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { api, ApiError } from "../api/client.ts";
-import { putDraft, useMe, useSessionTags, useSettings } from "../api/query.ts";
+import { putDraft, useCustomFields, useSessionTags } from "../api/query.ts";
 import type { Box, Draft, DraftEdit, ItemHit, Photo } from "../api/types.ts";
 import { useDrafts as useTouched } from "../lib/drafts.ts";
 import { Button } from "./Button.tsx";
@@ -78,9 +78,7 @@ export function DraftEditor({
 }) {
   const client = useQueryClient();
   const tags = useSessionTags(sessionId, true);
-  const me = useMe();
-  // Only an admin can read the settings; anyone still sees the fields this draft already has.
-  const rules = useSettings(me.data?.user?.is_admin === true);
+  const fields = useCustomFields();
   const { draft: touched, set, settle } = useTouched<Touched>();
   const latest = useRef({ touched, draft });
   const revision = useRef(draft.revision);
@@ -185,9 +183,12 @@ export function DraftEditor({
         return true;
       }
       try {
-        took(await api.editDraft(now.id, { revision: revision.current, ...body }));
+        const made = await api.editDraft(now.id, { revision: revision.current, ...body });
+        took(made);
         settle(all);
-        setNote(null);
+        // A field the admin has since removed is left out by the server: say so.
+        const left = body.custom && Object.keys(body.custom).some((k) => !(k in (made.custom ?? {})));
+        setNote(left ? "A custom field that was removed in Settings was left out." : null);
         setProblem(null);
         return true;
       } catch (e) {
@@ -332,7 +333,7 @@ export function DraftEditor({
     <Area label={label} value={value(k)} readOnly={locked} maxLength={max} onChange={(e) => set(k, e.target.value)} onBlur={after} />
   );
   const state = draft.state;
-  const configured = rules.data?.field_rules.custom.map((c) => c.name) ?? [];
+  const configured = fields.data?.map((c) => c.name) ?? [];
   const customNames = [...configured, ...Object.keys(draft.custom ?? {}).filter((k) => !configured.includes(k))];
   const customHint = draft.target_id ? "Not saved when you add to an item that already exists." : "Added only if the item has no field of this name.";
   return (

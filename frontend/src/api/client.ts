@@ -22,6 +22,7 @@ import type {
   MergeIn,
   OidcIn,
   Print,
+  CustomField,
   PromptName,
   PromptVersion,
   PromptView,
@@ -189,6 +190,9 @@ export const api = {
   restorePrompt: (name: PromptName, id: number, version: number) => request<PromptView>("POST", `/settings/prompts/${enc(name)}/restore/${id}`, { version }),
   tryPrompt: (name: PromptName, body: TryIn, signal?: AbortSignal) =>
     request<TryOut>("POST", `/settings/prompts/${enc(name)}/try`, body, { signal, timeoutMs: 100_000 }),
+  promptItems: (collectionId: string, q: string, signal?: AbortSignal) =>
+    request<ItemHit[]>("GET", `/settings/prompts/items?collection_id=${enc(collectionId)}&q=${enc(q)}`, undefined, { signal }),
+  customFields: () => request<CustomField[]>("GET", "/custom-fields"),
   usage: () => request<Usage>("GET", "/settings/usage"),
   testService: (service: TestService) => request<TestResult>("POST", `/settings/test/${enc(service)}`),
   connections: () => request<Connections>("GET", "/me/connections"),

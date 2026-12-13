@@ -190,3 +190,5 @@ export function useSavePrompt() {
 }
 /** A try spends and saves nothing, so it is not cached. */
 export const useTryPrompt = () => api.tryPrompt;
+/** The Homebox fields the AI may fill, for anyone reviewing a draft. */
+export const useCustomFields = () => useQuery({ queryKey: ["custom-fields"], queryFn: api.customFields, staleTime: 60_000 });

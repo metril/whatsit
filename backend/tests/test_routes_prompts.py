@@ -1,7 +1,8 @@
 import logging
 
 import pytest
-from conftest import login_as
+from conftest import login_as, new_client
+from fake_homebox import new_id
 from test_sessions import walk
 
 from whatsit.compose import FENCE
@@ -129,7 +130,7 @@ async def test_prompt_text_never_logged(admin, caplog):
 
 async def test_sends_mentions_admin_changes():
     line = [s for s in SENDS if "instructions" in s]
-    assert line and "admin" in line[0] and "changes" in line[0]
+    assert line and "admin" in line[0] and "changes" in line[0] and "field rules" in line[0]
 
 
 async def test_saved_text_is_cleaned_and_member_name_not_leaked(admin):
@@ -199,3 +200,43 @@ async def test_reset_and_keep_show_in_history(admin):
     hist = (await c.get(f"{BASE}/chat/history")).json()
     assert [h["note"] for h in hist] == ["kept", "restored", "reset", "edited"]
     assert hist[0]["text"] == kept["text"] == "one"
+
+
+async def admin_with_items(hb):
+    """An admin of their own, in a collection with one item in it."""
+    client = new_client(hb.app)
+    await login_as(client, admin=True)
+    key = "bea-key-0002"
+    hb.fake.keys.setdefault(key, [])
+    cid = hb.fake.collection(key, "Elsewhere")
+    assert (await client.put("/api/v1/me/connections/homebox", json={"token": key})).json()["ok"]
+    item_id = new_id()
+    hb.fake.items.setdefault(cid, {})[item_id] = {
+        "id": item_id, "name": "Claw hammer", "archived": False,
+        "createdAt": "2026-01-01T00:00:01Z", "parent": {"id": new_id(), "name": "Shed"},
+    }  # fmt: skip
+    return client, cid, item_id
+
+
+async def test_item_search_only_in_the_admins_collections(hb):
+    client, cid, item_id = await admin_with_items(hb)
+    r = await client.get(f"{BASE}/items", params={"collection_id": cid, "q": "hammer"})
+    assert r.status_code == 200, r.text
+    (hit,) = r.json()
+    assert (hit["id"], hit["name"], hit["place"]) == (item_id, "Claw hammer", "Shed")
+    r = await client.get(f"{BASE}/items", params={"collection_id": hb.collection, "q": "x"})
+    assert r.status_code == 404  # someone else's collection
+    r = await client.get(f"{BASE}/items", params={"collection_id": "nope", "q": "x"})
+    assert r.status_code == 404
+    assert (
+        await hb.client.get(f"{BASE}/items", params={"collection_id": cid, "q": "x"})
+    ).status_code == 403
+    await client.aclose()
+
+
+async def test_item_search_only_reads(hb):
+    client, cid, _ = await admin_with_items(hb)
+    hb.fake.calls.clear()
+    await client.get(f"{BASE}/items", params={"collection_id": cid, "q": "hammer"})
+    assert hb.fake.calls and all(c[0] == "GET" for c in hb.fake.calls)
+    await client.aclose()

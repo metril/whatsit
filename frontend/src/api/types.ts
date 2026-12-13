@@ -64,6 +64,11 @@ export interface FieldRules {
   fields: Partial<Record<BuiltIn, string>>;
   custom: CustomRule[];
 }
+/** A Homebox field the AI may fill: its name and kind, nothing else. */
+export interface CustomField {
+  name: string;
+  type: "text";
+}
 export type PromptName = "recognise" | "correct" | "label" | "match" | "find_look" | "find_rank" | "tidy" | "chat";
 export type TryKind = "photo" | "photo_words" | "photo_collection" | "document" | "item" | "question";
 export interface PromptView {

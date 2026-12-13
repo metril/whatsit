@@ -166,12 +166,33 @@ async def test_draft_patch_takes_only_configured_names(hb):
     r = await patch(hb, did, custom={"Voltage": "18 V"})
     assert r.status_code == 200, r.text
     assert r.json()["custom"] == {"Voltage": "18 V"}
-    r = await patch(hb, did, revision=2, custom={"Colour": "red"})
+    r = await patch(hb, did, revision=2, custom={"Colour": "red"})  # not configured: left out
+    assert r.status_code == 200 and r.json()["custom"] == {}  # the list sent is the whole list
+    r = await patch(hb, did, revision=3, custom={"Voltage": "v" * 256})
     assert r.status_code == 422
-    r = await patch(hb, did, revision=2, custom={"Voltage": "v" * 256})
-    assert r.status_code == 422
-    r = await patch(hb, did, revision=2, custom={"voltage": "12 V"})  # the configured spelling
+    r = await patch(hb, did, revision=3, custom={"voltage": "12 V"})  # the configured spelling
     assert r.json()["custom"] == {"Voltage": "12 V"}
+
+
+async def test_removed_custom_field_does_not_block_other_edits(hb):
+    await hb.app.state.settings.update({"field_rules": RULES_ON})
+    _, _, _, did = await seed(hb)
+    assert (await patch(hb, did, custom={"Voltage": "18 V"})).status_code == 200
+    await hb.app.state.settings.update({"field_rules": None})  # the admin removes it
+    r = await patch(hb, did, revision=2, custom={"Voltage": "18 V"}, notes="still saves")
+    assert r.status_code == 200, r.text
+    assert r.json()["notes"] == "still saves" and r.json()["custom"] == {}
+
+
+async def test_custom_field_names_for_everyone(hb, make_client):
+    await hb.app.state.settings.update({"field_rules": RULES_ON})
+    r = await hb.client.get("/api/v1/custom-fields")  # hb is not an admin
+    assert r.status_code == 200
+    assert r.json() == [{"name": "Voltage", "type": "text"}]
+    assert "rule" not in r.text.lower() and "braces" not in r.text
+    anonymous = hb.client.__class__(transport=hb.client._transport, base_url="https://test")
+    assert (await anonymous.get("/api/v1/custom-fields")).status_code == 401
+    await anonymous.aclose()
 
 
 # -- saving --------------------------------------------------------------------------------------

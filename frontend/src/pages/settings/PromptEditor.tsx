@@ -57,6 +57,9 @@ export function PromptEditor({ view, onBack }: { view: PromptView; onBack: () =>
   const [problem, setProblem] = useState<string | null>(null);
   const [changed, setChanged] = useState(false);
   const [dialog, setDialog] = useState<"reset" | "compare" | null>(null);
+  const [ask, setAsk] = useState<(() => void) | null>(null);
+  const conflictHead = useRef<HTMLHeadingElement>(null);
+  const problemHead = useRef<HTMLHeadingElement>(null);
   const [tick, setTick] = useState(0);
   const head = useRef<HTMLHeadingElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -65,6 +68,13 @@ export function PromptEditor({ view, onBack }: { view: PromptView; onBack: () =>
 
   // Every state change puts focus on the heading, so a screen reader starts from the new state.
   useEffect(() => head.current?.focus(), [tick]);
+  // An error or a conflict is a new state too: focus goes to its heading.
+  useEffect(() => {
+    if (changed) conflictHead.current?.focus();
+  }, [changed]);
+  useEffect(() => {
+    if (problem) problemHead.current?.focus();
+  }, [problem]);
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -75,6 +85,8 @@ export function PromptEditor({ view, onBack }: { view: PromptView; onBack: () =>
   const blank = text.trim() === "";
   const over = text.length > MAX;
   const dirty = text !== view.text;
+  /** Replacing typed text asks first. */
+  const guard = (job: () => void) => (dirty ? setAsk(() => job) : job());
 
   async function go(done: string, job: () => Promise<unknown>) {
     setBusy(true);
@@ -118,18 +130,24 @@ export function PromptEditor({ view, onBack }: { view: PromptView; onBack: () =>
           <Notice>An app update improved the default for this prompt. Yours is still in use.</Notice>
           <div className="row">
             <Button onClick={() => setDialog("compare")}>Compare</Button>
-            <Button busy={busy} onClick={() => void go("Now using the new default.", () => reset(view.name, view.version))}>Use new default</Button>
+            <Button busy={busy} onClick={() => guard(() => void go("Now using the new default.", () => reset(view.name, view.version)))}>Use new default</Button>
             <Button busy={busy} onClick={() => void go("Kept yours.", () => keep(view.name, view.version))}>Keep mine</Button>
           </div>
         </div>
       )}
       {changed && (
         <div className="stack-s">
+          <h4 tabIndex={-1} ref={conflictHead}>Changed elsewhere</h4>
           <Notice tone="error">Someone changed this prompt. Reload it to see their version before you save.</Notice>
-          <div className="row"><Button onClick={() => void reload()}>Reload</Button></div>
+          <div className="row"><Button onClick={() => guard(() => void reload())}>Reload</Button></div>
         </div>
       )}
-      {problem && <Notice tone="error">{problem}</Notice>}
+      {problem && (
+        <div className="stack-s">
+          <h4 tabIndex={-1} ref={problemHead}>That didn't work</h4>
+          <Notice tone="error">{problem}</Notice>
+        </div>
+      )}
 
       <div className="field">
         <label htmlFor={boxId}>Prompt</label>
@@ -162,12 +180,13 @@ export function PromptEditor({ view, onBack }: { view: PromptView; onBack: () =>
         {view.edited && <Button variant="danger" busy={busy} onClick={() => setDialog("reset")}>Reset to default</Button>}
       </div>
 
-      <History view={view} busy={busy} onUse={(id) => void go("Restored.", () => restore(view.name, id, view.version))} />
+      <History view={view} busy={busy} onUse={(id) => guard(() => void go("Restored.", () => restore(view.name, id, view.version)))} />
       <TryIt view={view} text={text} blank={blank || over} announce={setMessage} />
 
       {dialog === "reset" && (
         <Dialog title="Reset to default?" onClose={() => setDialog(null)}>
           <p>Go back to the app's default? Your version stays in History.</p>
+          {dirty && <p>Your unsaved text will be lost.</p>}
           <div className="dialog-actions">
             <Button data-autofocus onClick={() => setDialog(null)}>Cancel</Button>
             <Button
@@ -178,6 +197,24 @@ export function PromptEditor({ view, onBack }: { view: PromptView; onBack: () =>
               }}
             >
               Reset to default
+            </Button>
+          </div>
+        </Dialog>
+      )}
+      {ask && (
+        <Dialog title="Replace your text?" onClose={() => setAsk(null)}>
+          <p>You have unsaved text. This replaces it.</p>
+          <div className="dialog-actions">
+            <Button data-autofocus onClick={() => setAsk(null)}>Cancel</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                const job = ask;
+                setAsk(null);
+                job();
+              }}
+            >
+              Replace my text
             </Button>
           </div>
         </Dialog>

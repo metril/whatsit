@@ -1,16 +1,19 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
+import { server } from "../test/server.ts";
 import { createQueryClient } from "../api/query.ts";
 import { DraftEditor } from "../components/DraftEditor.tsx";
-import { fakeBackend } from "../test/backend.ts";
+import { fakeBackend, member } from "../test/backend.ts";
 import { draft, fakeDrafts, groupAi } from "../test/drafts.ts";
 import { fakePrompts } from "../test/prompts.ts";
 import { PromptsSection } from "./settings/PromptsSection.tsx";
 import { photo, SID } from "../test/sessions.ts";
 import { isOff, renderApp } from "../test/utils.tsx";
 
+const HOME = "c0000000-0000-4000-8000-000000000001";
 const region = async (name: string) => within(await screen.findByRole("region", { name }));
 async function open(title: string, setup?: (p: ReturnType<typeof fakePrompts>) => void) {
   fakeBackend();
@@ -139,7 +142,11 @@ describe("Settings: prompts", () => {
     await user.click(prompts.getByRole("button", { name: "Save" }));
     expect(await prompts.findByText(/Someone changed this prompt/)).toBeInTheDocument();
     Object.assign(p.of("recognise"), { text: "Their words", edited: true, version: 2 });
+    await waitFor(() => expect(prompts.getByRole("heading", { name: "Changed elsewhere" })).toHaveFocus());
     await user.click(prompts.getByRole("button", { name: "Reload" }));
+    const ask = within(await screen.findByRole("dialog"));
+    expect(ask.getByText(/unsaved text/i)).toBeInTheDocument();
+    await user.click(ask.getByRole("button", { name: "Replace my text" }));
     await waitFor(() => expect(prompts.getByLabelText("Prompt")).toHaveValue("Their words"));
     expect(prompts.queryByText(/Someone changed this prompt/)).not.toBeInTheDocument();
   });
@@ -154,10 +161,10 @@ describe("Settings: try it", () => {
     expect(prompts.getByText("Runs the AI twice. Counts toward the monthly limit.")).toBeInTheDocument();
     expect(prompts.getByText(/Nothing is saved to Homebox/)).toBeInTheDocument();
     await user.upload(prompts.getByLabelText("Photo"), new File(["abc"], "p.jpg", { type: "image/jpeg" }));
-    await user.type(prompts.getByLabelText("Collection id"), "c1");
+    expect(prompts.getByLabelText("Collection")).toHaveValue(HOME);
     await user.click(prompts.getByRole("button", { name: "Try it" }));
     await waitFor(() => expect(p.calls.at(-1)?.path).toBe("try recognise"));
-    expect(p.calls.at(-1)?.body).toEqual({ text: "Draft words", photo: "YWJj", collection_id: "c1" });
+    expect(p.calls.at(-1)?.body).toEqual({ text: "Draft words", photo: "YWJj", collection_id: HOME });
     const current = within(await prompts.findByRole("group", { name: "Current prompt" }));
     const drafted = within(await prompts.findByRole("group", { name: "Draft" }));
     expect(current.getByText("Old")).toBeInTheDocument();
@@ -170,11 +177,59 @@ describe("Settings: try it", () => {
   it("shows the paused copy and its reason on 409", async () => {
     const { p, user, prompts } = await open("Ask about items", (p) => (p.tryStatus = 409));
     await user.type(await prompts.findByLabelText("Question"), "where?");
-    await user.type(prompts.getByLabelText("Collection id"), "c1");
     await user.click(prompts.getByRole("button", { name: "Try it" }));
     expect(await prompts.findByText("AI is paused. Trying needs it on.")).toBeInTheDocument();
     expect(prompts.getByText("AI is paused until the monthly limit resets.")).toBeInTheDocument();
-    expect(p.calls.at(-1)?.body).toEqual({ text: "Default chat words.", question: "where?", collection_id: "c1" });
+    expect(p.calls.at(-1)?.body).toEqual({ text: "Default chat words.", question: "where?", collection_id: HOME });
+  });
+
+  it("marks a row the draft dropped", async () => {
+    const { user, prompts } = await open("Ask about items", (p) => {
+      p.tryOut = { current: { rows: [{ label: "Notes", value: "Old" }, { label: "Answer", value: "A" }], error: null }, draft: { rows: [{ label: "Answer", value: "A" }], error: null } };
+    });
+    await user.type(await prompts.findByLabelText("Question"), "where?");
+    await user.click(prompts.getByRole("button", { name: "Try it" }));
+    const drafted = within(await prompts.findByRole("group", { name: "Draft" }));
+    expect(drafted.getByText("Notes")).toBeInTheDocument();
+    expect(drafted.getByText("Removed")).toBeInTheDocument();
+  });
+});
+
+describe("Settings: try it picks real things", () => {
+  it("an item is searched and chosen, not typed", async () => {
+    const { p, user, prompts } = await open("Tidy an item");
+    await user.click(await prompts.findByRole("button", { name: "Choose an item" }));
+    await user.type(await prompts.findByLabelText("Search Homebox"), "hammer");
+    await user.click(await prompts.findByRole("button", { name: /Claw hammer/ }));
+    await waitFor(() => expect(p.calls.some((c) => c.path === `items ${HOME} hammer`)).toBe(true));
+    expect(await prompts.findByText("Claw hammer, Shed")).toBeInTheDocument();
+    await user.click(prompts.getByRole("button", { name: "Try it" }));
+    await waitFor(() => expect(p.calls.at(-1)?.body).toEqual({ text: "Default tidy words.", collection_id: HOME, item_id: "i1" }));
+  });
+
+  it("a document is picked from the list, or typed as a number", async () => {
+    const { p, user, prompts } = await open("Match a document", () => server.use(http.get("/api/v1/documents", () => HttpResponse.json({ receipts: [{ id: "r1", doc_id: 42, title: "Invoice" }], checking: false, problem: null }))));
+    await prompts.findByRole("option", { name: "Invoice" });
+    await user.selectOptions(prompts.getByLabelText("Document"), "42");
+    await user.click(prompts.getByRole("button", { name: "Try it" }));
+    await waitFor(() => expect(p.calls.at(-1)?.body).toEqual({ text: "Default match words.", collection_id: HOME, document_id: "42" }));
+    await user.selectOptions(prompts.getByLabelText("Document"), "");
+    await user.type(prompts.getByLabelText("Or a document number"), "7");
+    await user.click(prompts.getByRole("button", { name: "Try it" }));
+    await waitFor(() => expect(p.calls.at(-1)?.body).toEqual({ text: "Default match words.", collection_id: HOME, document_id: "7" }));
+  });
+});
+
+describe("Settings: unsaved text", () => {
+  it("Use new default and Use this version ask before replacing typed text", async () => {
+    const { p, user, prompts } = await open("Ask about items", (p) => Object.assign(p.of("chat"), { edited: true, default_improved: true, text: "Mine" }));
+    await user.type(await prompts.findByLabelText("Prompt"), " plus");
+    await user.click(prompts.getByRole("button", { name: "Use new default" }));
+    const ask = within(await screen.findByRole("dialog"));
+    await user.click(ask.getByRole("button", { name: "Cancel" }));
+    expect(p.calls).toHaveLength(0);
+    await user.click(prompts.getByRole("button", { name: "Reset to default" }));
+    expect(within(await screen.findByRole("dialog")).getByText(/unsaved text/i)).toBeInTheDocument();
   });
 });
 
@@ -231,5 +286,26 @@ describe("review: custom fields", () => {
     await user.tab();
     await waitFor(() => expect(s.calls.some((c) => c.path.startsWith("patch"))).toBe(true));
     expect(s.calls.find((c) => c.path.startsWith("patch"))?.body).toEqual({ revision: 1, custom: { Colour: "Red", Voltage: "12 V" } });
+  });
+});
+
+describe("review: custom fields for everyone", () => {
+  it("a member sees the configured rows, and a removed name is noted", async () => {
+    const b = fakeBackend({ me: { state: "signed_in", user: member } });
+    b.settings.field_rules = { fields: {}, custom: [{ name: "Colour", rule: "x" }] };
+    const s = fakeDrafts();
+    s.configured = ["Colour"];
+    s.groups = { g1: groupAi("done") };
+    s.drafts = [draft("g1", "Lamp", { photo_id: photo(1).id, custom: { Old: "keep" } })];
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <DraftEditor draft={s.drafts[0]} photos={[photo(1)]} sessionId={SID} recent={[]} />
+      </QueryClientProvider>,
+    );
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Colour"), "Red");
+    await user.tab();
+    expect(await screen.findByText(/removed in Settings was left out/)).toBeInTheDocument();
+    expect(b.calls.some((c) => c.path === "/settings")).toBe(false);
   });
 });

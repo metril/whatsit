@@ -10,6 +10,7 @@ from whatsit.recognise.tags import tags_for
 from whatsit.schemas import (
     AutoSaveIn,
     CorrectIn,
+    CustomField,
     Draft,
     DraftEdit,
     FieldRules,
@@ -54,17 +55,23 @@ async def _picked(
 
 
 def _custom(request: Request, given: dict[str, str] | None) -> dict[str, str] | None:
-    """Only names the admin configured, spelled as configured."""
+    """Only names the admin configured, spelled as configured. A name since removed is dropped."""
     if given is None:
         return None
     rules = FieldRules.model_validate(request.app.state.settings.get().field_rules)
     names = {r.name.casefold(): r.name for r in rules.custom}
     out: dict[str, str] = {}
     for name, value in given.items():
-        if (known := names.get(" ".join(name.split()).casefold())) is None:
-            raise ApiError(422, "bad_custom", "That is not one of the custom fields.")
-        out[known] = value.strip()
+        if (known := names.get(" ".join(name.split()).casefold())) is not None:
+            out[known] = value.strip()
     return out
+
+
+@router.get("/custom-fields")
+async def custom_fields(request: Request, _: CurrentUser) -> list[CustomField]:
+    """The names of the Homebox fields the AI may fill, for review. No rules, so no admin words."""
+    rules = FieldRules.model_validate(request.app.state.settings.get().field_rules)
+    return [CustomField(name=r.name) for r in rules.custom]
 
 
 @router.patch("/drafts/{did}")

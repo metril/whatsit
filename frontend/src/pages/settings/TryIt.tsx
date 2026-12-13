@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { ApiError } from "../../api/client.ts";
-import { useTryPrompt } from "../../api/query.ts";
-import type { PromptView, TryIn, TryOut, TryRows } from "../../api/types.ts";
+import { api, ApiError } from "../../api/client.ts";
+import { useCollections, useReceipts, useTryPrompt } from "../../api/query.ts";
+import type { ItemHit, PromptView, TryIn, TryOut, TryRows } from "../../api/types.ts";
 import { Button } from "../../components/Button.tsx";
-import { Field } from "../../components/Field.tsx";
+import { Field, SelectField } from "../../components/Field.tsx";
+import { ItemPicker } from "../../components/ItemPicker.tsx";
 import { Notice } from "../../components/Notice.tsx";
 
 const readPhoto = (file: File) =>
@@ -14,19 +15,34 @@ const readPhoto = (file: File) =>
     r.readAsDataURL(file);
   });
 
-function Side({ title, rows, other, mark }: { title: string; rows: TryRows; other: TryRows; mark: boolean }) {
-  const shown = new Map(other.rows.map((r) => [r.label, r.value]));
+function Side({ title, rows, other, draft }: { title: string; rows: TryRows; other: TryRows; draft: boolean }) {
+  const there = new Map(other.rows.map((r) => [r.label, r.value]));
+  const here = new Set(rows.rows.map((r) => r.label));
+  // Rows only the current prompt gave are shown on the draft side as removed.
+  const removed = draft ? other.rows.filter((r) => !here.has(r.label)) : [];
   return (
     <div className="try-side" role="group" aria-label={title}>
       <h5>{title}</h5>
       {rows.error && <Notice tone="error">{rows.error}</Notice>}
       <dl className="try-rows">
-        {rows.rows.map((r) => (
-          <div key={r.label} className="try-row" data-changed={mark && shown.get(r.label) !== r.value ? "" : undefined}>
+        {rows.rows.map((r, i) => {
+          const changed = draft && there.get(r.label) !== r.value;
+          return (
+            <div key={i} className="try-row" data-changed={changed ? "" : undefined}>
+              <dt>{r.label}</dt>
+              <dd>
+                {r.value}
+                {changed && <span className="try-mark"> Changed</span>}
+              </dd>
+            </div>
+          );
+        })}
+        {removed.map((r, i) => (
+          <div key={`gone${i}`} className="try-row" data-changed="">
             <dt>{r.label}</dt>
             <dd>
-              {r.value}
-              {mark && shown.get(r.label) !== r.value && <span className="try-mark"> Changed</span>}
+              <span className="muted">Not in the draft's answer.</span>
+              <span className="try-mark"> Removed</span>
             </dd>
           </div>
         ))}
@@ -41,9 +57,16 @@ export function TryIt({ view, text, blank, announce }: { view: PromptView; text:
   const kind = view.try_input;
   const [file, setFile] = useState<File | null>(null);
   const [words, setWords] = useState("");
-  const [collection, setCollection] = useState("");
+  const collections = useCollections();
+  const receipts = useReceipts();
+  const [chosen, setChosen] = useState("");
   const [document, setDocument] = useState("");
-  const [item, setItem] = useState("");
+  const [number, setNumber] = useState("");
+  const [item, setItem] = useState<ItemHit | null>(null);
+  const [picking, setPicking] = useState(false);
+  const choose = useRef<HTMLButtonElement>(null);
+  const list = collections.data?.collections ?? [];
+  const collection = list.some((c) => c.id === chosen) ? chosen : (list[0]?.id ?? "");
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [out, setOut] = useState<TryOut | null>(null);
@@ -61,8 +84,8 @@ export function TryIt({ view, text, blank, announce }: { view: PromptView; text:
     (!photo || file !== null) &&
     (kind !== "photo_words" || words.trim() !== "") &&
     (!needsCollection || collection.trim() !== "") &&
-    (kind !== "document" || document.trim() !== "") &&
-    (kind !== "item" || item.trim() !== "") &&
+    (kind !== "document" || (number.trim() || document) !== "") &&
+    (kind !== "item" || item !== null) &&
     (kind !== "question" || question.trim() !== "");
 
   async function run() {
@@ -77,9 +100,9 @@ export function TryIt({ view, text, blank, announce }: { view: PromptView; text:
       const body: TryIn = { text };
       if (photo && file) body.photo = await readPhoto(file);
       if (kind === "photo_words") body.words = words.trim();
-      if (needsCollection) body.collection_id = collection.trim();
-      if (kind === "document") body.document_id = document.trim();
-      if (kind === "item") body.item_id = item.trim();
+      if (needsCollection) body.collection_id = collection;
+      if (kind === "document") body.document_id = number.trim() || document;
+      if (kind === "item" && item) body.item_id = item.id;
       if (kind === "question") body.question = question.trim();
       setOut(await tryPrompt(view.name, body, ctl.signal));
       announce("Try finished.");
@@ -104,9 +127,50 @@ export function TryIt({ view, text, blank, announce }: { view: PromptView; text:
         </div>
       )}
       {kind === "photo_words" && <Field label="What to correct" value={words} onChange={(e) => setWords(e.target.value)} autoComplete="off" />}
-      {needsCollection && <Field label="Collection id" value={collection} onChange={(e) => setCollection(e.target.value)} autoComplete="off" hint="From the collection's address in Homebox." />}
-      {kind === "document" && <Field label="Document id" inputMode="numeric" value={document} onChange={(e) => setDocument(e.target.value)} autoComplete="off" hint="The document's number in Paperless." />}
-      {kind === "item" && <Field label="Item id" value={item} onChange={(e) => setItem(e.target.value)} autoComplete="off" hint="From the item's address in Homebox." />}
+      {needsCollection && (
+        <SelectField
+          label="Collection"
+          value={collection}
+          onChange={(e) => {
+            setChosen(e.target.value);
+            setItem(null); // an item belongs to its collection
+          }}
+        >
+          {list.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </SelectField>
+      )}
+      {kind === "document" && (
+        <>
+          <SelectField label="Document" value={document} onChange={(e) => setDocument(e.target.value)}>
+            <option value="">Choose a document</option>
+            {receipts.data?.receipts.map((r) => <option key={r.id} value={String(r.doc_id)}>{r.title}</option>)}
+          </SelectField>
+          <Field label="Or a document number" inputMode="numeric" value={number} onChange={(e) => setNumber(e.target.value)} autoComplete="off" hint="For a document whatsit hasn't seen yet." />
+        </>
+      )}
+      {kind === "item" && collection && (
+        <div className="stack-s">
+          <p className="field-label">Item</p>
+          {item && <p>{item.name}{item.place ? `, ${item.place}` : ""}</p>}
+          {picking ? (
+            <ItemPicker
+              search={(q, signal) => api.promptItems(collection, q, signal)}
+              onPick={async (hit) => {
+                setItem(hit);
+                setPicking(false);
+              }}
+              onClose={() => {
+                setPicking(false);
+                setTimeout(() => choose.current?.focus(), 0);
+              }}
+            />
+          ) : (
+            <div className="row">
+              <Button ref={choose} onClick={() => setPicking(true)}>{item ? "Choose another item" : "Choose an item"}</Button>
+            </div>
+          )}
+        </div>
+      )}
       {kind === "question" && <Field label="Question" value={question} onChange={(e) => setQuestion(e.target.value)} autoComplete="off" />}
       <div className="row">
         <Button busy={busy} unavailable={!ready} onClick={() => void run()}>{busy ? "Trying…" : "Try it"}</Button>
@@ -128,8 +192,8 @@ export function TryIt({ view, text, blank, announce }: { view: PromptView; text:
         <div className="stack-s">
           <h5 tabIndex={-1} ref={head}>Results</h5>
           <div className="try-sides">
-            <Side title="Current prompt" rows={out.current} other={out.draft} mark={false} />
-            <Side title="Draft" rows={out.draft} other={out.current} mark />
+            <Side title="Current prompt" rows={out.current} other={out.draft} draft={false} />
+            <Side title="Draft" rows={out.draft} other={out.current} draft />
           </div>
         </div>
       )}
