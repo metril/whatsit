@@ -422,6 +422,7 @@ for (const width of [360, 390]) {
     await page.reload();
     const nav = page.getByRole("navigation", { name: "Main" });
     await expect(nav.getByRole("link", { name: /Tidy\s*, \d+ ready/ })).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
     const shot = info.outputPath(`${info.project.name}-nav-${width}.png`);
     await nav.screenshot({ path: shot });
     await info.attach(`nav-${width}`, { path: shot, contentType: "image/png" });
