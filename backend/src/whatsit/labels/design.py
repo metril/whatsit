@@ -234,7 +234,7 @@ async def session_labels(db: Database, session_id: str) -> list[LabelRow]:
     rows = await db.fetchall(
         "SELECT l.* FROM labels l JOIN drafts d ON d.id = l.draft_id "
         "JOIN photo_groups g ON g.id = d.group_id WHERE l.session_id = ? "
-        "ORDER BY g.created_at, d.position, d.created_at, d.id",
+        "ORDER BY g.created_at, d.group_id, d.position, d.created_at, d.id",
         (session_id,),
     )
     return [_row(r) for r in rows]

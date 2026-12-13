@@ -14,6 +14,7 @@ from shoot import (
     start,
 )
 
+from whatsit.db import utcnow
 from whatsit.memberships import STALE_S
 
 OTHER = "00000000-0000-0000-0000-00000000cccc"
@@ -287,6 +288,8 @@ CASES = {
     ("POST", "/api/v1/labels/{lid}/retry"): lambda i: dict(json={"revision": 1}),
     ("GET", "/api/v1/labels/{lid}/preview"): lambda i: {},
     ("PUT", "/api/v1/labels/{lid}/pick"): lambda i: dict(json={"revision": 1, "on": True}),
+    ("POST", "/api/v1/sessions/{sid}/prints"): lambda i: dict(json={"request_id": new_id()}),
+    ("GET", "/api/v1/prints/{prid}"): lambda i: {},
 }
 IDS = ("{sid}", "{gid}", "{pid}", "{cid}", "{did}", "{lid}", "{prid}")
 
@@ -314,6 +317,12 @@ async def test_outsider_gets_404_on_every_session_route(hb):
     did = await add_draft(hb.app.state.db, sid, gid, pid)
     await connect_labelmaker(hb)
     lid = await ready_label(hb.app.state.db, did, sid)
+    prid = new_id()
+    await hb.app.state.db.execute(
+        "INSERT INTO prints (id, session_id, by_user, request_id, label_ids, state, created_at) "
+        "VALUES (?, ?, 1, ?, '[]', 'done', ?)",
+        (prid, sid, new_id(), utcnow()),
+    )
     found = discovered(hb.app)
     assert found, "no routes found"
     assert found <= set(CASES), f"routes without an outsider check: {sorted(found - set(CASES))}"
@@ -321,7 +330,7 @@ async def test_outsider_gets_404_on_every_session_route(hb):
     outsider, _ = await connect_other(hb, "bea-key-0002", "Bea")
     real = {
         "sid": sid, "gid": gid, "pid": pid, "did": did, "cid": hb.collection,
-        "home": hb.collection, "lid": lid,
+        "home": hb.collection, "lid": lid, "prid": prid,
     }  # fmt: skip
     made_up = {
         "did": new_id(),
@@ -330,6 +339,7 @@ async def test_outsider_gets_404_on_every_session_route(hb):
         "pid": new_id(),
         "cid": new_id(),
         "lid": new_id(),
+        "prid": new_id(),
         "home": hb.collection,
     }
     for (method, template), build in CASES.items():

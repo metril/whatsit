@@ -16,6 +16,7 @@ from whatsit.errors import ApiError
 from whatsit.labelmaker_client import LabelMaker, LabelMakerError
 from whatsit.labels import design
 from whatsit.labels.design import LabelRow, find_label, session_labels, want_labels
+from whatsit.labels.printing import as_print, print_labels, refresh
 from whatsit.schemas import (
     AdjustIn,
     Label,
@@ -23,6 +24,7 @@ from whatsit.schemas import (
     PickIn,
     Print,
     Printed,
+    PrintIn,
     RevisionIn,
     Tape,
 )
@@ -92,18 +94,7 @@ async def _prints(db: Any, session_id: str) -> list[Print]:
         "WHERE p.session_id = ? ORDER BY p.created_at, p.id",
         (session_id,),
     )
-    return [
-        Print(
-            id=r["id"],
-            by=r["by_name"],
-            state=r["state"],
-            label_ids=json.loads(r["label_ids"]),
-            printed_ids=json.loads(r["printed_ids"]),
-            problem=r["problem"],
-            created_at=r["created_at"],
-        )
-        for r in rows
-    ]
+    return [as_print(r, r["by_name"]) for r in rows]
 
 
 async def _names(db: Any) -> dict[int, str]:
@@ -219,3 +210,22 @@ async def tapes_of(values: Any) -> list[Tape]:
         return await LabelMaker(values.labelmaker_url, values.labelmaker_key).tapes()
     except LabelMakerError as exc:
         raise ApiError(502, "labelmaker_unreachable", str(exc)) from None
+
+
+@router.post("/sessions/{sid}/prints", status_code=202)
+async def press_print(sid: UUID, body: PrintIn, request: Request, user: CurrentUser) -> Print:
+    """Print the chosen labels in the order shot; the same `request_id` is the same print."""
+    session = await require_session(request, sid, user)
+    _needs_labelmaker(request)
+    return await print_labels(request.app.state, session.id, body.request_id, user)
+
+
+@router.get("/prints/{prid}")
+async def get_print(prid: UUID, request: Request, user: CurrentUser) -> Print:
+    row = await request.app.state.db.fetchone(
+        "SELECT session_id FROM prints WHERE id = ?", (str(prid),)
+    )
+    if row is None:
+        raise NOT_FOUND
+    await require_session(request, UUID(row["session_id"]), user)
+    return await refresh(request.app.state, str(prid))

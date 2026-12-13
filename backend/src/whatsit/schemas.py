@@ -671,6 +671,12 @@ class Print(BaseModel):
     created_at: str
 
 
+class PrintIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: Annotated[str, Field(min_length=8, max_length=64)]
+
+
 class LabelsOut(BaseModel):
     labels: list[Label]
     tape: Tape
