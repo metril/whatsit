@@ -126,9 +126,9 @@ async def test_disconnect_drops_unsaved_receipts_keeps_saved(pl):
     await seed_receipts(app, user.id, collection)
     assert (await c.delete("/api/v1/me/connections/paperless")).status_code == 204
     assert await row(app, user.id) is None
-    assert await states(app, user.id) == ["saved"]
+    assert await states(app, user.id) == ["saving", "saved"]
     lines = await app.state.db.fetchall("SELECT receipt_id FROM receipt_lines")
-    assert [r["receipt_id"] for r in lines] == [f"r{user.id}-4"]
+    assert sorted(r["receipt_id"] for r in lines) == [f"r{user.id}-2", f"r{user.id}-4"]
 
 
 async def test_reconnecting_same_account_keeps_choices_and_receipts(pl):
@@ -153,7 +153,7 @@ async def test_connecting_another_account_drops_them(pl):
     r = await c.put("/api/v1/me/connections/paperless", json={"token": OTHER})
     assert r.json()["ok"] is True
     assert await row(app, user.id) is None
-    assert await states(app, user.id) == ["saved"]
+    assert await states(app, user.id) == ["saving", "saved"]
 
 
 async def test_paperless_url_change_drops_everyones_choices(pl):
@@ -162,7 +162,7 @@ async def test_paperless_url_change_drops_everyones_choices(pl):
     await seed_receipts(app, user.id, collection)
     await app.state.settings.update({"paperless_url": "https://other-paperless.example.com"})
     assert await row(app, user.id) is None
-    assert await states(app, user.id) == ["saved"]
+    assert await states(app, user.id) == ["saving", "saved"]
     # The same address, spelled differently, is the same server.
     await app.state.settings.update({"paperless_url": PL})
     await c.put("/api/v1/me/connections/paperless", json={"token": TOKEN})
@@ -188,3 +188,37 @@ async def test_choices_need_sign_in(make_client):
     _, c = await make_client()
     assert (await c.get("/api/v1/documents/choices")).status_code == 401
     assert (await c.put("/api/v1/documents/choices", json={})).status_code == 401
+
+
+async def test_unreachable_paperless_is_flagged_not_stored(pl):
+    app, c, user, fake, collection = pl
+    await c.put("/api/v1/documents/choices", json=body(collection))
+    assert (await c.get("/api/v1/documents/choices")).json()["unreachable"] is False
+    fake.forced = httpx.Response(503, text="down")
+    got = (await c.get("/api/v1/documents/choices")).json()
+    assert got["unreachable"] is True and got["tags"] == [] and got["tag_ids"] == [1]
+    assert got["problem"] is None
+    fake.forced = None
+    assert (await c.get("/api/v1/documents/choices")).json()["unreachable"] is False
+
+
+async def test_missing_list_permission_is_not_a_refusal(pl):
+    app, c, user, fake, collection = pl
+    fake.deny = {"/tags/": 403, "/document_types/": 403}
+    got = (await c.get("/api/v1/documents/choices")).json()
+    assert got["tags"] == [] and got["problem"] is None
+    assert (await row(app, user.id)) is None or (await row(app, user.id))["problem"] is None
+
+
+async def test_choices_do_not_come_back_after_a_disconnect(pl):
+    app, c, user, fake, collection = pl
+    real = app.state.memberships.require
+
+    async def require_then_disconnect(u, cid):
+        found = await real(u, cid)
+        await c.delete("/api/v1/me/connections/paperless")
+        return found
+
+    app.state.memberships.require = require_then_disconnect
+    await c.put("/api/v1/documents/choices", json=body(collection))
+    assert await row(app, user.id) is None

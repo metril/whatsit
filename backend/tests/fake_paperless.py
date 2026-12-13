@@ -24,6 +24,7 @@ class FakePaperless:
         self.requests: list[httpx.Request] = []
         self.page_size_cap = 100
         self.forced: httpx.Response | Exception | None = None  # answers everything
+        self.deny: dict[str, int] = {}  # path (after /api) -> status, for a missing permission
         self.thumb_type = "image/webp"
         self.thumb_body = PNG
         mock.route(host="paperless.example.com").mock(side_effect=self._handle)
@@ -61,6 +62,8 @@ class FakePaperless:
             return httpx.Response(401, json={"detail": "Invalid token."})
         path = request.url.path.removeprefix("/api")
         q = request.url.params
+        if path in self.deny:
+            return httpx.Response(self.deny[path], json={"detail": "no"})
         if path == "/ui_settings/":
             return httpx.Response(200, json={"user": {"username": account}})
         if path == "/tags/":

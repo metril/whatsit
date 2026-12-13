@@ -11,6 +11,9 @@ from whatsit.paperless_client import REFUSED, Paperless, PaperlessError, Paperle
 from whatsit.schemas import User
 
 FIRST_LOOK_DAYS = 90
+# A row is only written while the person still has a token: a disconnect that lands in between
+# must not be undone by a late write.
+_STILL_CONNECTED = "EXISTS (SELECT 1 FROM users WHERE id = ? AND paperless_token IS NOT NULL)"
 
 
 async def paperless_for(state: Any, user_id: int) -> Paperless | None:
@@ -34,23 +37,26 @@ async def get_choices(state: Any, user: User) -> Choices:
     row = await _row(state.db, user.id)
     tags: list[Named] = []
     types: list[Named] = []
-    refused = False
+    refused = unreachable = False
     try:
         tags, types = await client.tags(), await client.types()
     except PaperlessRefused:
         refused = True
         await state.db.execute(
-            "INSERT INTO document_choices (user_id, problem) VALUES (?, ?) "
-            "ON CONFLICT (user_id) DO UPDATE SET problem = excluded.problem",
-            (user.id, REFUSED),
+            "INSERT INTO document_choices (user_id, problem) SELECT ?, ? WHERE "
+            + _STILL_CONNECTED
+            + " ON CONFLICT (user_id) DO UPDATE SET problem = excluded.problem",
+            (user.id, REFUSED, user.id),
         )
         row = await _row(state.db, user.id)
     except PaperlessError:
-        pass  # the lists stay empty; what was chosen is still shown
-    return _shown(row, tags, types, REFUSED if refused else None)
+        unreachable = True  # the lists stay empty; what was chosen is still shown
+    return _shown(row, tags, types, REFUSED if refused else None, unreachable)
 
 
-def _shown(row: Any, tags: list[Named], types: list[Named], problem: str | None) -> Choices:
+def _shown(
+    row: Any, tags: list[Named], types: list[Named], problem: str | None, unreachable: bool
+) -> Choices:
     return Choices(
         connected=True,
         collection_id=row["collection_id"] if row else None,
@@ -60,6 +66,7 @@ def _shown(row: Any, tags: list[Named], types: list[Named], problem: str | None)
         types=types,
         checked_at=row["checked_at"] if row else None,
         problem=problem or (row["problem"] if row else None),
+        unreachable=unreachable,
     )
 
 
@@ -76,18 +83,21 @@ async def set_choices(state: Any, user: User, body: ChoicesIn) -> Choices:
         cursor = (datetime.now(UTC) - timedelta(days=FIRST_LOOK_DAYS)).isoformat()
     await state.db.execute(
         "INSERT INTO document_choices (user_id, collection_id, tag_ids, type_ids, cursor, problem) "
-        "VALUES (?, ?, ?, ?, ?, NULL) ON CONFLICT (user_id) DO UPDATE SET "
+        "SELECT ?, ?, ?, ?, ?, NULL WHERE "
+        + _STILL_CONNECTED
+        + " ON CONFLICT (user_id) DO UPDATE SET "
         "collection_id = excluded.collection_id, tag_ids = excluded.tag_ids, "
         "type_ids = excluded.type_ids, cursor = excluded.cursor, problem = NULL",
-        (user.id, collection.id, json.dumps(tag_ids), json.dumps(type_ids), cursor),
+        (user.id, collection.id, json.dumps(tag_ids), json.dumps(type_ids), cursor, user.id),
     )
     return await get_choices(state, user)
 
 
 async def forget_documents(db: Database, user_id: int) -> list[tuple[str, tuple[Any, ...]]]:
     """For the transaction that ends a connection: choices go, and so do receipts not yet saved
-    (their lines go with them). Saved receipts are history and stay."""
+    (their lines go with them). Saved receipts are history, and one still saving may have changed
+    Homebox already: it stays until a token is back to finish or fail it."""
     return [
         ("DELETE FROM document_choices WHERE user_id = ?", (user_id,)),
-        ("DELETE FROM receipts WHERE user_id = ? AND state != 'saved'", (user_id,)),
+        ("DELETE FROM receipts WHERE user_id = ? AND state NOT IN ('saved', 'saving')", (user_id,)),
     ]

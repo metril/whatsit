@@ -34,7 +34,9 @@ async def test_token_header_and_version(fake):
 async def test_refused_is_401_and_403_only(fake, status):
     fake.forced = httpx.Response(status, json={"detail": "no"})
     with pytest.raises(PaperlessRefused):
-        await client().tags()
+        await client().document(1)
+    with pytest.raises(PaperlessRefused):
+        await client().changed("2026-01-01T00:00:00+00:00", [5], [])
     for other in (400, 404, 429, 500, 503):
         fake.forced = httpx.Response(other, json={"detail": "x"})
         with pytest.raises(PaperlessError) as caught:
@@ -90,7 +92,32 @@ async def test_changed_follows_pages_and_stops_at_limit(fake, monkeypatch):
     assert WRONG_HOST not in str(fake.requests)
     monkeypatch.setattr(paperless_client, "MAX_DOCS", 120)
     found = await client().changed("2026-01-01T00:00:00+00:00", [5], [])
-    assert [d.id for d in found] == list(range(1, 121))  # the oldest first; the rest next round
+    # Older than the cut point only: the document at the cut may have neighbours not yet read.
+    assert [d.id for d in found] == list(range(1, 120))
+
+
+async def test_capped_filter_holds_back_newer_documents_of_the_other(fake, monkeypatch):
+    for i in range(1, 201):
+        fake.doc(i, f"2026-03-01T10:{i // 60:02d}:{i % 60:02d}+00:00", tags=[5])
+    fake.doc(500, "2026-03-02T00:00:00+00:00", document_type=7)
+    monkeypatch.setattr(paperless_client, "MAX_DOCS", 120)
+    found = await client().changed("2026-01-01T00:00:00+00:00", [5], [7])
+    assert [d.id for d in found] == list(range(1, 120))  # not 500: the cursor would skip 121-200
+    monkeypatch.setattr(paperless_client, "MAX_DOCS", 1000)
+    assert 500 in [d.id for d in await client().changed("2026-01-01T00:00:00+00:00", [5], [7])]
+
+
+async def test_listing_403_is_no_names_but_401_is_refused(fake):
+    fake.doc(1, "2026-03-01T10:00:00+00:00", tags=[5], correspondent=3)
+    fake.correspondent_names = {3: "Example Shop"}
+    fake.deny = {"/correspondents/": 403, "/tags/": 403, "/document_types/": 403}
+    found = await client().changed("2026-01-01T00:00:00+00:00", [5], [])
+    assert [(d.id, d.correspondent) for d in found] == [(1, None)]
+    assert (await client().document(1)).correspondent is None
+    assert await client().tags() == [] and await client().types() == []
+    fake.deny = {"/tags/": 401}
+    with pytest.raises(PaperlessRefused):
+        await client().tags()
 
 
 async def test_changed_compares_times_not_text(fake):

@@ -23,3 +23,4 @@ class Choices(BaseModel):
     types: list[Named] = []
     checked_at: str | None = None
     problem: str | None = None
+    unreachable: bool = False  # not stored: Paperless could not be asked just now

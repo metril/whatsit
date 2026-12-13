@@ -34,6 +34,10 @@ class PaperlessRefused(PaperlessError):  # 401 or 403
     pass
 
 
+class _NoPermission(PaperlessError):  # 403 on a list of names: the account may not view them
+    pass
+
+
 @dataclass(frozen=True)
 class PaperDoc:
     id: int
@@ -58,10 +62,10 @@ class Paperless:
         self._token = token
 
     async def tags(self) -> list[Named]:
-        return _named(await self._rows("/tags/", {}, MAX_DOCS))
+        return _named(await self._names("/tags/", {}))
 
     async def types(self) -> list[Named]:
-        return _named(await self._rows("/document_types/", {}, MAX_DOCS))
+        return _named(await self._names("/document_types/", {}))
 
     async def changed(self, since: str, tag_ids: list[int], type_ids: list[int]) -> list[PaperDoc]:
         """Every document with a chosen tag or type modified after `since`, oldest first."""
@@ -71,6 +75,7 @@ class Paperless:
         if type_ids:
             asked.append({"document_type__id__in": ",".join(str(i) for i in type_ids)})
         found: dict[int, dict] = {}
+        cuts: list[datetime] = []  # where a filter stopped short of what Paperless has
         for choice in asked:
             params = {
                 **choice,
@@ -78,9 +83,18 @@ class Paperless:
                 "ordering": "modified,id",
                 "fields": _LIST_FIELDS,
             }
-            for row in await self._rows("/documents/", params, MAX_DOCS):
+            got, cut = await self._read("/documents/", params, MAX_DOCS, listing=False)
+            for row in got:
                 found.setdefault(_int(row.get("id")), row)
+            if cut:
+                cuts.append(_moment(_text(got[-1], "modified")))
         rows = sorted(found.values(), key=lambda r: (_moment(_text(r, "modified")), r["id"]))
+        if cuts:
+            # Past the oldest cut, a filter may hold documents not read yet, and the caller moves
+            # its cursor to the newest one returned. The document at the cut may have tied
+            # neighbours too, so only older ones count (unless that leaves nothing at all).
+            older = [r for r in rows if _moment(_text(r, "modified")) < min(cuts)]
+            rows = older or rows[:MAX_DOCS]
         names = await self._correspondents({r.get("correspondent") for r in rows})
         return [_doc(r, names, "") for r in rows]
 
@@ -104,36 +118,50 @@ class Paperless:
         names: dict[int, str] = {}
         for start in range(0, len(wanted), PAGE_SIZE):
             chunk = ",".join(str(i) for i in wanted[start : start + PAGE_SIZE])
-            for row in await self._rows("/correspondents/", {"id__in": chunk}, MAX_DOCS):
+            for row in await self._names("/correspondents/", {"id__in": chunk}):
                 if isinstance(row.get("id"), int) and isinstance(row.get("name"), str):
                     names[row["id"]] = row["name"]
         return names
 
-    async def _rows(self, path: str, params: dict[str, str], cap: int) -> list[dict]:
+    async def _names(self, path: str, params: dict[str, str]) -> list[dict]:
+        """Names of tags, types or correspondents. Without the permission to view them: none."""
+        try:
+            return (await self._read(path, params, MAX_DOCS, listing=True))[0]
+        except _NoPermission:
+            return []
+
+    async def _read(
+        self, path: str, params: dict[str, str], cap: int, *, listing: bool
+    ) -> tuple[list[dict], bool]:
+        """(rows, cut): every page by number, and whether the cap stopped it with more left."""
         rows: list[dict] = []
         number = 1
+        more = False
         while len(rows) < cap:
             page = await self._get(
-                path, {**params, "page": str(number), "page_size": str(PAGE_SIZE)}
+                path,
+                {**params, "page": str(number), "page_size": str(PAGE_SIZE)},
+                listing=listing,
             )
             results = page.get("results") if isinstance(page, dict) else None
             if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
                 raise PaperlessError(ODD)
             rows += results
-            if page.get("next") is None or not results:
+            more = page.get("next") is not None and bool(results)
+            if not more:
                 break
             number += 1
-        return rows[:cap]
+        return rows[:cap], more or len(rows) > cap
 
-    async def _get(self, path: str, params: dict[str, str]) -> Any:
-        _, _, body = await self._call(path, params, MAX_LIST_BYTES)
+    async def _get(self, path: str, params: dict[str, str], *, listing: bool = False) -> Any:
+        _, _, body = await self._call(path, params, MAX_LIST_BYTES, listing=listing)
         try:
             return await asyncio.to_thread(parse_json, body)
         except ValueError:
             raise PaperlessError(ODD) from None
 
     async def _call(
-        self, path: str, params: dict[str, str], max_bytes: int
+        self, path: str, params: dict[str, str], max_bytes: int, *, listing: bool = False
     ) -> tuple[int, dict[str, str], bytes]:
         try:
             status, headers, body = await exchange(
@@ -151,6 +179,8 @@ class Paperless:
             )
         except SendFailed as exc:
             raise PaperlessError(str(exc)) from None
+        if status == 403 and listing:
+            raise _NoPermission(ODD)
         if status in (401, 403):
             raise PaperlessRefused(REFUSED)
         if status >= 500:

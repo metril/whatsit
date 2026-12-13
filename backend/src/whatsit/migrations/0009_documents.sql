@@ -41,7 +41,7 @@ CREATE TABLE receipt_lines (
     item_id TEXT,
     item_name TEXT,
     reason TEXT NOT NULL DEFAULT '',
-    replace TEXT NOT NULL DEFAULT '[]',
+    replace_fields TEXT NOT NULL DEFAULT '[]',
     linked_at TEXT,
     filled_at TEXT,
     problem TEXT
