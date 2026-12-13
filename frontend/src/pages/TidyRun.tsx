@@ -315,6 +315,7 @@ export function TidyRun({ admin = false }: { admin?: boolean }) {
       <div className="page-head">
         <p><Link to="/tidy">Back to Tidy</Link></p>
         <h1>Tidy</h1>
+        {q.data?.origin === "chat" && <p><span className="tag">From chat</span></p>}
         <p className="lede">Tick what to keep, then save. Nothing is changed in Homebox until you do.</p>
         <p><WhatsSent /></p>
       </div>

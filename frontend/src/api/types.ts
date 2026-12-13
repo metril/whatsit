@@ -521,3 +521,46 @@ export interface TidyApproveIn {
   tags: string[];
   place: boolean;
 }
+
+export interface Cited {
+  id: string;
+  name: string;
+  place: string[];
+  url: string | null;
+}
+export interface ChatPart {
+  text?: string | null;
+  item?: string | null;
+}
+export interface Proposal {
+  tidy_id: string;
+  items: TidyItem[];
+  skipped: string[];
+}
+export interface ChatMessage {
+  id: string;
+  role: "person" | "whatsit";
+  text: string;
+  parts: ChatPart[];
+  cited: Cited[];
+  proposal: Proposal | null;
+  created_at: string;
+}
+export interface Chat {
+  id: string;
+  collection_id: string;
+  created_at: string;
+  messages: ChatMessage[];
+}
+export interface ChatSummary {
+  id: string;
+  collection_id: string;
+  created_at: string;
+  title: string;
+  count: number;
+  touched_at: string;
+}
+export interface MessageIn {
+  text: string;
+  request_id: string;
+}

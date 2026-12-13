@@ -5,6 +5,7 @@ import { person } from "./capture/person.ts";
 import { Shell } from "./components/Shell.tsx";
 import { Loading, Unreachable } from "./components/Screens.tsx";
 import { Connections } from "./pages/Connections.tsx";
+import { Ask } from "./pages/Ask.tsx";
 import { Find } from "./pages/Find.tsx";
 import { Documents } from "./pages/Documents.tsx";
 import { Receipt } from "./pages/Receipt.tsx";
@@ -55,6 +56,7 @@ export function App() {
       <Route element={<Shell user={user} />}>
         <Route index element={<Home user={user} />} />
         <Route path="find" element={<Find admin={user.is_admin} />} />
+        <Route path="find/ask/:chatId?" element={<Ask admin={user.is_admin} />} />
         <Route path="sessions/:sessionId" element={<Sheet user={user} />} />
         <Route path="sessions/:sessionId/labels" element={<Labels />} />
         <Route path="documents" element={<Documents />} />
