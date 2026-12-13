@@ -185,11 +185,13 @@ describe("Find", () => {
     renderApp("/find");
     await pick(user);
     await screen.findByRole("heading", { name: "Find didn't work" });
-    expect(screen.getByRole("heading", { name: "Find didn't work" })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Find didn't work" })).toHaveFocus());
     await user.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByRole("heading", { name: "Where it is" })).toHaveFocus();
+    const where = await screen.findByRole("heading", { name: "Where it is" });
+    await waitFor(() => expect(where).toHaveFocus());
     await user.click(screen.getByRole("button", { name: "Find another" }));
-    expect(await screen.findByRole("button", { name: "Take photo" })).toHaveFocus();
+    const shutter = await screen.findByRole("button", { name: "Take photo" });
+    await waitFor(() => expect(shutter).toHaveFocus());
   });
 
   it("focus goes to cancel while looking, then to take photo", async () => {
@@ -199,9 +201,10 @@ describe("Find", () => {
     renderApp("/find");
     await pick(user);
     const cancel = await screen.findByRole("button", { name: "Cancel" });
-    expect(cancel).toHaveFocus();
+    await waitFor(() => expect(cancel).toHaveFocus());
     await user.click(cancel);
-    expect(await screen.findByRole("button", { name: "Take photo" })).toHaveFocus();
+    const shutter = await screen.findByRole("button", { name: "Take photo" });
+    await waitFor(() => expect(shutter).toHaveFocus());
   });
 
   it("not found names the collection that was searched", async () => {
