@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { createOutbox } from "./outbox.ts";
+import { sendShot } from "./send.ts";
 import { fakeUploads, shot } from "../test/uploads.ts";
 
 let idb: IDBFactory;
@@ -121,5 +122,44 @@ describe("outbox", () => {
     expect(new Uint8Array(back!.bytes)).toEqual(new Uint8Array(x.bytes));
     expect(wrote.length).toBeGreaterThan(0);
     expect(wrote).not.toContain("shots");
+  });
+
+  it("retake keeps replaces across reload", async () => {
+    const a = fresh();
+    const x = shot({ replaces: "00000000-0000-4000-8000-0000000000aa" });
+    await a.keep(x);
+    a.close();
+    const b = fresh();
+    expect((await b.meta())[0].replaces).toBe(x.replaces);
+    expect((await b.take(x.id))?.replaces).toBe(x.replaces);
+    await b.refuse([x.id], "photo_conflict"); // a refusal and a retry rewrite only the small row
+    await b.retry([x.id]);
+    expect((await b.take(x.id))?.replaces).toBe(x.replaces);
+  });
+
+  it("old photo stays until the new one is confirmed", async () => {
+    const o = fresh();
+    const s = fakeUploads(1);
+    const x = shot({ replaces: "00000000-0000-4000-8000-0000000000aa" });
+    s.failOnce.add(x.id);
+    await o.keep(x);
+    expect(await sendShot(x)).toMatchObject({ ok: false, kind: "retry" });
+    expect(s.replaced.size).toBe(0); // nothing asked the server to drop the old one yet
+    expect(s.queries[0]).toContain(`replaces=${x.replaces}`); // the failed try named it too: the server drops it only on success
+    expect(await o.take(x.id)).toBeDefined(); // the new photo is still on the phone
+    expect(await sendShot(x)).toEqual({ ok: true });
+    expect(s.replaced.get(x.id)).toBe(x.replaces);
+  });
+
+  it("a refused replaces is sent again as a new photo of the same item", async () => {
+    const s = fakeUploads(1);
+    s.badReplaces = true;
+    const x = shot({ replaces: "00000000-0000-4000-8000-0000000000aa" });
+    expect(await sendShot(x)).toEqual({ ok: true });
+    expect(s.stored).toEqual([x.id]);
+    expect(s.replaced.size).toBe(0);
+    expect(s.queries).toHaveLength(2);
+    expect(s.queries[1]).not.toContain("replaces");
+    expect(s.queries[1]).toContain(`group=${x.groupId}`);
   });
 });

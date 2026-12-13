@@ -6,6 +6,7 @@ import { putDraft, useSessionTags } from "../api/query.ts";
 import type { Box, Draft, DraftEdit, ItemHit, Photo } from "../api/types.ts";
 import { useDrafts as useTouched } from "../lib/drafts.ts";
 import { Button } from "./Button.tsx";
+import { CorrectBox } from "./CorrectBox.tsx";
 import { CropBox } from "./CropBox.tsx";
 import { DuplicateNotice } from "./DuplicateNotice.tsx";
 import { ItemPicker } from "./ItemPicker.tsx";
@@ -14,6 +15,7 @@ import { Marks } from "./FrameResult.tsx";
 import { Notice } from "./Notice.tsx";
 import { SizeButtons } from "./SizeButtons.tsx";
 import { TagPicker } from "./TagPicker.tsx";
+import { useUndo } from "./useUndo.tsx";
 
 type Text = "name" | "description" | "manufacturer" | "model_number" | "serial_number" | "size" | "notes";
 /** Only what the person touched: `quantity` stays text until it is checked. */
@@ -54,6 +56,7 @@ export function DraftEditor({
   draft,
   photos,
   sessionId,
+  collectionId,
   recent,
   stale,
   followId,
@@ -63,6 +66,7 @@ export function DraftEditor({
   draft: Draft;
   photos: Photo[];
   sessionId: string;
+  collectionId?: string;
   recent: string[];
   stale?: boolean;
   followId?: string;
@@ -130,7 +134,8 @@ export function DraftEditor({
     return () => guard(id, null);
   }, [guard, draft.id]);
 
-  const locked = draft.state === "saving" || draft.state === "saved" || draft.state === "skipped";
+  const undoing = useUndo(() => void client.invalidateQueries({ queryKey: ["drafts", sessionId] }));
+  const locked = draft.state === "saving" || draft.state === "saved" || draft.state === "skipped" || draft.correcting;
   const value = (k: Text) => touched[k] ?? draft[k];
   const crop = "crop" in touched ? (touched.crop ?? null) : draft.crop;
 
@@ -271,6 +276,39 @@ export function DraftEditor({
     }
     setBusy(false);
   }
+  /** Send what was typed first, then the person's words; the item says "Correcting…" until a poll shows the result. */
+  async function correct(words: string) {
+    if (!(await send())) throw new Error("Fix what is marked above first.");
+    await run(async () => {
+      try {
+        took(await api.correct(latest.current.draft.id, revision.current, words));
+        setNote(null);
+        setProblem(null);
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "draft_changed") refresh();
+        throw e;
+      }
+    });
+  }
+  /** A copy beside this item: one, without the serial number and size. It appears with the next read. */
+  async function splitOff() {
+    setBusy(true);
+    if (await send()) {
+      await run(async () => {
+        try {
+          await api.split(latest.current.draft.id, revision.current);
+          setNote(null);
+          setProblem(null);
+        } catch (e) {
+          if (e instanceof ApiError && e.code === "draft_changed") {
+            setNote("Someone else changed this. Showing their version.");
+          } else setProblem({ size: false, text: e instanceof Error ? e.message : "That didn't work. Try again." });
+        }
+        refresh();
+      });
+    }
+    setBusy(false);
+  }
   const cropChanged = (c: Box | null) => {
     set("crop", c);
     clearTimeout(timer.current);
@@ -348,16 +386,25 @@ export function DraftEditor({
         )}
         {!locked && !draft.target_id && state === "ready" && !picker && <Button data-opener="add" onClick={() => setPicker({ from: "add" })}>Add to an item in Homebox</Button>}
         {!locked && picker && (
-          <ItemPicker sessionId={sessionId} quantity={draft.quantity} suggested={picker.suggested} onPick={(item, add) => aim(item, add)} onClose={() => closePicker(picker.from)} />
+          <ItemPicker sessionId={sessionId} collectionId={collectionId} quantity={draft.quantity} suggested={picker.suggested} onPick={(item, add) => aim(item, add)} onClose={() => closePicker(picker.from)} />
         )}
         {state === "saved" && draft.homebox_url && (
           <a className="btn" href={draft.homebox_url} target="_blank" rel="noopener noreferrer">Open in Homebox</a>
         )}
+        {state === "saved" && draft.can_undo && (
+          <>
+            <Button busy={undoing.busy === draft.id} onClick={() => void undoing.undo(draft)}>Undo</Button>
+            {undoing.problem && <p className="field-error" role="alert">{undoing.problem}</p>}
+            {undoing.dialog}
+          </>
+        )}
+        {(state === "ready" || draft.correcting) && <CorrectBox draft={draft} onSend={correct} />}
         <div className="row">
           {state === "ready" && (
             <>
               <Button variant="primary" busy={busy} onClick={() => void act("approve")}>Approve</Button>
               <Button busy={busy} onClick={() => void act("skip")}>Skip</Button>
+              {!draft.correcting && <Button busy={busy} onClick={() => void splitOff()}>Split off one</Button>}
             </>
           )}
           {(state === "approved" || state === "skipped" || state === "save_failed" || state === "saving") && <Button busy={busy} onClick={() => void act("reopen")}>Reopen</Button>}

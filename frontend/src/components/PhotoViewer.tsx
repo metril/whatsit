@@ -26,6 +26,7 @@ export function PhotoViewer({
   onClose,
   onRemove,
   onMove,
+  onRetake,
   polled,
   drafts,
   aside,
@@ -37,6 +38,8 @@ export function PhotoViewer({
   onClose: () => void;
   onRemove: (s: Shown) => void;
   onMove: (s: Shown) => void;
+  /** Shoot this photo again: the new one stands in for it once the server has it. */
+  onRetake?: (s: Shown) => void;
   polled?: number;
   /** What was found in the item this photo belongs to: its boxes are drawn on the photo. */
   drafts?: (s: Shown) => Draft[];
@@ -86,6 +89,7 @@ export function PhotoViewer({
           <Button onClick={() => step(-1)} unavailable={index === 0} aria-label="Previous photo">←</Button>
           <Button onClick={() => step(1)} unavailable={index === shown.length - 1} aria-label="Next photo">→</Button>
           <Button onClick={() => onMove(here)}>Move to another place</Button>
+          {onRetake && !here.photo.purged && <Button onClick={() => onRetake(here)}>Retake</Button>}
           <Button variant="danger" onClick={() => onRemove(here)}>Remove photo</Button>
           <Button onClick={onClose}>Close</Button>
         </div>

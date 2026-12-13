@@ -3,18 +3,37 @@ from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
 
-from whatsit import drafts
+from whatsit import autosave, drafts, undo
 from whatsit.auth import CurrentUser
 from whatsit.errors import ApiError
 from whatsit.recognise.tags import tags_for
-from whatsit.schemas import Draft, DraftEdit, ItemHit, RevisionIn, SureOut, Tag, TargetIn
-from whatsit.sessions import DraftRow, require_draft, require_session
+from whatsit.schemas import (
+    AutoSaveIn,
+    CorrectIn,
+    Draft,
+    DraftEdit,
+    ItemHit,
+    MergeIn,
+    RevisionIn,
+    Session,
+    SureOut,
+    Tag,
+    TargetIn,
+    UndoIn,
+)
+from whatsit.sessions import NOT_FOUND, DraftRow, find_draft, require_draft, require_session
+from whatsit.spending import stamp
 
 router = APIRouter(prefix="/api/v1")
 
 
 def _link(request: Request) -> str | None:
     return request.app.state.settings.get().homebox_url
+
+
+def _wake(request: Request) -> None:
+    if checker := getattr(request.app.state, "checker", None):
+        checker.wake()
 
 
 async def _picked(
@@ -55,6 +74,64 @@ async def approve_draft(did: UUID, body: RevisionIn, request: Request, user: Cur
         request.app.state.memberships,
         draft,
         body.revision,
+        user,
+        homebox_url=_link(request),
+    )
+
+
+@router.post("/drafts/{did}/correct", status_code=202)
+async def correct_draft(did: UUID, body: CorrectIn, request: Request, user: CurrentUser) -> Draft:
+    """Say in words what is wrong: the photos are read again with the words, as a queued job."""
+    draft = await require_draft(request, did, user)
+    return await drafts.ask_correction(
+        request.app.state.db,
+        request.app.state.jobs,
+        draft,
+        body.revision,
+        body.words,
+        user,
+        homebox_url=_link(request),
+    )
+
+
+@router.post("/sessions/{sid}/merge")
+async def merge_drafts(sid: UUID, body: MergeIn, request: Request, user: CurrentUser) -> Draft:
+    """Fold drafts into the first one chosen. All or nothing."""
+    session = await require_session(request, sid, user)
+    db = request.app.state.db
+    found = []
+    for pick in (body.keep, *body.others):
+        draft = await find_draft(db, pick.id)
+        if draft is None or draft.session_id != session.id:
+            raise NOT_FOUND
+        found.append((draft, pick.revision))
+    made = await drafts.merge(
+        db, request.app.state.jobs, *found[0], found[1:], homebox_url=_link(request)
+    )
+    _wake(request)
+    return made
+
+
+@router.post("/drafts/{did}/split", status_code=201)
+async def split_draft(did: UUID, body: RevisionIn, request: Request, user: CurrentUser) -> Draft:
+    draft = await require_draft(request, did, user)
+    made = await drafts.split(
+        request.app.state.db, draft, body.revision, homebox_url=_link(request)
+    )
+    _wake(request)
+    return made
+
+
+@router.post("/drafts/{did}/undo")
+async def undo_draft(did: UUID, body: UndoIn, request: Request, user: CurrentUser) -> Draft:
+    """Take a saved item back out of Homebox when nobody changed it there (or `anyway`)."""
+    draft = await require_draft(request, did, user)
+    return await undo.undo(
+        request.app.state.db,
+        request.app.state.memberships,
+        draft,
+        body.revision,
+        body.anyway,
         user,
         homebox_url=_link(request),
     )
@@ -122,3 +199,20 @@ async def save_session(sid: UUID, request: Request, user: CurrentUser) -> dict[s
     """Save every approved draft of the session (and retry the ones that did not save)."""
     row = await require_session(request, sid, user)
     return {"queued": await request.app.state.saver.save_session(row.id)}
+
+
+@router.put("/sessions/{sid}/auto-save")
+async def put_auto_save(
+    sid: UUID, body: AutoSaveIn, request: Request, user: CurrentUser
+) -> Session:
+    """Switch auto-save on or off: while on, sure drafts read from now on go to Homebox as they
+    are found, with the key of whoever switched it on."""
+    row = await require_session(request, sid, user)
+    return await autosave.set_auto_save(
+        request.app.state.db,
+        request.app.state.memberships,
+        row,
+        body.on,
+        user,
+        now=stamp(request.app.state.jobs.now()),
+    )

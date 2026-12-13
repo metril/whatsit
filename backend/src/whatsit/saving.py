@@ -70,6 +70,7 @@ STILL_PREPARING = "{n} photo was still being prepared and wasn't sent."
 STILL_PREPARING_MANY = "{n} photos were still being prepared and weren't sent."
 TARGET_GONE = "That item isn't in Homebox any more. Choose again or save as new."
 BULK = "sure"  # `approved_how` of a draft approved with "approve every sure draft"
+AUTO = "auto"  # `approved_how` of a draft that auto-save approved
 NOT_SURE = "This is no longer sure. Look at it again."
 QUANTITY_MOVED = "Its quantity was changed in Homebox, so none was added. Check it there."
 TARGET_UNSURE = "Homebox couldn't find the item just now. Saving will try again."
@@ -132,6 +133,35 @@ class Job:
     target_id: str | None = None
     add_quantity: bool = False
     approved_how: str | None = None
+
+
+_SNAPSHOT = ("name", "description", "quantity", "manufacturer", "modelNumber", "serialNumber",
+             "notes", "locationId", "archived")  # fmt: skip
+
+
+def _ids(rows: Any) -> list[str]:
+    found = [r.get("id") for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    return sorted(str(i) for i in found if i)
+
+
+def snapshot(item: dict) -> dict:
+    """What an item looks like when whatsit has finished with it, to tell later if anybody changed
+    it. Tags and attachments are their ids, sorted; custom fields are name, type and value."""
+    parent = item.get("parent")
+    custom = item.get("fields")
+    kept = {k: item.get(k) for k in _SNAPSHOT}
+    kept["parent"] = parent.get("id") if isinstance(parent, dict) else None
+    kept["tags"] = _ids(item.get("tags"))
+    kept["attachments"] = _ids(item.get("attachments"))
+    kept["fields"] = sorted(
+        (
+            [str(f.get("name")), str(f.get("type")), f.get(f"{f.get('type')}Value")]
+            for f in (custom if isinstance(custom, list) else [])
+            if isinstance(f, dict)
+        ),
+        key=str,
+    )
+    return kept
 
 
 def item_name(name: str, size: str) -> str:
@@ -198,6 +228,19 @@ class Saver:
         if rows:
             self._wake.set()
         return len(rows)
+
+    async def claim(self, draft_id: str) -> bool:
+        """Claim one draft that auto-save approved, and nothing else. Returns whether it was."""
+        row = await self._db.fetchone(
+            "UPDATE drafts SET state = 'saving', problem = NULL, revision = revision + 1, "
+            "touched_at = ? WHERE id = ? AND state = 'approved' AND approved_how = ? "
+            "AND approved_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM photos p "
+            "WHERE p.id = drafts.photo_id AND p.deleted_at IS NOT NULL) RETURNING id",
+            (utcnow(), draft_id, AUTO),
+        )
+        if row is not None:
+            self._wake.set()
+        return row is not None
 
     async def drain(self) -> None:
         """For tests: work until nothing can be done before the clock moves."""
@@ -480,7 +523,9 @@ class Saver:
             await self._work_target(did, job, job.target_id)
             return
         made = steps.get("create")
-        if made is None and job.approved_how == BULK:
+        if made is None and job.approved_how in (BULK, AUTO):
+            if job.approved_how == AUTO:
+                await self._still_switched_on(did, job)  # raises _Gone when it is not
             await self._still_sure(did)  # raises _Gone when it is not
         if made is None or made["outcome"] != "done":
             await self._new_tags(did, job)
@@ -557,6 +602,47 @@ class Saver:
             (did, utcnow()),
         )
         await self._done(did, "quantity")
+
+    async def _still_switched_on(self, did: str, job: Job) -> None:
+        """Auto-save approved this draft: the switch must still be on, by the same person, and
+        the draft read since it went on."""
+        if not await self._gate_open(did):
+            await self._release(did)
+
+    async def _gate_open(self, did: str) -> bool:
+        row = await self._db.fetchone(
+            "SELECT 1 FROM drafts d JOIN sessions s ON s.id = d.session_id WHERE d.id = ? "
+            "AND s.auto_save_by = d.approved_by AND d.created_at >= s.auto_save_at",
+            (did,),
+        )
+        return row is not None
+
+    async def _release(self, did: str, *, unsent: bool = False) -> None:
+        """Back to `ready`, approval cleared. `unsent`: a `create` step that was never sent goes."""
+        statements = [
+            (
+                "UPDATE drafts SET state = 'ready', problem = NULL, approved_by = NULL, "
+                "approved_at = NULL, approved_how = NULL, revision = revision + 1, "
+                "touched_at = ? WHERE id = ? AND state = 'saving'",
+                (utcnow(), did),
+            ),
+            (
+                "DELETE FROM save_steps WHERE draft_id = ? AND step IN ('trouble', 'bug', "
+                "'wait') AND (SELECT state FROM drafts WHERE id = ?) = 'ready'",
+                (did, did),
+            ),
+        ]
+        if unsent:
+            statements.append(
+                (
+                    "DELETE FROM save_steps WHERE draft_id = ? AND step = 'create' "
+                    "AND outcome = 'started' AND homebox_id IS NULL "
+                    "AND (SELECT state FROM drafts WHERE id = ?) = 'ready'",
+                    (did, did),
+                )
+            )
+        await self._db.execute_atomic(statements)
+        raise _Gone
 
     async def _still_sure(self, did: str) -> None:
         """A draft approved as sure is looked at again before anything is made: a twin may have
@@ -667,6 +753,8 @@ class Saver:
             if found is not None:
                 await self._made(did, found)
                 return found
+            if job.approved_how == AUTO and not await self._gate_open(did):
+                await self._release(did, unsent=True)  # not there, and nobody wants it now
             # Not there: one saver takes the second try (the row must still be as it was read).
             took = await self._db.fetchone(
                 "UPDATE save_steps SET started_at = ? WHERE draft_id = ? AND step = 'create' "
@@ -681,13 +769,23 @@ class Saver:
         known = {t.id for t in await client.tags()}  # all that can fail comes before the record
         marker = row["marker"] if row is not None else MARKER.format(secrets.token_hex(8))
         if row is None:
+            gate = (
+                " AND EXISTS (SELECT 1 FROM drafts d JOIN sessions s ON s.id = d.session_id "
+                "WHERE d.id = ? AND s.auto_save_by = d.approved_by "
+                "AND d.created_at >= s.auto_save_at)"
+                if job.approved_how == AUTO
+                else ""
+            )
             fresh = await self._db.fetchone(
                 "INSERT INTO save_steps (draft_id, step, marker, outcome, started_at) "
-                "VALUES (?, 'create', ?, 'started', ?) ON CONFLICT DO NOTHING RETURNING marker",
-                (did, marker, _stamp(self._clock())),
+                f"SELECT ?, 'create', ?, 'started', ? WHERE true{gate} "
+                "ON CONFLICT DO NOTHING RETURNING marker",
+                (did, marker, _stamp(self._clock()), *((did,) if gate else ())),
             )
-            if fresh is None:  # someone else got there first: they are making it
-                raise _Later(self._clock() + ADOPT_AFTER_S)
+            if fresh is None:
+                if gate and not await self._gate_open(did):
+                    await self._release(did)  # switched off meanwhile: nothing is made
+                raise _Later(self._clock() + ADOPT_AFTER_S)  # someone else is making it
         item = NewItem(
             name=item_name(str(job.value.get("name", "")), str(job.value.get("size", ""))),
             description=self._description(job, marker),
@@ -836,6 +934,10 @@ class Saver:
 
     async def _finish(self, did: str, item_id: str, left_out: int = 0) -> None:
         job = await self._load(did)
+        kept = None
+        if job.target_id is None:  # an item whatsit made: remember how it looks, for undo
+            made = await (await self._client(job)).item(item_id)
+            kept = json.dumps(snapshot(made))
         note = None
         if left_out:
             text = STILL_PREPARING if left_out == 1 else STILL_PREPARING_MANY
@@ -847,10 +949,11 @@ class Saver:
         # that was there already has no place to keep.
         done = await self._db.fetchone(
             "UPDATE drafts SET state = 'saved', saved_at = ?, homebox_id = ?, problem = NULL, "
-            "note = ?, revision = revision + 1, touched_at = ? WHERE id = ? AND state = 'saving' "
+            "note = ?, saved_item = ?, undone_at = NULL, revision = revision + 1, touched_at = ? "
+            "WHERE id = ? AND state = 'saving' "
             "AND (? OR (SELECT place_id FROM photo_groups g WHERE g.id = drafts.group_id) = ?) "
             "RETURNING id",
-            (now, item_id, note, now, did, job.target_id is not None, job.place_id),
+            (now, item_id, note, kept, now, did, job.target_id is not None, job.place_id),
         )
         if done is None:
             raise _Later(self._clock())  # moved just now: put it there too

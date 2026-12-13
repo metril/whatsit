@@ -50,6 +50,7 @@ def present(v: SettingsValues) -> Settings:
             model=v.ai_model,
             monthly_limit_usd=v.monthly_limit_usd,
             ai_send_tags=v.ai_send_tags,
+            barcode_lookup=v.barcode_lookup,
             anthropic_key=_secret(v.anthropic_key),
             openai_key=_secret(v.openai_key),
             gemini_key=_secret(v.gemini_key),

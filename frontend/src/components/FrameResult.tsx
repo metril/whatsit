@@ -65,6 +65,11 @@ export function StateMarks({ drafts }: { drafts: Draft[] }) {
             <Grease>{STATE_TEXT[st]}</Grease>
           </li>
         ))}
+        {drafts.some((d) => d.state === "saved" && d.auto) && (
+          <li data-state="auto">
+            <Grease>Auto-saved</Grease>
+          </li>
+        )}
       </ul>
       {drafts.filter((d) => d.state === "saved" && d.note).map((d) => (
         <p key={d.id} className="state-note">{d.note}</p>
@@ -94,6 +99,7 @@ function Summary({ drafts }: { drafts: Draft[] }) {
       </p>
       {first.size && <p className="fr-size">{first.size}</p>}
       {rest.length > 0 && <p className="fr-more">+{rest.length} more</p>}
+      {drafts.some((d) => d.correcting) && <p className="reading">Correcting…</p>}
       <Marks drafts={drafts} />
       <StateMarks drafts={drafts} />
     </>

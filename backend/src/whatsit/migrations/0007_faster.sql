@@ -1,0 +1,13 @@
+ALTER TABLE jobs ADD COLUMN draft_id TEXT;
+ALTER TABLE jobs ADD COLUMN words TEXT;
+ALTER TABLE jobs ADD COLUMN draft_rev INTEGER;
+ALTER TABLE photos ADD COLUMN codes TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE sessions ADD COLUMN auto_save_by INTEGER REFERENCES users(id);
+ALTER TABLE sessions ADD COLUMN auto_save_at TEXT;
+ALTER TABLE drafts ADD COLUMN saved_item TEXT;
+ALTER TABLE drafts ADD COLUMN undone_at TEXT;
+CREATE TABLE barcodes (
+    code TEXT PRIMARY KEY,
+    found TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+);

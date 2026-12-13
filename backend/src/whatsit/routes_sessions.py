@@ -253,6 +253,7 @@ async def put_photo(
     request: Request,
     response: Response,
     user: UploadUser,
+    replaces: Annotated[UUID | None, Query()] = None,
 ) -> Receipt:
     row = await require_session(request, sid, user, upload=True)
     db = request.app.state.db
@@ -267,9 +268,25 @@ async def put_photo(
     length = _declared_length(request)
     if length is not None and length > MAX_BYTES:
         raise ApiError(413, "photo_too_large", "That photo is over 50 MB.")
-    new = NewPhoto(str(pid), row.id, owner.id, seq, taken_at, user.id, length)
+    old = None
+    if replaces is not None and have is None:  # a repeat of a kept retake is not checked again
+        old = await find_photo(db, str(replaces))
+        if (
+            old is None
+            or old.session_id != row.id
+            or old.group_id != owner.id
+            or old.deleted_at is not None
+            or old.purged_at is not None
+            or old.id == str(pid)
+        ):
+            raise ApiError(422, "bad_replaces", "Retake a photo of this group that is still there.")
+    new = NewPhoto(
+        str(pid), row.id, owner.id, seq, taken_at, user.id, length, None if old is None else old.id
+    )
     receipt, created = await request.app.state.photos.keep(new, _body(request))
     request.app.state.pictures.wake()
+    if old is not None and created:
+        await _touch(request, owner.id)
     response.status_code = 201 if created else 200
     return receipt
 

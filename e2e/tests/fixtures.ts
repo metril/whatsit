@@ -4,6 +4,7 @@ import { createServer } from "node:net";
 import { promisify } from "node:util";
 import { expect, test as base } from "@playwright/test";
 import { startAi } from "../stubs/ai.ts";
+import { QR_PROGRAM } from "../stubs/codes.ts";
 import type { AiStub } from "../stubs/ai.ts";
 import { startHomebox } from "../stubs/homebox.ts";
 import type { HomeboxStub } from "../stubs/homebox.ts";
@@ -31,6 +32,8 @@ export interface Env {
   restart: (afterStop?: () => void) => Promise<void>;
   /** The save steps of a draft as the app's database holds them, for a failure report. */
   saveSteps: (draftId: string) => Promise<string>;
+  /** A QR code with this text as a JPEG, drawn inside the app's container with the library it reads codes with. */
+  qr: (text: string) => Promise<Buffer>;
   /** The test saves items to the stub Homebox, so its writes are expected; every other test fails on one. */
   allowSaves: () => void;
 }
@@ -138,6 +141,7 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox }>({
           const code = "import sqlite3,sys,json;c=sqlite3.connect('file:/data/whatsit.db?mode=ro',uri=True);print(json.dumps([dict(zip(['step','homebox_id','marker','outcome','attempts'],r)) for r in c.execute('select step,homebox_id,marker,outcome,attempts from save_steps where draft_id=? order by step',(sys.argv[1],))]))";
           return (await docker("exec", name, "python", "-I", "-c", code, draftId)).stdout.trim();
         },
+        qr: async (text) => Buffer.from((await docker("exec", name, "python", "-I", "-c", QR_PROGRAM, text)).stdout.trim(), "base64"),
         restart: async (afterStop) => {
           await docker("stop", "--time", "2", name); // returns once the container has exited
           afterStop?.();

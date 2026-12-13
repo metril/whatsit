@@ -1,5 +1,5 @@
 import { http, HttpResponse } from "msw";
-import type { Check, Draft, DraftEdit, GroupAi, GroupState, ItemHit, Tag, TargetIn } from "../api/types.ts";
+import type { Check, Draft, DraftEdit, GroupAi, GroupState, ItemHit, MergeIn, Tag, TargetIn } from "../api/types.ts";
 import { server } from "./server.ts";
 
 export function draft(group: string, name: string, over: Partial<Draft> = {}): Draft {
@@ -32,6 +32,10 @@ export function draft(group: string, name: string, over: Partial<Draft> = {}): D
     target_id: null,
     target_name: null,
     add_quantity: false,
+    correcting: false,
+    can_undo: false,
+    auto: false,
+    codes: [],
     ...over,
   };
 }
@@ -167,6 +171,41 @@ export function fakeDrafts() {
       d.duplicates = [];
       d.checks = d.checks.filter((c) => c !== "duplicate");
       d.sure = false;
+      d.revision++;
+      return HttpResponse.json(structuredClone(d));
+    }),
+    http.post(`${base}/drafts/:did/correct`, async ({ request, params }) => {
+      await note(request, `correct ${String(params.did)}`);
+      const body = (await request.clone().json()) as { revision: number };
+      const d = find(params.did);
+      if (d.correcting) return err({ status: 409, code: "busy", message: "This item is already being corrected." });
+      if (d.revision !== body.revision) return err({ status: 409, code: "draft_changed", message: "Someone changed this item. Look at it again." });
+      d.correcting = true;
+      d.revision++;
+      return HttpResponse.json(structuredClone(d), { status: 202 });
+    }),
+    http.post(`${base}/sessions/:sid/merge`, async ({ request }) => {
+      await note(request, "merge");
+      const body = (await request.clone().json()) as MergeIn;
+      const keep = find(body.keep.id);
+      const gone = new Set(body.others.map((o) => o.id));
+      s.drafts = s.drafts.filter((d) => !gone.has(d.id));
+      keep.quantity += body.others.length;
+      keep.revision++;
+      return HttpResponse.json(structuredClone(keep));
+    }),
+    http.post(`${base}/drafts/:did/split`, async ({ request, params }) => {
+      await note(request, `split ${String(params.did)}`);
+      const d = find(params.did);
+      const made = draft(d.group_id, `${d.name} (split)`, { quantity: 1, by: "person" });
+      s.drafts.splice(s.drafts.indexOf(d) + 1, 0, made);
+      return HttpResponse.json(made, { status: 201 });
+    }),
+    http.post(`${base}/drafts/:did/undo`, async ({ request, params }) => {
+      await note(request, `undo ${String(params.did)}`);
+      const d = find(params.did);
+      d.state = "ready";
+      d.can_undo = false;
       d.revision++;
       return HttpResponse.json(structuredClone(d));
     }),

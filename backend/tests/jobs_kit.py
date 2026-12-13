@@ -66,6 +66,8 @@ class Fake:
         self.announce = announce
         self.calls = self.active = self.peak = 0
         self.images: list[int] = []
+        self.prompts: list = []  # (system, user) of each call
+        self.schemas: list = []
         self.hold: asyncio.Event | None = None
         self.clock = None  # when set, each call's time is noted
         self.times: list = []
@@ -82,6 +84,8 @@ class Fake:
         self.active += 1
         self.peak = max(self.peak, self.active)
         self.images.append(len(images))
+        self.prompts.append((prompt.system, prompt.user))
+        self.schemas.append(schema)
         if self.clock is not None:
             self.times.append(self.clock())
         async with self.arrived:

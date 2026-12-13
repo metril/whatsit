@@ -100,8 +100,17 @@ export async function sendShot(shot: Shot, ctx: { signal?: AbortSignal; ensured?
       throw new Step(classify(e, "group"));
     }
   };
-  const put = () =>
-    upload.photo(shot.owner, shot.sessionId, shot.id, { group: shot.groupId, takenAt: shot.takenAt, seq: shot.seq }, shot.bytes, shot.type, signal);
+  const send = (replaces?: string) =>
+    upload.photo(shot.owner, shot.sessionId, shot.id, { group: shot.groupId, takenAt: shot.takenAt, seq: shot.seq, replaces }, shot.bytes, shot.type, signal);
+  // A photo to replace that the server won't take (it is gone already) must not strand a good new photo: it goes as an added one.
+  const put = async () => {
+    try {
+      return await send(shot.replaces);
+    } catch (e) {
+      if (shot.replaces && e instanceof ApiError && e.code === "bad_replaces") return send();
+      throw e;
+    }
+  };
   try {
     await ensure();
     let receipt;

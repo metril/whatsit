@@ -4,6 +4,7 @@ import { api } from "../api/client.ts";
 import type { ItemHit } from "../api/types.ts";
 import { Button } from "./Button.tsx";
 import { Field } from "./Field.tsx";
+import { ScanButton } from "./ScanButton.tsx";
 
 export const SEARCH_WAIT_MS = 300;
 
@@ -14,12 +15,17 @@ export const SEARCH_WAIT_MS = 300;
  */
 export function ItemPicker({
   sessionId,
+  collectionId,
+  takeStill,
   quantity,
   suggested,
   onPick,
   onClose,
 }: {
   sessionId: string;
+  /** Lets the person scan the item's label instead of searching. */
+  collectionId?: string;
+  takeStill?: () => Promise<Blob>;
   quantity: number;
   /** The match that opened it: listed at once, and its name is the first search. */
   suggested?: ItemHit;
@@ -87,6 +93,17 @@ export function ItemPicker({
         <input id={boxId} type="checkbox" checked={add} onChange={(e) => setAdd(e.target.checked)} />
         <label htmlFor={boxId}>Add {quantity} to its quantity</label>
       </div>
+      {collectionId && (
+        <ScanButton
+          collectionId={collectionId}
+          label="Scan its label"
+          takeStill={takeStill}
+          onFound={async (scan) => {
+            if (!scan.item) throw new Error("That label is for a place, not an item.");
+            await onPick(scan.item, add);
+          }}
+        />
+      )}
       {searchError && <p className="field-error" role="alert">{searchError}</p>}
       {searched && hits.length === 0 && <p className="muted">Nothing found</p>}
       {hits.length > 0 && (

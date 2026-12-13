@@ -9,6 +9,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID
 
 from whatsit.schemas import Collection, Place, Tag, normal_name, uuid_text
@@ -105,7 +106,7 @@ def _id_of(value: Any) -> Any:
     return value.get("id") if isinstance(value, dict) else None
 
 
-def _is_place(row: dict) -> bool:
+def is_place(row: dict) -> bool:
     kind = row.get("entityType")
     return (
         row.get("isLocation") is True
@@ -416,10 +417,31 @@ class HomeboxClient:
             raise _odd()
         return data
 
+    async def barcode(self, code: str) -> list[dict]:
+        """What Homebox's product lookup knows about a barcode. 204 is "nothing", not trouble."""
+        data = await self.request(
+            "GET", "/v1/products/search-from-barcode", params={"productEAN": code}, timeout=5.0
+        )
+        if data is None:
+            return []
+        return [r for r in _rows(data) if isinstance(r, dict)]
+
+    async def by_asset(self, asset_id: str) -> dict | None:
+        """The item with an asset number (Homebox answers with a page of them), or None."""
+        data = await self.request("GET", f"/v1/assets/{quote(asset_id, safe='')}")
+        rows = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            raise _odd()
+        first = next((r for r in rows if isinstance(r, dict)), None)
+        return first
+
     async def update_item(self, item_id: str, current: dict, changes: dict) -> None:
         await self.request(
             "PUT", f"/v1/entities/{uuid_text(item_id)}", json=put_body(current, changes)
         )
+
+    async def delete_item(self, item_id: str) -> None:
+        await self.request("DELETE", f"/v1/entities/{uuid_text(item_id)}")
 
     async def newest_items(self, limit: int = 100) -> list[dict]:
         data = await self.request(
@@ -449,7 +471,7 @@ class HomeboxClient:
         rows = data.get("items") if isinstance(data, dict) else None
         if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
             raise _odd()
-        return [r for r in rows if not _is_place(r)]
+        return [r for r in rows if not is_place(r)]
 
     async def create_tag(self, name: str) -> Tag:
         """Make a tag. A lost answer is maybe_done: the caller looks at the tags before again."""

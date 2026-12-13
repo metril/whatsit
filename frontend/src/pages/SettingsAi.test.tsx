@@ -250,6 +250,18 @@ describe("Settings: AI use, prices and what is sent", () => {
     await waitFor(() => expect(b.count("PUT", "/settings").map((c) => c.body)).toEqual([{ ai_send_tags: false }]));
   });
 
+  it("saves the barcode lookup choice", async () => {
+    const b = fakeBackend();
+    renderApp("/settings");
+    const user = userEvent.setup();
+    const ai = await section("AI");
+    const box = ai.getByRole("checkbox", { name: "Look up barcodes through Homebox. The number is sent to public product databases." });
+    expect(box).toBeChecked();
+    await user.click(box);
+    await user.click(ai.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(b.count("PUT", "/settings").map((c) => c.body)).toEqual([{ barcode_lookup: false }]));
+  });
+
   it("lists prices with the date they were checked, and saves an edited price", async () => {
     const b = fakeBackend();
     renderApp("/settings");

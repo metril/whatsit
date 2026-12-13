@@ -8,6 +8,7 @@ profile or comment. The original is never changed.
 import asyncio
 import contextlib
 import io
+import json
 import logging
 import mmap
 import os
@@ -29,6 +30,7 @@ from PIL import (  # noqa: F401 - the plugins for FORMATS, and only those, are l
     WebPImagePlugin,
 )
 
+from whatsit.codes import read_codes
 from whatsit.db import Database
 from whatsit.photos import PhotoStore
 
@@ -454,10 +456,13 @@ class PictureWorker:
                 )
                 return False
             width, height = made  # type: ignore[misc]
+            found = await self._codes(ref)
+            if self._store.generation(photo_id) != generation:
+                return True
             await self._db.execute(
-                "UPDATE photos SET state = 'ready', width = ?, height = ? "
+                "UPDATE photos SET state = 'ready', width = ?, height = ?, codes = ? "
                 "WHERE id = ? AND state = 'stored'",
-                (width, height, photo_id),
+                (width, height, json.dumps(found), photo_id),
             )
         except asyncio.CancelledError:
             raise
@@ -470,6 +475,23 @@ class PictureWorker:
             except Exception:
                 log.exception("a picture hook failed for photo %s", photo_id)
         return False
+
+    async def _codes(self, ref: "_Ref") -> list[dict[str, str]]:
+        """The barcodes on the view, on a writer thread. Any trouble means none: the photo is
+        ready either way."""
+        try:
+            data = await self._store.read_picture(ref, "view")
+            if data is None:
+                return []
+            return [
+                {"format": c.format, "text": c.text}
+                for c in await self._store.thread(read_codes, data)
+            ]
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.warning("barcodes could not be read for photo %s", ref.id, exc_info=False)
+            return []
 
     def _retry_later(self, photo_id: str) -> None:
         """Not the file's fault (a read error, memory, a full disk): stay `stored`, try later."""

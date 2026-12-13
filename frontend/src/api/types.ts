@@ -43,6 +43,7 @@ export interface Settings {
     model: string | null;
     monthly_limit_usd: number | null;
     ai_send_tags: boolean;
+    barcode_lookup: boolean;
     anthropic_key: Secret;
     openai_key: Secret;
     gemini_key: Secret;
@@ -63,6 +64,7 @@ export type SettingsIn = Partial<{
   ai_model: string | null;
   monthly_limit_usd: number | null;
   ai_send_tags: boolean | null;
+  barcode_lookup: boolean | null;
   anthropic_key: string | null;
   openai_key: string | null;
   gemini_key: string | null;
@@ -135,6 +137,8 @@ export interface Session {
   created_at: string;
   finished: boolean;
   groups: Group[];
+  /** Who switched auto-save on, and when; null while it is off. */
+  auto_save: { by: string; at: string } | null;
 }
 export interface SessionSummary {
   id: string;
@@ -246,6 +250,14 @@ export interface Draft {
   /** That item's name, as Homebox gave it when it was chosen. */
   target_name: string | null;
   add_quantity: boolean;
+  /** The AI is rereading this item with the person's words; the old answer shows until it is done. */
+  correcting: boolean;
+  /** Saved by whatsit and nobody has changed the item since: it can still be taken back. */
+  can_undo: boolean;
+  /** Saved by auto-save, not by a person's approval. */
+  auto: boolean;
+  /** The barcode and QR texts read from this item's photos, without repeats. */
+  codes: string[];
 }
 export interface ItemHit {
   id: string;
@@ -284,4 +296,22 @@ export interface DraftEdit {
 export interface DraftsOut {
   groups: Record<string, GroupAi>;
   drafts: Draft[];
+}
+/** Merge: the first is kept, the others fold into it. Each is sent with the revision seen. */
+export interface MergeIn {
+  keep: { id: string; revision: number };
+  others: { id: string; revision: number }[];
+}
+
+/** What changed in Homebox after whatsit saved an item. */
+export interface UndoChange {
+  field: string;
+  saved: unknown;
+  now: unknown;
+}
+/** What a scanned label named: a place, an item, or neither. */
+export interface Scan {
+  codes: string[];
+  place: Place | null;
+  item: ItemHit | null;
 }

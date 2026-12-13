@@ -30,6 +30,7 @@ const DRAFT_OF: Partial<Record<keyof SettingsIn, keyof Drafts>> = {
   ai_model: "model",
   monthly_limit_usd: "limit",
   ai_send_tags: "send_tags",
+  barcode_lookup: "barcode_lookup",
   anthropic_key: "anthropic_key",
   openai_key: "openai_key",
   gemini_key: "gemini_key",
@@ -43,6 +44,7 @@ interface Drafts {
   model: string;
   limit: string;
   send_tags: boolean;
+  barcode_lookup: boolean;
   anthropic_key: SecretDraft;
   openai_key: SecretDraft;
   gemini_key: SecretDraft;
@@ -59,6 +61,7 @@ export function AiSection({ settings }: { settings: Settings }) {
   const model = draft.model ?? ai.model ?? "";
   const limit = draft.limit ?? (ai.monthly_limit_usd === null ? "" : String(ai.monthly_limit_usd));
   const sendTags = draft.send_tags ?? ai.ai_send_tags;
+  const lookup = draft.barcode_lookup ?? ai.barcode_lookup;
   const ollama = draft.ollama_url ?? ai.ollama_url ?? "";
   const compat = draft.compat_url ?? ai.compat_url ?? "";
   const parsed = parseLimit(limit);
@@ -70,6 +73,7 @@ export function AiSection({ settings }: { settings: Settings }) {
     ai_provider: (provider || null) === ai.provider ? undefined : provider || null,
     ai_model: textChange(ai.model, model),
     ai_send_tags: sendTags === ai.ai_send_tags ? undefined : sendTags,
+    barcode_lookup: lookup === ai.barcode_lookup ? undefined : lookup,
     monthly_limit_usd: parsed.ok && parsed.value !== ai.monthly_limit_usd ? parsed.value : undefined,
     anthropic_key: provider === "anthropic" ? secretChange(draft.anthropic_key) : undefined,
     openai_key: provider === "openai" ? secretChange(draft.openai_key) : undefined,
@@ -142,6 +146,12 @@ export function AiSection({ settings }: { settings: Settings }) {
           <div>
             <label htmlFor="send-tags">Use my Homebox tags</label>
             <p className="hint" id="send-tags-hint">Tag names from the collection go to the AI service with each photo.</p>
+          </div>
+        </div>
+        <div className="check">
+          <input id="barcode-lookup" type="checkbox" checked={lookup} onChange={(e) => set("barcode_lookup", e.target.checked)} />
+          <div>
+            <label htmlFor="barcode-lookup">Look up barcodes through Homebox. The number is sent to public product databases.</label>
           </div>
         </div>
       </SaveForm>

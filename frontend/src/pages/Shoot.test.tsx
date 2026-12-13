@@ -81,6 +81,43 @@ describe.each(["live", "phone"] as const)("with the %s camera", (mode) => {
     expect(screen.getByRole("button", { name: /Done/ })).toHaveTextContent("Done (10)");
   });
 
+  it("a retake goes into the item and replaces the old photo only once", async () => {
+    hung();
+    const user = userEvent.setup();
+    const GID = "9a000000-0000-4000-8000-000000000001";
+    const OLD = "00000000-0000-4000-8000-0000000000aa";
+    renderApp(`/shoot/5e550000-0000-4000-8000-000000000001?group=${GID}&replaces=${OLD}`);
+    expect(await screen.findByText("Retaking a photo. The old one stays until the new one is saved.")).toBeInTheDocument();
+    await waitFor(() => expect(isOff(shutter())).toBe(false));
+    await press(user, "Same item");
+    await press(user, "Same item");
+    await total(2);
+    const rows = await kept();
+    expect(rows.map((r) => r.groupId)).toEqual([GID, GID]);
+    expect(rows.map((r) => r.replaces)).toEqual([OLD, undefined]);
+    expect(screen.queryByText(/Retaking a photo/)).not.toBeInTheDocument();
+  });
+
+  it("the shutter shoots a retake into the item, and the address is cleaned", async () => {
+    hung();
+    const user = userEvent.setup();
+    const GID = "9a000000-0000-4000-8000-000000000001";
+    const OLD = "00000000-0000-4000-8000-0000000000aa";
+    renderApp(`/shoot/5e550000-0000-4000-8000-000000000001?group=${GID}&replaces=${OLD}`);
+    await screen.findByText(/Retaking a photo/);
+    await waitFor(() => expect(isOff(shutter())).toBe(false));
+    await press(user);
+    await total(1);
+    const [row] = await kept();
+    expect(row.groupId).toBe(GID);
+    expect(row.replaces).toBe(OLD);
+    expect(screen.queryByText(/Retaking a photo/)).not.toBeInTheDocument();
+    await waitFor(() => expect(where().search).toBe("")); // a reload can't arm it again
+    await press(user);
+    await total(2);
+    expect((await kept())[1].replaces).toBeUndefined();
+  });
+
   it("each shutter tap is a new item; same item adds to it", async () => {
     hung();
     const user = userEvent.setup();
@@ -450,6 +487,23 @@ describe("the shoot screen", () => {
     expect(second.placePath).toEqual(["Garage"]);
     expect(second.groupId).not.toBe(first.groupId);
     expect(JSON.parse(localStorage.getItem("whatsit.shoot.1")!)).toMatchObject({ collectionId: CID, placeId: GARAGE });
+  });
+
+  it("scan bin sets the place from a label, and says what to do with an item label", async () => {
+    fakeCamera();
+    online();
+    const answer = (body: object) => server.use(http.post("/api/v1/collections/:cid/scan", () => HttpResponse.json(body)));
+    answer({ codes: ["x"], place: { id: GARAGE, name: "Garage", children: [] }, item: null });
+    const user = userEvent.setup();
+    renderApp("/shoot");
+    await screen.findByLabelText("Camera");
+    await waitFor(() => expect(isOff(shutter())).toBe(false));
+    await user.click(screen.getByRole("button", { name: "Scan bin" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Place/ })).toHaveTextContent("Garage"));
+    expect(JSON.parse(localStorage.getItem("whatsit.shoot.1")!)).toMatchObject({ placeId: GARAGE, placePath: ["Garage"] });
+    answer({ codes: ["x"], place: null, item: { id: "i1", name: "Hammer", place: "", url: null } });
+    await user.click(screen.getByRole("button", { name: "Scan bin" }));
+    expect(await screen.findByText(`That's an item label. To add photos to it, choose it under "Add to an item in Homebox" on the sheet.`)).toBeInTheDocument();
   });
 
   it("starts and shoots a session with no signal", async () => {

@@ -11,12 +11,14 @@ import type {
   Health,
   ItemHit,
   Me,
+  MergeIn,
   OidcIn,
   PriceIn,
   PriceList,
   Place,
   PlaceIn,
   Receipt,
+  Scan,
   Session,
   SessionSummary,
   Settings,
@@ -26,6 +28,7 @@ import type {
   Tag,
   TestResult,
   TestService,
+  UndoChange,
   Usage,
 } from "./types.ts";
 
@@ -33,10 +36,13 @@ import type {
 export class ApiError extends Error {
   status: number;
   code: string;
-  constructor(status: number, code: string, message: string) {
+  /** What changed, when an undo was refused with `item_changed`. */
+  changes?: UndoChange[];
+  constructor(status: number, code: string, message: string, changes?: UndoChange[]) {
     super(message);
     this.status = status;
     this.code = code;
+    this.changes = changes;
   }
 }
 
@@ -124,11 +130,12 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Op
   // the state again would loop forever (for example behind a proxy whose sign-in has expired).
   if (res.status === 401 && !opts.quiet && path !== "/auth/setup" && path !== "/auth/me") hooks.onUnauthorized();
   if (!res.ok) {
-    const err = (data as { error?: { code?: string; message?: string } } | undefined)?.error;
+    const err = (data as { error?: { code?: string; message?: string; changes?: UndoChange[] } } | undefined)?.error;
     throw new ApiError(
       res.status,
       err?.code ?? "error",
       err?.message ?? (res.status >= 500 ? "The server had a problem. Try again." : "Something went wrong."),
+      Array.isArray(err?.changes) ? err.changes : undefined,
     );
   }
   // A proxy sign-in page or similar can answer 200 with something that is not our JSON.
@@ -178,6 +185,13 @@ export const api = {
   findItems: (sid: string, q: string, signal?: AbortSignal) => request<ItemHit[]>("GET", `/sessions/${enc(sid)}/items?q=${enc(q)}`, undefined, { signal }),
   saveSession: (sid: string) => request<{ queued: number }>("POST", `/sessions/${enc(sid)}/save`),
   sessionTags: (sid: string) => request<Tag[]>("GET", `/sessions/${enc(sid)}/tags`),
+  correct: (id: string, revision: number, words: string) => request<Draft>("POST", `/drafts/${enc(id)}/correct`, { revision, words }),
+  merge: (sid: string, body: MergeIn) => request<Draft>("POST", `/sessions/${enc(sid)}/merge`, body),
+  split: (id: string, revision: number) => request<Draft>("POST", `/drafts/${enc(id)}/split`, { revision }),
+  setAutoSave: (sid: string, on: boolean) => request<Session>("PUT", `/sessions/${enc(sid)}/auto-save`, { on }),
+  undo: (id: string, revision: number, anyway = false) => request<Draft>("POST", `/drafts/${enc(id)}/undo`, anyway ? { revision, anyway } : { revision }),
+  scan: async (cid: string, blob: Blob) =>
+    request<Scan>("POST", `/collections/${enc(cid)}/scan`, undefined, { raw: { bytes: await blob.arrayBuffer(), type: blob.type || "image/jpeg" }, timeoutMs: limits.photoBaseMs }),
   handDraft: (gid: string, body: { name: string; quantity: number }) => request<Draft>("POST", `/groups/${enc(gid)}/drafts`, body),
 };
 
@@ -191,12 +205,12 @@ export const upload = {
     request<unknown>("PUT", `/sessions/${enc(sid)}`, { collection_id: collectionId }, { as, signal, quiet: true, manual: true, timeoutMs: limits.quickMs }),
   group: (as: number, sid: string, gid: string, body: { place_id: string | null; place_path: string[] }, signal?: AbortSignal) =>
     request<unknown>("PUT", `/sessions/${enc(sid)}/groups/${enc(gid)}`, body, { as, signal, quiet: true, manual: true, timeoutMs: limits.quickMs }),
-  photo: async (as: number, sid: string, pid: string, q: { group: string; takenAt: string; seq: number }, bytes: ArrayBuffer, type: string, signal?: AbortSignal) => {
+  photo: async (as: number, sid: string, pid: string, q: { group: string; takenAt: string; seq: number; replaces?: string }, bytes: ArrayBuffer, type: string, signal?: AbortSignal) => {
     const growth = slow.get(pid) ?? 1;
     try {
       const receipt = await request<Receipt>(
         "PUT",
-        `/sessions/${enc(sid)}/photos/${enc(pid)}?group=${enc(q.group)}&taken_at=${enc(q.takenAt)}&seq=${q.seq}`,
+        `/sessions/${enc(sid)}/photos/${enc(pid)}?group=${enc(q.group)}&taken_at=${enc(q.takenAt)}&seq=${q.seq}${q.replaces ? `&replaces=${enc(q.replaces)}` : ""}`,
         undefined,
         { as, signal, quiet: true, manual: true, timeoutMs: photoMs(bytes.byteLength) * growth, raw: { bytes, type } },
       );

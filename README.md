@@ -117,6 +117,28 @@ Homebox**) aims the item at one in Homebox. Saving then adds the crop and photos
 without changing its main picture, and, if you ticked it, adds the quantity. Nothing else about the
 item changes. It can be changed back to a new item until saving starts.
 
+**Correct, merge and split.** If AI got an item wrong, **Tell AI what's wrong** and say so in
+words (up to 500 characters): the photos are read again with your words, which count as true, and
+the answer replaces the item. It goes through the same queue and monthly limit as any reading.
+**Select** on the sheet lets you pick two or more items that are not yet approved and **Merge**
+them into the first one you chose; **Split off one** takes a photo out of an item again. **Retake**
+in the photo viewer shoots a photo again in its place. None of this reaches Homebox.
+
+**Barcodes and labels.** whatsit reads barcodes and QR codes in your photos. When **Look up barcodes
+through Homebox** is on in Settings, the number of a product barcode is sent to Homebox, which asks
+public product databases about it; what they say goes to the AI as a hint, never as an instruction.
+Switch it off and no barcode number leaves your server. **Scan bin** on the shoot screen reads a
+Homebox label (a link to a location, item or asset on your Homebox) and sets the place to it. The
+picture of a scan is read and dropped.
+
+**Auto-save and undo.** **Auto-save** on the sheet asks first, then saves sure items by themselves,
+under your Homebox key, as they are read. Only items read after you switch it on and that nobody has
+touched are saved; the rest wait for you. The sheet lists them under **Auto-saved**, each with
+**Undo**, which takes the item back out of Homebox and returns it to the sheet. If someone changed
+the item in Homebox since, Undo says what changed and asks before deleting it; and an item whose
+photos only Homebox holds any more (the shoot was cleaned up) cannot be undone. Switching it off
+stops anything still waiting.
+
 - **What is sent.** Only the photos, made smaller and with no camera or place details, the names
   of your Homebox tags (if you leave that on in Settings) and the instructions for reading them.
   Never place names, the collection's name, people's names, Homebox ids or keys. The same list is

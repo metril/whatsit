@@ -61,6 +61,10 @@ export interface HomeboxStub extends Stub {
   seed: (item: SeedItem) => StubItem;
   /** The tags of the collection, with the ones made since the start. */
   tags: { id: string; name: string }[];
+  /** The ids of items deleted through the API, in order. */
+  deleted: string[];
+  /** The barcodes asked about, in order; the stub knows none of them (204). */
+  barcodes: string[];
   /** How many tags were made through the API. */
   tagCreates: number;
   /** The id of the place that exists in the home collection. */
@@ -140,6 +144,11 @@ export async function startHomebox(): Promise<HomeboxStub> {
       api.tagCreates += 1;
       return json(res, 201, made);
     }
+    if (url.pathname === "/api/v1/products/search-from-barcode" && method === "GET") {
+      api.barcodes.push(url.searchParams.get("productEAN") ?? "");
+      res.statusCode = 204; // no product known: "nothing", not trouble
+      return void res.end();
+    }
     if (url.pathname === "/api/v1/entity-types" && method === "GET") {
       return json(res, 200, [
         { id: ITEM_TYPE, name: "Item", isLocation: false },
@@ -201,6 +210,14 @@ export async function startHomebox(): Promise<HomeboxStub> {
       item.puts += 1;
       return json(res, 200, shown(item));
     }
+    if (entityId && !entityId[2] && method === "DELETE") {
+      const at = items.findIndex((i) => i.id === entityId[1]);
+      if (at < 0) return json(res, 404, { error: "Not Found" });
+      items.splice(at, 1);
+      api.deleted.push(entityId[1]);
+      res.statusCode = 204;
+      return void res.end();
+    }
     if (entityId?.[2] && method === "POST") {
       const item = items.find((i) => i.id === entityId[1]);
       const raw = await readBody(req, "latin1");
@@ -248,6 +265,8 @@ export async function startHomebox(): Promise<HomeboxStub> {
     items,
     tags,
     tagCreates: 0,
+    deleted: [],
+    barcodes: [],
     seed: (item) => {
       const made: StubItem = {
         description: "", quantity: 1, manufacturer: "", modelNumber: "", serialNumber: "", notes: "", tagIds: [],

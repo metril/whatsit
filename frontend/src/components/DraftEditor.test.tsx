@@ -35,9 +35,24 @@ function setup(over: Parameters<typeof draft>[2] = {}, recent: string[] = [], st
   );
   return { s, ...view };
 }
+const undone = (s: ReturnType<typeof fakeDrafts>) => s.calls.filter((c) => c.path.startsWith("undo"));
 const patches = (s: ReturnType<typeof fakeDrafts>) => s.calls.filter((c) => c.path.startsWith("patch"));
 
 describe("the editor", () => {
+  it("a saved item whatsit made can be taken back, whoever approved it", async () => {
+    const user = userEvent.setup();
+    const { s } = setup({ state: "saved", can_undo: true, auto: false, homebox_url: "https://homebox.example.com/item/1" });
+    await user.click(await screen.findByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(undone(s)).toHaveLength(1));
+    expect(undone(s)[0].body).toEqual({ revision: 1 });
+  });
+
+  it("no undo on a saved item that cannot be taken back", async () => {
+    setup({ state: "saved", can_undo: false });
+    await screen.findByDisplayValue("Wood screws");
+    expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
+  });
+
   it("size sits beside the photo before approve", async () => {
     setup({ checks: ["size_needed"] });
     const region = await screen.findByRole("group", { name: "Photo and size" });

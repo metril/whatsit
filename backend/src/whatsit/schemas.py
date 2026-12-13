@@ -98,6 +98,7 @@ class SettingsIn(BaseModel):
     ai_model: Text | None = None
     monthly_limit_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     ai_send_tags: bool | None = None
+    barcode_lookup: bool | None = None
     photo_keep_days: int | None = Field(default=None, ge=1, le=365, strict=True)
     anthropic_key: Secret = None
     openai_key: Secret = None
@@ -207,6 +208,7 @@ class AiOut(BaseModel):
     model: str | None
     monthly_limit_usd: float | None
     ai_send_tags: bool
+    barcode_lookup: bool
     anthropic_key: SecretState
     openai_key: SecretState
     gemini_key: SecretState
@@ -361,6 +363,15 @@ class Group(BaseModel):
     photos: list[Photo]
 
 
+class AutoSave(BaseModel):
+    by: str
+    at: str
+
+
+class AutoSaveIn(BaseModel):
+    on: bool
+
+
 class Session(BaseModel):
     id: str
     collection: Collection
@@ -368,6 +379,7 @@ class Session(BaseModel):
     created_at: str
     finished: bool
     groups: list[Group]
+    auto_save: AutoSave | None = None
 
 
 class SessionSummary(BaseModel):
@@ -490,6 +502,10 @@ class Draft(BaseModel):
     target_id: str | None
     target_name: str | None
     add_quantity: bool
+    correcting: bool
+    can_undo: bool
+    auto: bool
+    codes: list[str]
 
 
 class TargetIn(BaseModel):
@@ -578,7 +594,34 @@ class DraftEdit(BaseModel):
     dup_action: Literal["different"] | None = None
 
 
+class CorrectIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revision: Annotated[int, Field(ge=1, le=2**31)]
+    words: Annotated[str, Field(min_length=1, max_length=500)]
+
+
+class MergePick(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: Annotated[str, AfterValidator(uuid_text)]
+    revision: Annotated[int, Field(ge=1, le=2**31)]
+
+
+class MergeIn(BaseModel):
+    """The first draft chosen is kept; the others (1 to 9) are folded into it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    keep: MergePick
+    others: Annotated[list[MergePick], Field(min_length=1, max_length=9)]
+
+
 class RevisionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     revision: Annotated[int, Field(ge=1, le=2**31)]
+
+
+class UndoIn(RevisionIn):
+    anyway: bool = False
