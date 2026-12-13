@@ -134,6 +134,7 @@ async def test_changed_ticked_field_refused(hb):
     assert r.status_code == 409 and r.json()["error"]["code"] == "stale"
     assert hb.fake.puts == [] and stored(hb, item)["name"] == "Edited"
     assert (await row(hb, iid))["state"] == "ready"  # can be looked at again
+    assert await revision(hb, iid) == 3  # never back to a number a client may still hold
 
 
 async def test_changed_ticked_place_refused(hb):
@@ -203,9 +204,9 @@ async def test_nothing_ticked_422(hb):
 async def test_not_suggested_is_refused(hb):
     item = put(hb, "IMG_1")
     tid, iid = await make(hb, item, fields={"name": NAME})
-    assert (await approve(hb, tid, iid, fields=["notes"])).status_code == 422
-    assert (await approve(hb, tid, iid, place=True)).status_code == 422
-    assert (await approve(hb, tid, iid, tags=["nope"])).status_code == 422
+    assert (await approve(hb, tid, iid, rev=1, fields=["notes"])).status_code == 422
+    assert (await approve(hb, tid, iid, rev=3, place=True)).status_code == 422
+    assert (await approve(hb, tid, iid, rev=5, tags=["nope"])).status_code == 422
     assert hb.fake.puts == [] and (await row(hb, iid))["state"] == "ready"
 
 
@@ -401,7 +402,7 @@ def test_only_tidy_save_writes():
     module writes at all."""
     assert _calls(SRC / "tidy" / "save.py") == {
         "_write": {"update_item"},
-        "_resolve_tags": {"create_tag"},
+        "_tag_ids_for": {"create_tag"},
         "undo": {"update_item"},
     }
     callers = {
@@ -409,12 +410,16 @@ def test_only_tidy_save_writes():
         for n in ast.walk(ast.parse((SRC / "tidy" / "save.py").read_text()))
         if isinstance(n, ast.Call)
     }
-    assert {"_write", "_resolve_tags"} <= callers
+    assert {"_write", "_resolve_tags", "_tag_ids_for"} <= callers
     for file in (SRC / "tidy").glob("*.py"):
         if file.name != "save.py":
             assert not _calls(file), file.name
     # approve is the only caller of _write, and _write the only caller of _resolve_tags
-    for name, only in (("_write", "approve"), ("_resolve_tags", "_write")):
+    for name, only in (
+        ("_write", "approve"),
+        ("_resolve_tags", "_write"),
+        ("_tag_ids_for", "_resolve_tags"),
+    ):
         users = {
             fn.name
             for fn in ast.walk(ast.parse((SRC / "tidy" / "save.py").read_text()))
@@ -438,3 +443,73 @@ async def test_nothing_written_without_approve(hb):
         await hb.client.request(method, url, **({"json": b} if b else {}))
     assert all(c[0] == "GET" for c in hb.fake.calls)
     assert hb.fake.puts == [] and hb.fake.tag_posts == [] and hb.fake.posts == []
+
+
+async def test_start_up_fails_what_was_saving(hb):
+    """A crash mid-save leaves `saving`; at start-up it becomes failed, which a person can leave."""
+    item = put(hb, "IMG_1")
+    tid, iid = await make(hb, item, fields={"name": NAME})
+    await hb.app.state.db.execute("UPDATE tidy_items SET state = 'saving' WHERE id = ?", (iid,))
+    await hb.app.state.tidier.start()
+    await hb.app.state.tidier.stop()
+    got = await row(hb, iid)
+    assert got["state"] == "failed" and got["problem"] == "May have been saved. Check Homebox."
+    r = await hb.client.post(item_url(tid, iid, "/dismiss"), json={"revision": got["revision"]})
+    assert r.status_code == 200 and r.json()["state"] == "dismissed"
+    # and a failed one can be asked again
+    await hb.app.state.db.execute("UPDATE tidy_items SET state = 'saving' WHERE id = ?", (iid,))
+    await hb.app.state.tidier.start()
+    await hb.app.state.tidier.stop()
+    got = await row(hb, iid)
+    r = await hb.client.post(item_url(tid, iid, "/again"), json={"revision": got["revision"]})
+    assert r.status_code == 200 and r.json()["state"] == "queued"
+
+
+async def test_two_approves_make_a_new_tag_once(hb):
+    tags = [{"id": None, "name": "Power tools", "new": True, "sure": True}]
+    one, two = put(hb, "Drill"), put(hb, "Saw")
+    t1, i1 = await make(hb, one, tags=tags)
+    t2, i2 = await make(hb, two, tags=tags)
+    answers = await asyncio.gather(
+        approve(hb, t1, i1, tags=["Power tools"]), approve(hb, t2, i2, tags=["Power tools"])
+    )
+    assert [a.status_code for a in answers] == [200, 200]
+    assert hb.fake.tag_posts == [{"name": "Power tools"}]
+    made = hb.fake.tags[hb.collection][0]["id"]
+    assert [t["id"] for t in stored(hb, one)["tags"]] == [made]
+    assert [t["id"] for t in stored(hb, two)["tags"]] == [made]
+
+
+async def test_a_new_tag_clears_the_saved_tag_list(hb):
+    await hb.app.state.db.execute(
+        "INSERT INTO collection_tags (collection_id, tags, fetched_at) VALUES (?, '[]', ?)",
+        (hb.collection, "2999-01-01T00:00:00+00:00"),
+    )
+    item = put(hb, "Drill")
+    tags = [{"id": None, "name": "Fresh", "new": True, "sure": True}]
+    tid, iid = await make(hb, item, tags=tags)
+    assert (await approve(hb, tid, iid, tags=["Fresh"])).status_code == 200
+    assert await hb.app.state.db.fetchone("SELECT 1 FROM collection_tags") is None
+
+
+async def test_double_undo_writes_once(hb):
+    item, tid, iid = await saved_one(hb)
+    rev = await revision(hb, iid)
+    puts = len(hb.fake.puts)
+    answers = await asyncio.gather(undo(hb, tid, iid, rev), undo(hb, tid, iid, rev))
+    assert sorted(a.status_code for a in answers) == [200, 409]
+    assert len(hb.fake.puts) == puts + 1
+    late = await undo(hb, tid, iid, rev)
+    assert late.status_code == 409 and len(hb.fake.puts) == puts + 1
+
+
+async def test_undo_of_a_move_from_no_place_is_refused_plainly(hb):
+    bench = hb.fake.place("Bench")
+    hb.fake.trees[hb.collection] = [bench]
+    item = put(hb, "Drill")  # no place yet
+    tid, iid = await make(hb, item, fields={"name": NAME}, place={"id": bench["id"], "reason": ""})
+    assert (await approve(hb, tid, iid, fields=["name"], place=True)).status_code == 200
+    puts = len(hb.fake.puts)
+    r = await undo(hb, tid, iid)
+    assert r.status_code == 409 and "Move it back in Homebox" in r.json()["error"]["message"]
+    assert len(hb.fake.puts) == puts and (await row(hb, iid))["state"] == "saved"

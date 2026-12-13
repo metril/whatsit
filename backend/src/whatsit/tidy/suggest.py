@@ -133,6 +133,9 @@ def _tags(result: TidyResult, item: dict, tags: list[Tag] | None) -> tuple[list[
     return picked[:MAX_TAG_CODES], new
 
 
+UNSURE_SAVE = "May have been saved. Check Homebox."
+
+
 class Tidier:
     """Works the queue of `tidy_items`: two at a time, oldest first. Pausing AI pauses only this:
     the items stay queued and the next round tries again."""
@@ -148,6 +151,11 @@ class Tidier:
 
     async def start(self) -> None:
         await self._db.execute("UPDATE tidy_items SET state = 'queued' WHERE state = 'suggesting'")
+        await self._db.execute(  # a save the restart cut short: a person looks in Homebox
+            "UPDATE tidy_items SET state = 'failed', problem = ?, revision = revision + 1 "
+            "WHERE state = 'saving'",
+            (UNSURE_SAVE,),
+        )
         self._loop = asyncio.create_task(self._forever())
 
     async def stop(self) -> None:

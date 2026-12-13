@@ -4,6 +4,7 @@ Approving sends the whole item back (Homebox replaces it on PUT) with only the t
 changed. Tags are only ever added, a new tag is made only when ticked, and a place only moves when
 ticked. "Tick all sure" ticks only what fills an empty field or adds an existing tag."""
 
+import asyncio
 import json
 from typing import Any, NamedTuple
 
@@ -34,6 +35,9 @@ class Ticked(NamedTuple):
     fields: tuple[str, ...] = ()  # result field names
     tags: tuple[str, ...] = ()  # ids of tags to add (existing, or made on approval)
     place: bool = False
+
+
+_TAG_LOCKS: dict[str, asyncio.Lock] = {}
 
 
 def _norm(name: str) -> str:
@@ -73,15 +77,18 @@ def _same(a: Any, b: Any) -> bool:
 
 
 async def _release(db: Any, iid: str) -> None:
-    """A refused or failed save puts the item back as it was, so it can be looked at again."""
+    """A refused or failed save puts the item back so it can be looked at again. The revision moves
+    on, never back: a client holding the number from during the save must reload."""
     await db.execute(
-        "UPDATE tidy_items SET state = 'ready', revision = revision - 1 "
+        "UPDATE tidy_items SET state = 'ready', revision = revision + 1 "
         "WHERE id = ? AND state = 'saving'",
         (iid,),
     )
 
 
-async def _resolve_tags(client: Any, wanted: list[str], result: dict) -> tuple[str, ...]:
+async def _resolve_tags(
+    db: Any, client: Any, cid: str, wanted: list[str], result: dict
+) -> tuple[str, ...]:
     """Ids for the ticked tags (by name, from this result only). A new one is looked for by name
     first and made only if the collection still lacks it."""
     offered = {_norm(t["name"]): t for t in result.get("tags", [])}
@@ -92,6 +99,12 @@ async def _resolve_tags(client: Any, wanted: list[str], result: dict) -> tuple[s
         picks.append(offered[name])
     if not picks:
         return ()
+    lock = _TAG_LOCKS.setdefault(cid, asyncio.Lock())
+    async with lock:  # list, look by name, make: one at a time, or two items make a tag twice
+        return await _tag_ids_for(db, client, cid, picks)
+
+
+async def _tag_ids_for(db: Any, client: Any, cid: str, picks: list[dict]) -> tuple[str, ...]:
     known = await client.tags()
     by_name = {_norm(t.name): t.id for t in known}
     ids = {t.id for t in known}
@@ -105,6 +118,7 @@ async def _resolve_tags(client: Any, wanted: list[str], result: dict) -> tuple[s
             out.append(found)  # cut off the list earlier, or made since: no second one
         else:
             made = await client.create_tag(pick["name"])
+            await db.execute("DELETE FROM collection_tags WHERE collection_id = ?", (cid,))
             by_name[_norm(made.name)] = made.id
             out.append(made.id)
     return tuple(out)
@@ -167,7 +181,7 @@ async def _write(state: Any, user: User, tidy: Any, row: Any, body: ApproveIn, o
             raise STALE
         if only and (body.place or any(t.get("new") for t in _picked(result, body.tags))):
             raise STALE
-        tags = await _resolve_tags(client, body.tags, result)
+        tags = await _resolve_tags(db, client, cid, body.tags, result)
         ticked = Ticked(fields, tags, body.place)
         changes = tidy_changes(current, ticked, result)
         before = {
@@ -240,7 +254,20 @@ async def undo(state: Any, user: User, tid: str, iid: str, revision: int, anyway
     if row["state"] != "saved" or not row["before"]:
         raise NOT_CHANGEABLE
     before = json.loads(row["before"])
+    if before["moved"] and not before["parent"]:
+        raise ApiError(
+            409, "cannot_undo_place",
+            "It had no place before, so whatsit can't put it back. Move it back in Homebox.",
+        )  # fmt: skip
     saved = json.loads(row["after"]) if row["after"] else None
+    claimed = await db.fetchall(
+        "UPDATE tidy_items SET revision = revision + 1 "
+        "WHERE id = ? AND revision = ? AND state = 'saved' RETURNING id",
+        (iid, revision),
+    )
+    if not claimed:  # another press got there first
+        raise STALE
+    held = revision + 1
     client = await state.memberships.client(user, cid)
     try:
         try:
@@ -248,7 +275,7 @@ async def undo(state: Any, user: User, tid: str, iid: str, revision: int, anyway
         except HomeboxNotFound:
             await db.execute(
                 "UPDATE tidy_items SET state = 'gone', problem = ?, revision = revision + 1 "
-                "WHERE id = ? AND revision = ?", (GONE, iid, revision))  # fmt: skip
+                "WHERE id = ? AND revision = ?", (GONE, iid, held))  # fmt: skip
             return await item_view(state, user, tid, iid, fresh=False)
         seen = _differs(saved, snapshot(current)) if saved is not None else ["everything"]
         if seen and not anyway:
@@ -261,17 +288,23 @@ async def undo(state: Any, user: User, tid: str, iid: str, revision: int, anyway
         changes: dict[str, Any] = dict(before["fields"])
         if before["added"]:
             changes["tagIds"] = [t for t in _tag_ids(current) if t not in before["added"]]
-        if before["moved"] and before["parent"]:
+        if before["moved"]:
             changes["parentId"] = before["parent"]
             if current.get("locationId") is not None:
                 changes["locationId"] = before["parent"]
         await client.update_item(row["item_id"], current, changes)
-    except HomeboxError as exc:
-        raise await state.memberships.translate(user, cid, exc) from None
+    except BaseException as exc:
+        await db.execute(  # let it be tried again: the revision moves on, never back
+            "UPDATE tidy_items SET revision = revision + 1 WHERE id = ? AND revision = ?",
+            (iid, held),
+        )
+        if isinstance(exc, HomeboxError):
+            raise await state.memberships.translate(user, cid, exc) from None
+        raise
     done = await db.fetchall(
         "UPDATE tidy_items SET state = 'undone', undone_at = ?, revision = revision + 1 "
         "WHERE id = ? AND revision = ? AND state = 'saved' RETURNING id",
-        (utcnow(), iid, revision),
+        (utcnow(), iid, held),
     )
     if not done:
         raise STALE
