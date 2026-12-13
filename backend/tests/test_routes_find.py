@@ -1,0 +1,204 @@
+"""Find by photo through the app: members only, one at a time, forgotten, read-only."""
+
+import asyncio
+import logging
+from pathlib import Path
+
+from conftest import new_client
+from fake_ai import SECRET, FindFake, look_reply
+from fake_homebox import new_id
+from jobs_kit import HANG
+from pictures import jpeg
+from shoot import second_person
+
+from whatsit.ai.types import AiError
+
+STRANGER = "00000000-0000-0000-0000-00000000cccc"
+
+
+def url(cid) -> str:
+    return f"/api/v1/collections/{cid}/find"
+
+
+async def ready(hb, provider=None, **settings):
+    provider = provider or FindFake()
+    hb.app.state.ai._provider_for = lambda values: provider
+    await hb.app.state.settings.update({"ai_provider": "anthropic", **settings})
+    shelf = hb.fake.place("Shelf A")
+    hb.fake.trees[hb.collection] = [hb.fake.place("Garage", [shelf])]
+    item_id = new_id()
+    hb.fake.items.setdefault(hb.collection, {})[item_id] = {
+        "id": item_id, "name": "Bosch drill", "createdAt": "2026-06-10T00:00:00Z",
+        "archived": False, "manufacturer": "Bosch", "modelNumber": "", "serialNumber": "",
+        "description": "", "location": {"id": shelf["id"]},
+    }  # fmt: skip
+    return provider, item_id
+
+
+async def tables(db) -> dict[str, list]:
+    names = await db.fetchall("SELECT name FROM sqlite_master WHERE type = 'table'")
+    out = {}
+    for row in names:
+        name = row["name"]
+        if name in ("ai_usage",) or name.startswith("sqlite_"):
+            continue
+        out[name] = [tuple(r) for r in await db.fetchall(f'SELECT * FROM "{name}"')]
+    return out
+
+
+def files(hb) -> set[Path]:
+    return {p for p in Path(hb.app.state.data_dir).rglob("*") if p.is_file()}
+
+
+async def test_find_gives_the_item_with_its_place(hb):
+    _, item = await ready(hb)
+    r = await hb.client.post(url(hb.collection), content=jpeg())
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["state"] == "found"
+    assert [(x["id"], x["place"]) for x in body["results"]] == [(item, ["Garage", "Shelf A"])]
+
+
+async def test_stranger_gets_404_no_ai_no_homebox(hb):
+    provider, _ = await ready(hb)
+    bea, _ = await second_person(hb)
+    hb.fake.keys["bea-key-0002"].clear()
+    hb.fake.calls.clear()
+    r = await bea.post(url(hb.collection), content=jpeg())
+    other = await bea.post(url(STRANGER), content=jpeg())
+    assert r.status_code == 404 and r.json() == other.json()
+    assert provider.sent == []
+    assert not [c for c in hb.fake.calls if c[1].startswith("/v1/entities")]
+
+
+async def test_signed_out_401(hb):
+
+    await ready(hb)
+    r = await new_client(hb.app).post(url(hb.collection), content=jpeg())
+    assert r.status_code == 401
+
+
+async def test_paused_409_with_find_message(hb):
+    provider, _ = await ready(hb, monthly_limit_usd=0.000001)
+    r = await hb.client.post(url(hb.collection), content=jpeg())  # the limit holds it
+    assert r.status_code == 409 and r.json()["error"]["code"] == "ai_paused"
+    assert (
+        "limit" in r.json()["error"]["message"] and "Find is paused" in r.json()["error"]["message"]
+    )
+    assert provider.sent == []
+    await hb.app.state.settings.update({"monthly_limit_usd": None})
+    hb.app.state.ai._provider_for = lambda values: None  # AI off
+    r = await hb.client.post(url(hb.collection), content=jpeg())
+    assert r.status_code == 409 and r.json()["error"]["code"] == "ai_paused"
+    assert r.json()["error"]["message"] == "AI isn't set up, so Find can't look at photos."
+    hb.app.state.ai._provider_for = lambda values: provider  # gate closed by a failed key
+    jobs = hb.app.state.jobs
+    jobs._close("bad_key", None, jobs._fp())
+    r = await hb.client.post(url(hb.collection), content=jpeg())
+    assert r.status_code == 409 and r.json()["error"]["code"] == "ai_paused"
+    assert r.json()["error"]["message"] == jobs.gate().message
+    assert provider.sent == []
+
+
+async def test_second_find_same_person_409(hb):
+    provider, _ = await ready(hb, FindFake(look=[HANG]))
+    first = asyncio.create_task(hb.client.post(url(hb.collection), content=jpeg()))
+    await provider.until(1)
+    r = await hb.client.post(url(hb.collection), content=jpeg())
+    assert r.status_code == 409 and r.json()["error"]["code"] == "finding"
+    assert r.json()["error"]["message"] == "Already finding something."
+    first.cancel()
+    await asyncio.gather(first, return_exceptions=True)
+
+
+async def test_other_person_can_find_meanwhile(hb):
+    provider, _ = await ready(hb, FindFake(look=[HANG, look_reply()]))
+    bea, _ = await second_person(hb)
+    first = asyncio.create_task(hb.client.post(url(hb.collection), content=jpeg()))
+    await provider.until(1)
+    r = await bea.post(url(hb.collection), content=jpeg())
+    assert r.status_code == 200, r.text
+    first.cancel()
+    await asyncio.gather(first, return_exceptions=True)
+
+
+async def test_too_large_or_not_a_photo_refused_before_ai(hb, monkeypatch):
+    provider, _ = await ready(hb)
+    import whatsit.routes_find as routes
+
+    monkeypatch.setattr(routes, "MAX_FIND_BYTES", 1000)
+    r = await hb.client.post(url(hb.collection), content=b"x" * 1001)
+    assert r.status_code == 413 and r.json()["error"]["code"] == "picture_too_large"
+    r = await hb.client.post(url(hb.collection), content=b"not a picture")
+    assert r.status_code == 422 and r.json()["error"]["code"] == "not_a_photo"
+    assert provider.sent == []
+    monkeypatch.undo()  # and neither refusal left the person stuck as busy
+    assert (await hb.client.post(url(hb.collection), content=jpeg())).status_code == 200
+
+
+async def test_ai_failure_is_502_ai_failed(hb):
+    await ready(hb, FindFake(look=[AiError("connection", message=SECRET)]))
+    r = await hb.client.post(url(hb.collection), content=jpeg())
+    assert r.status_code == 502 and r.json()["error"]["code"] == "ai_failed"
+    assert SECRET not in r.text
+
+
+async def test_slow_ai_504(hb, monkeypatch):
+    import whatsit.routes_find as routes
+
+    monkeypatch.setattr(routes, "FIND_SECONDS", 0.2)
+    await ready(hb, FindFake(look=[HANG]))
+    r = await hb.client.post(url(hb.collection), content=jpeg())
+    assert r.status_code == 504 and r.json()["error"]["code"] == "find_slow"
+    assert r.json()["error"]["message"] == "That took too long. Try again."
+    assert not hb.app.state.finding
+    states = [u["state"] for u in await hb.app.state.db.fetchall("SELECT state FROM ai_usage")]
+    assert "reserved" not in states
+
+
+async def test_cancel_leaves_no_reservation(hb):
+    provider, _ = await ready(hb, FindFake(look=[HANG]))
+    task = asyncio.create_task(hb.client.post(url(hb.collection), content=jpeg()))
+    await provider.until(1)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    async with asyncio.timeout(5):
+        while hb.app.state.finding:
+            await asyncio.sleep(0.01)
+    states = [u["state"] for u in await hb.app.state.db.fetchall("SELECT state FROM ai_usage")]
+    assert "reserved" not in states
+
+
+async def test_nothing_stored(hb):
+    await ready(hb)
+    await hb.client.post(url(hb.collection), content=jpeg())  # warm up what is cached
+    before, seen = await tables(hb.app.state.db), files(hb)
+    r = await hb.client.post(url(hb.collection), content=jpeg())
+    assert r.status_code == 200
+    assert await tables(hb.app.state.db) == before
+    assert files(hb) == seen
+    assert hb.fake.puts == [] and hb.fake.posts == []
+    assert len(await hb.app.state.db.fetchall("SELECT id FROM ai_usage")) == 4  # only spending
+
+
+async def test_photo_and_key_not_in_logs_or_errors(hb, caplog):
+    caplog.set_level(logging.DEBUG)
+    await ready(hb, FindFake(look=[AiError("rejected", message=SECRET), look_reply()]))
+    data = jpeg()
+    bad = await hb.client.post(url(hb.collection), content=data)
+    good = await hb.client.post(url(hb.collection), content=data)
+    for text in (bad.text, good.text, caplog.text):
+        assert SECRET not in text and data[:40].hex() not in text and "/9j/" not in text
+    assert "photo" not in caplog.text.lower() or "not_a_photo" in caplog.text
+
+
+async def test_shooting_unaffected_while_finding(hb):
+    from shoot import shot
+
+    provider, _ = await ready(hb, FindFake(look=[HANG]))
+    task = asyncio.create_task(hb.client.post(url(hb.collection), content=jpeg()))
+    await provider.until(1)
+    _, _, _, r = await shot(hb.client, hb.collection, jpeg())
+    assert r.status_code == 201
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
