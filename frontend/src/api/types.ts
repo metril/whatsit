@@ -285,6 +285,8 @@ export interface Draft {
   notes: string;
   /** Custom Homebox fields: name to value. Added when approved, never overwriting. */
   custom: Record<string, string>;
+  /** Names the last edit left out because Settings no longer has them. */
+  dropped_custom: string[];
   photo_id: string | null;
   /** left, top, width, height, each 0 to 1 of the whole photo */
   box: [number, number, number, number] | null;
@@ -519,6 +521,7 @@ export interface Candidate {
 export interface TidyPreview {
   items: Candidate[];
   total: number;
+  capped?: boolean;
 }
 export interface TidyIn {
   item_ids: string[];
@@ -560,6 +563,10 @@ export interface TidyItem {
   applied: TidyField[];
   problem: string | null;
   saved_at: string | null;
+  /** The save's reply was lost, but Homebox already holds the change. */
+  reached: boolean;
+  /** Saved by reading Homebox back after a lost reply. */
+  recovered: boolean;
 }
 export interface Tidy {
   id: string;

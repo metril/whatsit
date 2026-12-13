@@ -740,17 +740,15 @@ def test_saves_never_read_ai_state():
 
 def test_tidy_saves_never_read_ai_state():
     """Saving what a person ticked never reaches the AI, its spending, or the modules that ask it
-    (it reads only the stored suggestion). Its direct imports are checked: the view it shares
-    with the tidy screens reaches shared helpers that do import the AI."""
-    tree = ast.parse((SRC / "tidy" / "save.py").read_text())
-    names = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            names |= {node.module, *(f"{node.module}.{a.name}" for a in node.names)}
-        elif isinstance(node, ast.Import):
-            names |= {a.name for a in node.names}
-    assert "whatsit.tidy.view" in names
-    bad = sorted(m for m in names if m.startswith((*FORBIDDEN, *TIDY_ASKS_AI)))
+    (it reads only the stored suggestion). Every module it reaches is checked, transitively.
+    Only `whatsit.documents.shortlist` and `whatsit.documents.schema` are allowed from the
+    documents package: plain text rules and types that ask nothing."""
+    seen: set[str] = set()
+    _imports("whatsit.tidy.save", seen)
+    assert "whatsit.tidy.view" in seen
+    allowed = ("whatsit.documents.shortlist", "whatsit.documents.schema")
+    forbidden = (*FORBIDDEN, *TIDY_ASKS_AI)
+    bad = sorted(m for m in seen if m.startswith(forbidden) and not m.startswith(allowed))
     assert not bad, f"tidy saves reach {bad}"
 
 

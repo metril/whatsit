@@ -287,3 +287,15 @@ async def test_tidier_never_picks_chat_items(hb):
     if (tidier := getattr(hb.app.state, "tidier", None)) is not None:
         await tidier._round()
     assert (await stored_rows(hb))[0]["state"] == "ready"
+
+
+async def test_prepared_names_every_item(hb):
+    from whatsit.chat.propose import prepare
+
+    a = put(hb, "Drill")
+    got = await prepare(
+        hb.app.state, hb.user, await chat_of(hb),
+        ProposalOut(**chat_proposal(chat_change("i1", name="Cordless drill"))),
+        led(hb, a), "rename it",
+    )  # fmt: skip
+    assert got.names == {a: "Drill"}

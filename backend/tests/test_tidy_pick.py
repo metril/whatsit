@@ -1,5 +1,6 @@
 """Tidy's first step: pick items, worst first, with code alone."""
 
+import asyncio
 import json
 from datetime import timedelta
 from pathlib import Path
@@ -78,7 +79,7 @@ def test_no_tags_and_empty_description_score():
 async def test_archived_left_out(hb):
     put(hb, "IMG_1")
     gone = put(hb, "IMG_2", archived=True)
-    got, _ = await preview(client_of(hb), [], None, True, None)
+    got, *_ = await preview(client_of(hb), [], None, True, None)
     assert [c.name for c in got] == ["IMG_1"]
     assert gone not in [c.id for c in got]
     assert all(("includeArchived", "true") not in q for q in hb.fake.list_queries)
@@ -92,14 +93,14 @@ async def test_place_includes_places_inside(hb):
     a, b, c = put(hb, "IMG_1", garage), put(hb, "IMG_2", shelf), put(hb, "IMG_3", shed)
     client = client_of(hb)
     tree = await client.places()
-    both, total = await preview(client, tree, garage["id"], True, None)
+    both, total, *_ = await preview(client, tree, garage["id"], True, None)
     assert {x.id for x in both} == {a, b} and total == 2
     assert next(x for x in both if x.id == b).place == ["Garage", "Shelf A"]
-    only, _ = await preview(client, tree, garage["id"], False, None)
+    only, *_ = await preview(client, tree, garage["id"], False, None)
     assert [x.id for x in only] == [a]
-    everything, _ = await preview(client, tree, None, True, None)
+    everything, *_ = await preview(client, tree, None, True, None)
     assert {x.id for x in everything} == {a, b, c}
-    searched, _ = await preview(client, tree, None, True, "IMG_3")
+    searched, *_ = await preview(client, tree, None, True, "IMG_3")
     assert [x.id for x in searched] == [c]
 
 
@@ -107,7 +108,7 @@ async def test_preview_orders_worst_first(hb):
     put(hb, "Cordless drill", tags=[{"id": "t"}], description="Steel.", manufacturer="Bosch")
     worst = put(hb, "IMG_9")
     middle = put(hb, "Cordless saw")
-    got, _ = await preview(client_of(hb), [], None, True, None)
+    got, *_ = await preview(client_of(hb), [], None, True, None)
     assert got[0].id == worst and got[0].score == 6 and got[0].reasons[0] == "vague name"
     assert got[1].id == middle and got[2].score == 0
 
@@ -116,7 +117,7 @@ async def test_preview_capped_at_200_reads_at_most_2000(hb):
     for i in range(2150):
         put(hb, f"IMG_{i}")
     hb.fake.list_queries.clear()
-    got, total = await preview(client_of(hb), [], None, True, None)
+    got, total, *_ = await preview(client_of(hb), [], None, True, None)
     assert len(got) == 200 and total == 2150
     reads = hb.fake.list_queries
     assert len(reads) == 20 and all(("pageSize", "100") in q for q in reads)
@@ -338,3 +339,90 @@ async def test_start_race_one_wins_other_is_already_open(hb):
     errs = [g for g in got if isinstance(g, ApiError)]
     assert len(wins) == 1 and len(errs) == 1 and errs[0].code == "already_open"
     assert len(await hb.app.state.db.fetchall("SELECT id FROM tidies")) == 1
+
+
+async def test_preview_includes_items_inside_items(hb):
+    shelf = hb.fake.place("Shelf")
+    hb.fake.trees[hb.collection] = [shelf]
+    box = put(hb, "Box", shelf)
+    tin = put(hb, "Tin", parent={"id": box})
+    deeper = put(hb, "Lid", parent={"id": tin})
+    elsewhere = put(hb, "Other")
+    client = client_of(hb)
+    got, total, *_ = await preview(client, await client.places(), shelf["id"], True, None)
+    assert {x.id for x in got} == {box, tin, deeper} and total == 3 and elsewhere not in got
+    searched, *_ = await preview(client, await client.places(), shelf["id"], True, "Tin")
+    assert [x.id for x in searched] == [tin]
+
+
+async def test_preview_total_exact_past_2000_across_chunks(hb):
+    rooms = [hb.fake.place(f"P{i}") for i in range(60)]
+    hb.fake.trees[hb.collection] = [hb.fake.place("Root", rooms)]
+    root = hb.fake.trees[hb.collection][0]
+    for i in range(2150):
+        put(hb, f"IMG_{i}", rooms[i % 60])
+    client = client_of(hb)
+    got, total, *_ = await preview(client, await client.places(), root["id"], True, None)
+    assert len(got) == 200 and total == 2150
+    got, total, *_ = await preview(client, await client.places(), root["id"], True, "IMG_")
+    assert len(got) == 200 and total == 2150
+
+
+async def test_preview_past_the_cap_reuses_counts_it_has_read(hb):
+    rooms = [hb.fake.place(f"P{i}") for i in range(60)]
+    hb.fake.trees[hb.collection] = [hb.fake.place("Root", rooms)]
+    root = hb.fake.trees[hb.collection][0]
+    for i in range(2150):
+        put(hb, f"IMG_{i}", rooms[i % 60])
+    client = client_of(hb)
+    tree = await client.places()
+    hb.fake.list_queries.clear()
+    _, total, *_ = await preview(client, tree, root["id"], True, None)
+    reads = hb.fake.list_queries
+    counts = [q for q in reads if ("pageSize", "1") in q]
+    pages = [q for q in reads if ("pageSize", "100") in q]
+    assert total == 2150
+    assert len(pages) <= 22  # the places' own pages, read once
+    assert len(counts) <= 2150 // 50  # only the items found, 50 to a read; not the places again
+
+
+async def test_preview_says_when_the_total_is_only_a_lower_bound(hb):
+    rooms = [hb.fake.place(f"P{i}") for i in range(60)]
+    hb.fake.trees[hb.collection] = [hb.fake.place("Root", rooms)]
+    root = hb.fake.trees[hb.collection][0]
+    for i in range(2150):
+        put(hb, f"IMG_{i}", rooms[i % 60])
+    client = client_of(hb)
+    tree = await client.places()
+    _, _, capped = await preview(client, tree, root["id"], True, None)
+    assert capped
+    _, _, capped = await preview(client, tree, rooms[0]["id"], True, None)
+    assert not capped
+
+
+async def test_capped_counts_run_a_few_at_a_time(hb, monkeypatch):
+    import whatsit.tidy.pick as pick
+
+    rooms = [hb.fake.place(f"P{i}") for i in range(60)]
+    hb.fake.trees[hb.collection] = [hb.fake.place("Root", rooms)]
+    root = hb.fake.trees[hb.collection][0]
+    for i in range(2150):
+        put(hb, f"IMG_{i}", rooms[i % 60])
+    client = client_of(hb)
+    tree = await client.places()
+    now = peak = 0
+    real = pick._count
+
+    async def watched(*args):
+        nonlocal now, peak
+        now += 1
+        peak = max(peak, now)
+        try:
+            await asyncio.sleep(0)
+            return await real(*args)
+        finally:
+            now -= 1
+
+    monkeypatch.setattr(pick, "_count", watched)
+    await preview(client, tree, root["id"], True, None)
+    assert 0 < peak <= pick.COUNTS_AT_ONCE

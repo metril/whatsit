@@ -33,6 +33,8 @@ export const tidyItem = (n: number, over: Partial<TidyItem> = {}): TidyItem => (
   applied: [],
   problem: null,
   saved_at: null,
+  reached: false,
+  recovered: false,
   ...over,
 });
 
@@ -55,19 +57,21 @@ export interface Failure {
 export interface FakeTidy {
   preview: Candidate[];
   total: number;
+  capped?: boolean;
   tidy: Tidy;
   tidies: Tidy[];
   calls: { method: string; path: string; body: unknown }[];
   /** Answers for the next approve calls, in order. */
   approveFails: Failure[];
   undoFails: Failure[];
+  confirmFails: Failure[];
   /** What a successful undo says besides done. */
   undoProblem: string | null;
 }
 
 /** An in-memory stand-in for the tidy routes. */
 export function fakeTidy(items: TidyItem[] = [tidyItem(1)]): FakeTidy {
-  const f: FakeTidy = { preview: [], total: 0, tidy: tidy(items), tidies: [], calls: [], approveFails: [], undoFails: [], undoProblem: null };
+  const f: FakeTidy = { preview: [], total: 0, tidy: tidy(items), tidies: [], calls: [], approveFails: [], undoFails: [], confirmFails: [], undoProblem: null };
   const note = async (request: Request, path: string) => {
     const text = await request.clone().text();
     f.calls.push({ method: request.method, path, body: text ? JSON.parse(text) : undefined });
@@ -78,7 +82,7 @@ export function fakeTidy(items: TidyItem[] = [tidyItem(1)]): FakeTidy {
   server.use(
     http.post(`${base}/collections/:cid/tidy/preview`, async ({ request }) => {
       await note(request, "preview");
-      return HttpResponse.json({ items: f.preview, total: f.total || f.preview.length });
+      return HttpResponse.json({ items: f.preview, total: f.total || f.preview.length, capped: f.capped ?? false });
     }),
     http.post(`${base}/collections/:cid/tidy`, async ({ request }) => {
       await note(request, "start");
@@ -107,6 +111,17 @@ export function fakeTidy(items: TidyItem[] = [tidyItem(1)]): FakeTidy {
       if (fail) return err(fail);
       const it = find(params.iid);
       Object.assign(it, { state: "undone", revision: it.revision + 1, problem: f.undoProblem });
+      return HttpResponse.json(structuredClone(it));
+    }),
+    http.post(`${base}/tidies/:tid/items/:iid/confirm`, async ({ request, params }) => {
+      await note(request, "confirm");
+      const fail = f.confirmFails.shift();
+      const it = find(params.iid);
+      if (fail) {
+        Object.assign(it, { reached: false });
+        return err(fail);
+      }
+      Object.assign(it, { state: "saved", reached: false, revision: it.revision + 1, applied: ["name"], saved_at: "2026-12-10T11:00:00Z" });
       return HttpResponse.json(structuredClone(it));
     }),
     http.post(`${base}/tidies/:tid/items/:iid/dismiss`, async ({ request, params }) => {

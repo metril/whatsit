@@ -110,12 +110,28 @@ function Card({
       () => setAsk(null),
     );
 
+  async function mark() {
+    if (busy || off) return;
+    setBusy(true);
+    setProblem(null);
+    try {
+      onItem(await api.confirmTidyItem(tid, item.id, item.revision));
+      focus();
+    } catch (e) {
+      setProblem(e instanceof ApiError && e.code === "item_changed" ? "Homebox doesn't hold this change after all. Have another look." : e instanceof Error ? e.message : "That didn't work. Try again.");
+      if (e instanceof ApiError && e.status === 409) onStale();
+    }
+    setBusy(false);
+  }
+
   const body = () => {
     if (item.state === "ready") {
       if (!view) return <p className="state" role="status">Checking it in Homebox…</p>;
       const set = (t: Partial<Ticks>) => onTicks({ ...ticks, ...t });
+      const reached = view.reached;
       return (
         <>
+          {reached && <p className="state" role="status">This change reached Homebox, but the reply was lost.</p>}
           {view.suggestions.filter((s) => PLAIN.has(s.field)).map((s) => (
             <FieldDiff
               key={s.field}
@@ -126,7 +142,7 @@ function Card({
               reason={s.reason}
               checked={ticks.fields.includes(s.field as Plain)}
               changed={s.changed}
-              disabled={off}
+              disabled={off || reached}
               onChange={(on) => set({ fields: toggle(ticks.fields, s.field as Plain, on) })}
             />
           ))}
@@ -137,7 +153,7 @@ function Card({
                 {view.tags.map((t) => (
                   <li key={t.name}>
                     <label className="tag-choice">
-                      <input type="checkbox" checked={ticks.tags.includes(t.name)} disabled={off} onChange={(e) => set({ tags: toggle(ticks.tags, t.name, e.target.checked) })} />
+                      <input type="checkbox" checked={ticks.tags.includes(t.name)} disabled={off || reached} onChange={(e) => set({ tags: toggle(ticks.tags, t.name, e.target.checked) })} />
                       <span>{t.name}</span>
                       {t.new && <span className="tag">new</span>}
                     </label>
@@ -156,14 +172,18 @@ function Card({
               note="Ticking moves the item."
               checked={ticks.place}
               changed={view.place.changed}
-              disabled={off}
+              disabled={off || reached}
               onChange={(on) => set({ place: on })}
             />
           )}
           <div className="row">
-            <Button variant="primary" busy={busy} unavailable={off || nothing(ticks)} onClick={save}>Save ticked</Button>
-            <Button busy={busy} unavailable={off} onClick={() => void act(() => api.dismissTidyItem(tid, item.id, item.revision))}>Not now</Button>
-            {!chat && changed(view) && <Button busy={busy} unavailable={off} onClick={() => void act(() => api.tidyAgain(tid, item.id, item.revision))}>Suggest again</Button>}
+            {reached ? (
+              <Button variant="primary" busy={busy} unavailable={off} onClick={() => void mark()}>Mark as saved</Button>
+            ) : (
+              <Button variant="primary" busy={busy} unavailable={off || nothing(ticks)} onClick={save}>Save ticked</Button>
+            )}
+            {!item.reached && <Button busy={busy} unavailable={off} onClick={() => void act(() => api.dismissTidyItem(tid, item.id, item.revision))}>Not now</Button>}
+            {!chat && !item.reached && changed(view) && <Button busy={busy} unavailable={off} onClick={() => void act(() => api.tidyAgain(tid, item.id, item.revision))}>Suggest again</Button>}
           </div>
         </>
       );
@@ -181,7 +201,8 @@ function Card({
         <p className="state">
           {WAITING[item.state] ?? (item.state === "undone" ? "Undone." : item.state === "dismissed" ? "Set aside for now." : item.state === "none" ? "Nothing to suggest." : item.state === "failed" ? "Couldn't be looked at." : item.state === "gone" ? "No longer in Homebox." : "")}
         </p>
-        {again && !chat && <div className="row"><Button busy={busy} unavailable={off} onClick={() => void act(() => api.tidyAgain(tid, item.id, item.revision))}>Suggest again</Button></div>}
+        {item.reached && <div className="row"><Button variant="primary" busy={busy} unavailable={off} onClick={() => void mark()}>Mark as saved</Button></div>}
+        {again && !chat && !item.reached && <div className="row"><Button busy={busy} unavailable={off} onClick={() => void act(() => api.tidyAgain(tid, item.id, item.revision))}>Suggest again</Button></div>}
       </>
     );
   };
@@ -202,6 +223,8 @@ function Card({
     </li>
   );
 }
+
+const CLEARED_MS = 8000;
 
 export function TidyRun({ admin = false }: { admin?: boolean }) {
   const { tidyId = "" } = useParams();
@@ -267,6 +290,12 @@ export function TidyRun({ admin = false }: { admin?: boolean }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [arrived]);
+  // The note about cleared ticks goes at the next tick change, or after 8 s.
+  useEffect(() => {
+    if (!cleared) return;
+    const t = setTimeout(() => setCleared(null), CLEARED_MS);
+    return () => clearTimeout(t);
+  }, [cleared]);
   const failedRead = reads.find((r) => r.isError)?.error;
 
   const phase = !q.data ? "loading" : waiting.length > 0 ? "working" : ready.length > 0 ? "ready" : "done";
@@ -295,18 +324,20 @@ export function TidyRun({ admin = false }: { admin?: boolean }) {
     void client.invalidateQueries({ queryKey: ["tidy", tidyId] });
     void client.invalidateQueries({ queryKey: ["tidy-item", tidyId, i.id] });
   };
-  const tickSure = () =>
+  const tickSure = () => {
+    setCleared(null);
     setTicks((old) => {
       const next = { ...old };
       for (const i of ready) {
         const f = fresh.get(i.id);
-        if (!f) continue;
+        if (!f || f.reached) continue;
         const sure = sureTicks(f);
         const had = old[key(i)] ?? NONE;
         next[key(i)] = { fields: [...new Set([...had.fields, ...sure.fields])], tags: [...new Set([...had.tags, ...sure.tags])], place: had.place };
       }
       return next;
     });
+  };
 
   const off = !online;
   const count = ready.reduce((n, i) => n + (nothing(ticks[key(i)] ?? NONE) ? 0 : 1), 0);
@@ -354,7 +385,10 @@ export function TidyRun({ admin = false }: { admin?: boolean }) {
                 chat={q.data.origin === "chat"}
                 ticks={ticks[key(i)] ?? NONE}
                 off={off}
-                onTicks={(t) => setTicks((old) => ({ ...old, [key(i)]: t }))}
+                onTicks={(t) => {
+                  setCleared(null);
+                  setTicks((old) => ({ ...old, [key(i)]: t }));
+                }}
                 onItem={put}
                 onStale={() => stale(i)}
                 onReread={() => reread(i)}

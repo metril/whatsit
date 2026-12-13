@@ -296,6 +296,7 @@ CASES = {
         json={"revision": 1, "request_id": "r", "fields": ["name"]}
     ),
     ("POST", "/api/v1/tidies/{tid}/items/{iid}/undo"): lambda i: dict(json={"revision": 1}),
+    ("POST", "/api/v1/tidies/{tid}/items/{iid}/confirm"): lambda i: dict(json={"revision": 1}),
     ("POST", "/api/v1/tidies/{tid}/approve-sure"): lambda i: {},
     ("POST", "/api/v1/collections/{cid}/chats"): lambda i: {},
     ("GET", "/api/v1/collections/{cid}/chats"): lambda i: {},

@@ -17,7 +17,7 @@ async def test_migrations_apply_once(tmp_path):
     await db.close()
     db = await Database.open(path)  # second open must not re-run or wipe anything
     rows = await db.fetchall("SELECT version FROM schema_migrations")
-    assert [r["version"] for r in rows] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    assert [r["version"] for r in rows] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
     assert (await db.fetchone("SELECT value FROM settings WHERE key='k'"))["value"] == "v"
     await db.close()
 
@@ -297,4 +297,56 @@ async def test_get_user_finds_a_person_by_id(tmp_path):
     made = await upsert_user(db, LOCAL_ISSUER, "s", "Kay", None, True)
     assert await get_user(db, made.id) == made
     assert await get_user(db, made.id + 1) is None
+    await db.close()
+
+
+async def test_0013_keeps_tidy_items(tmp_path):
+    """Upgrading from 0012 with orphan chat ids: tidy rows survive, orphans go NULL, FK is real."""
+    from pathlib import Path
+
+    import whatsit
+
+    real = Path(whatsit.__file__).parent / "migrations"
+    mig = tmp_path / "m"
+    mig.mkdir()
+    for p in real.glob("*.sql"):
+        if int(p.name[:4]) <= 12:
+            (mig / p.name).write_text(p.read_text())
+    path = tmp_path / "t.db"
+    db = await Database.open(path, mig)
+    await db.execute(
+        "INSERT INTO users (issuer, subject, name, created_at) VALUES ('i', 's', 'a', 'x')"
+    )
+    user = await db.fetchone("SELECT id FROM users LIMIT 1")
+    uid = user["id"]
+    await db.execute(
+        "INSERT INTO chats (id, user_id, collection_id, title, created_at, touched_at) "
+        "VALUES ('live', ?, 'c', '', 'x', 'x')",
+        (uid,),
+    )
+    for tid, chat in (("t1", "live"), ("t2", "gone"), ("t3", None)):
+        await db.execute(
+            "INSERT INTO tidies (id, user_id, collection_id, photos, places, created_at, "
+            "touched_at, origin, chat_id) VALUES (?, ?, 'c', 0, 0, 'x', 'x', 'chat', ?)",
+            (tid, uid, chat),
+        )
+        await db.execute(
+            "INSERT INTO tidy_items (id, tidy_id, user_id, collection_id, item_id, name, "
+            "position, state) VALUES (?, ?, ?, 'c', ?, 'n', 0, 'ready')",
+            ("i" + tid, tid, uid, "item" + tid),
+        )
+    await db.close()
+    for p in real.glob("*.sql"):
+        (mig / p.name).write_text(p.read_text())
+    db = await Database.open(path, mig)
+    assert len(await db.fetchall("SELECT * FROM tidy_items")) == 3
+    got = {r["id"]: r["chat_id"] for r in await db.fetchall("SELECT id, chat_id FROM tidies")}
+    assert got == {"t1": "live", "t2": None, "t3": None}
+    await db.execute("DELETE FROM chats WHERE id = 'live'")
+    assert (await db.fetchone("SELECT chat_id FROM tidies WHERE id = 't1'"))["chat_id"] is None
+    assert (await db.fetchone("PRAGMA foreign_keys"))[0] == 1
+    assert await db.fetchall("PRAGMA foreign_key_check") == []
+    fks = await db.fetchall("PRAGMA foreign_key_list(tidies)")
+    assert any(f["from"] == "chat_id" and f["table"] == "chats" and f["on_delete"] == "SET NULL"
+               for f in fks)  # fmt: skip
     await db.close()

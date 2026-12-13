@@ -186,6 +186,10 @@ def asset_of(item: dict) -> str | None:
     return asset if isinstance(asset, str) and asset not in ("", "000-000") else None
 
 
+MAX_NEW_FIELDS = 10  # custom fields added to one item in one save
+MAX_FIELD_VALUE = 255  # Homebox text fields hold this much
+
+
 class Saver:
     def __init__(self, state, *, clock: Callable[[], float] = time.time) -> None:
         self._state = state  # db, memberships, photos
@@ -891,10 +895,10 @@ class Saver:
         if not isinstance(given, dict):
             return []
         return [
-            {"name": str(n), "type": "text", "textValue": str(v)[:255]}
+            {"name": str(n), "type": "text", "textValue": str(v)[:MAX_FIELD_VALUE]}
             for n, v in given.items()
             if v and str(n).strip().casefold() not in have
-        ][:10]
+        ][:MAX_NEW_FIELDS]
 
     async def _photo_steps(self, job: Job) -> tuple[list[tuple[str, str, str]], int]:
         """(step, photo id, "crop" or "full") in the order they are sent, and how many photos

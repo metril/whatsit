@@ -262,6 +262,8 @@ export const api = {
   approveTidySure: (id: string) => request<{ approved: number; left: number }>("POST", `/tidies/${enc(id)}/approve-sure`),
   undoTidyItem: (id: string, iid: string, revision: number, anyway = false) =>
     request<TidyItem>("POST", `/tidies/${enc(id)}/items/${enc(iid)}/undo`, anyway ? { revision, anyway } : { revision }),
+  /** Records a save whose reply was lost, if Homebox holds it. Only reads; never writes. */
+  confirmTidyItem: (id: string, iid: string, revision: number) => request<TidyItem>("POST", `/tidies/${enc(id)}/items/${enc(iid)}/confirm`, { revision }),
   tidyAgain: (id: string, iid: string, revision: number) => request<TidyItem>("POST", `/tidies/${enc(id)}/items/${enc(iid)}/again`, { revision }),
   dismissTidyItem: (id: string, iid: string, revision: number) => request<TidyItem>("POST", `/tidies/${enc(id)}/items/${enc(iid)}/dismiss`, { revision }),
   chats: (cid: string) => request<ChatSummary[]>("GET", `/collections/${enc(cid)}/chats`),

@@ -7,7 +7,7 @@ from typing import Any
 
 from whatsit.db import utcnow
 from whatsit.errors import ApiError
-from whatsit.find.shortlist import place_path
+from whatsit.find.shortlist import place_path, place_paths
 from whatsit.homebox_client import HomeboxError, HomeboxNotFound
 from whatsit.schemas import (
     TagPick,
@@ -23,6 +23,9 @@ STALE = ApiError(409, "stale", "This item changed. Reload and try again.")
 NOT_CHANGEABLE = ApiError(409, "not_changeable", "This item can't be changed now.")
 NOT_FOR_CHAT = ApiError(
     422, "not_for_chat", "Suggestions from chat are ticked one at a time, never all at once."
+)
+REACHED = ApiError(
+    409, "reached", "This may already be in Homebox. Check it, then mark it as saved."
 )
 NOT_AGAIN = ApiError(
     422, "not_for_chat", "Suggestions from chat can't be asked again. Ask in the chat."
@@ -68,6 +71,37 @@ def _parent(item: dict) -> str | None:
     return found if isinstance(found, str) else None
 
 
+def unmatched(current: dict, intended: dict) -> list[str]:
+    """What a save meant to change that Homebox does not hold now (empty: it all arrived).
+    Tags only need to be there; others may have been added since."""
+    out = []
+    for f in ORDER:
+        if KEYS[f] in intended["fields"]:
+            if not _same(_text(current.get(KEYS[f])), _text(intended["fields"][KEYS[f]])):
+                out.append(f)
+    if not set(intended["added"]) <= set(_tag_ids(current)):
+        out.append("tags")
+    if intended["parent"] is not None and _parent(current) != intended["parent"]:
+        out.append("place")
+    return out
+
+
+def _same(a: Any, b: Any) -> bool:
+    return (a or "") == (b or "")
+
+
+def _tag_ids(item: dict) -> list[str]:
+    rows = item.get("tags")
+    found = [t.get("id") for t in rows if isinstance(t, dict)] if isinstance(rows, list) else []
+    return [t for t in found if isinstance(t, str)]
+
+
+def intended_of(row: Any) -> dict | None:
+    """What a save that did not finish meant to change, kept before it was sent."""
+    kept = json.loads(row["before"]) if row["before"] else {}
+    return kept.get("intended") if isinstance(kept, dict) else None
+
+
 def _link(state: Any, item_id: str) -> str | None:
     url = (state.settings.get().homebox_url or "").rstrip("/")
     return f"{url}/item/{item_id}" if url else None
@@ -86,11 +120,14 @@ def _shown(state: Any, row: Any, item: dict | None, tree: list | None) -> TidyIt
         saved_at=row["saved_at"],
         applied=json.loads(row["applied"]) if row["applied"] else [],
     )
+    if meant := intended_of(row):  # an unconfirmed save, in whatever state the row is now
+        head["reached"] = item is not None and not unmatched(item, meant)
     if row["state"] not in REVIEWED or not row["result"]:
         return TidyItem(**head)
     result = json.loads(row["result"])
     seen = json.loads(row["seen"]) if row["seen"] else {}
     now_item = item
+    reached = head.get("reached", False)
     suggestions = []
     for field in ORDER:
         said = result.get("fields", {}).get(field)
@@ -107,19 +144,20 @@ def _shown(state: Any, row: Any, item: dict | None, tree: list | None) -> TidyIt
                 reason=said["reason"],
                 sure=said["sure"],
                 fills=_empty(now),
-                changed=now_item is not None and (now or "") != (was or ""),
+                changed=now_item is not None and not reached and (now or "") != (was or ""),
             )
         )
     tags = [TagPick(**t) for t in result.get("tags", [])]
     place = None
     asked = result.get("place")
     if asked and tree is not None and now_item is not None:
+        paths = place_paths(tree)
         place = TidyPlace(
             id=asked["id"],
-            path=place_path(tree, {"location": {"id": asked["id"]}}),
-            now=place_path(tree, now_item),
+            path=place_path(paths, {"location": {"id": asked["id"]}}),
+            now=place_path(paths, now_item),
             reason=asked["reason"],
-            changed=_parent(now_item) != seen.get("parent"),  # the snapshot keeps `parent`
+            changed=not reached and _parent(now_item) != seen.get("parent"),  # snapshot's `parent`
         )
     return TidyItem(**head, suggestions=suggestions, tags=tags, place=place)
 
@@ -166,13 +204,13 @@ async def item_view(state: Any, user: User, tid: str, iid: str, *, fresh: bool) 
     which empty fields a suggestion fills, and to give place paths."""
     tidy, row = await _own_item(state.db, user, tid, iid)
     item, tree = None, None
-    if fresh and row["state"] in REVIEWED and row["result"]:
+    if fresh and ((row["state"] in REVIEWED and row["result"]) or intended_of(row) is not None):
         cid = tidy["collection_id"]
         try:
             await state.memberships.require(user, cid)
             client = await state.memberships.client(user, cid)
             item = await client.item(row["item_id"])
-            if json.loads(row["result"]).get("place"):
+            if row["result"] and json.loads(row["result"]).get("place"):
                 tree = await client.places()
         except HomeboxNotFound:
             item = tree = None  # gone: the stored suggestions still show
@@ -201,15 +239,37 @@ async def _touch(db: Any, tid: str) -> None:
     await db.execute("UPDATE tidies SET touched_at = ? WHERE id = ?", (utcnow(), tid))
 
 
+async def _refuse_if_reached(state: Any, user: User, tidy: Any, row: Any) -> None:
+    """A row that holds an unconfirmed save keeps it while the change may be in Homebox. With no
+    record nothing is read. With one, Homebox is read (and a failed read refuses: the record is
+    protected); a change that is not there is a stale record and may go."""
+    meant = intended_of(row)
+    if not meant:
+        return
+    cid = tidy["collection_id"]
+    try:
+        await state.memberships.require(user, cid)
+        client = await state.memberships.client(user, cid)
+        current = await client.item(row["item_id"])
+    except HomeboxNotFound:
+        return
+    except HomeboxError as exc:
+        raise await state.memberships.translate(user, cid, exc) from None
+    if not unmatched(current, meant):
+        raise REACHED
+
+
 async def again(state: Any, user: User, tid: str, iid: str, revision: int) -> TidyItem:
     """Ask the AI afresh: what it said and what it saw are dropped and the item is queued."""
-    tidy, _ = await _own_item(state.db, user, tid, iid)
+    tidy, row = await _own_item(state.db, user, tid, iid)
     if tidy["origin"] == "chat":
         raise NOT_AGAIN  # the Tidier would replace what chat proposed with sure suggestions
+    await _refuse_if_reached(state, user, tidy, row)
     try:
         await _bump(
             state.db, iid, revision, ("ready", "none", "failed", "dismissed"),
-            "state = 'queued', attempts = 0, result = NULL, seen = NULL, problem = NULL",
+            "state = 'queued', attempts = 0, result = NULL, seen = NULL, problem = NULL, "
+            "before = NULL",
         )  # fmt: skip
     except sqlite3.IntegrityError:  # the item is open in another tidy by now
         raise ApiError(409, "already_open", "That item is already being tidied.") from None
@@ -221,8 +281,9 @@ async def again(state: Any, user: User, tid: str, iid: str, revision: int) -> Ti
 
 async def dismiss(state: Any, user: User, tid: str, iid: str, revision: int) -> TidyItem:
     """Put an item aside. Saying so twice changes nothing."""
-    _, row = await _own_item(state.db, user, tid, iid)
+    tidy, row = await _own_item(state.db, user, tid, iid)
     if row["state"] != "dismissed":
+        await _refuse_if_reached(state, user, tidy, row)
         await _bump(state.db, iid, revision, ("queued", "ready", "none", "failed"),
                     "state = 'dismissed'")  # fmt: skip
         await _touch(state.db, tid)

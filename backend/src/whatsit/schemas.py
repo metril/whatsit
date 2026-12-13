@@ -595,6 +595,7 @@ class Draft(BaseModel):
     can_undo: bool
     auto: bool
     codes: list[str]
+    dropped_custom: list[str] = []  # names left out of the last edit: no longer configured
 
 
 class TargetIn(BaseModel):
@@ -828,6 +829,7 @@ class Candidate(BaseModel):
 class TidyPreview(BaseModel):
     items: list[Candidate]  # at most 200, worst first
     total: int  # what Homebox says matches, which may be more than was read
+    capped: bool = False  # the walk hit its read cap: `total` is at least this
 
 
 class TidyIn(BaseModel):
@@ -890,6 +892,8 @@ class TidyItem(BaseModel):
     applied: list[TidyField] = []
     problem: str | None = None
     saved_at: str | None = None
+    reached: bool = False  # a save whose reply was lost: Homebox already holds the change
+    recovered: bool = False  # saved by reading Homebox back after a lost reply
 
 
 class Tidy(BaseModel):

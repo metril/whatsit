@@ -529,3 +529,383 @@ async def test_undo_changed_then_anyway_with_the_same_revision(hb):
     r = await undo(hb, tid, iid, rev, anyway=True)
     assert r.status_code == 200 and r.json()["state"] == "undone"
     assert stored(hb, item)["name"] == "IMG_1" and stored(hb, item)["quantity"] == 7
+
+
+# -- a save whose reply was lost: read back, never write again ----------------------------------
+
+
+async def lost_reply(hb, monkeypatch, *, read_fails=False, more=None):
+    """Approve a name change whose answer is lost. With `read_fails` the read-back fails too."""
+    from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
+
+    item = put(hb, "IMG_1")
+    tid, iid = await make(hb, item, fields={"name": NAME, **(more or {})})
+    broken = {"on": False}
+
+    async def after():
+        broken["on"] = read_fails
+
+    real = HomeboxClient.item
+
+    async def item_read(self, item_id):
+        if broken["on"]:
+            raise HomeboxUnavailable("down")
+        return await real(self, item_id)
+
+    monkeypatch.setattr(HomeboxClient, "item", item_read)
+    hb.fake.after_write, hb.fake.lose_answer = after, True
+    r = await approve(hb, tid, iid, fields=["name"])
+    hb.fake.after_write, hb.fake.lose_answer = None, False
+    broken["on"] = False
+    return item, tid, iid, r
+
+
+async def test_timed_out_save_confirmed_by_read_back_is_undoable(hb, monkeypatch):
+    item, tid, iid, r = await lost_reply(hb, monkeypatch)
+    assert r.status_code == 200 and r.json()["state"] == "saved" and r.json()["recovered"]
+    assert len(hb.fake.puts) == 1 and stored(hb, item)["name"] == "Cordless drill"
+    u = await undo(hb, tid, iid)
+    assert u.status_code == 200 and u.json()["state"] == "undone"
+    assert stored(hb, item)["name"] == "IMG_1"
+
+
+async def test_timed_out_save_not_in_homebox_is_released(hb, monkeypatch):
+    from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
+
+    item = put(hb, "IMG_1")
+    tid, iid = await make(hb, item, fields={"name": NAME})
+    tries = []
+
+    async def never_left(self, item_id, current, changes):
+        tries.append(item_id)
+        raise HomeboxUnavailable("timeout", maybe_done=True)
+
+    monkeypatch.setattr(HomeboxClient, "update_item", never_left)
+    r = await approve(hb, tid, iid, fields=["name"])
+    assert r.status_code == 503 and len(tries) == 1 and not hb.fake.puts
+    assert (await row(hb, iid))["state"] == "ready"
+    shown = (await hb.client.get(item_url(tid, iid))).json()
+    assert shown["state"] == "ready" and not shown["reached"]
+
+
+async def test_read_back_failure_releases_then_view_shows_reached(hb, monkeypatch):
+    item, tid, iid, r = await lost_reply(hb, monkeypatch, read_fails=True)
+    assert r.status_code == 503 and len(hb.fake.puts) == 1
+    assert (await row(hb, iid))["state"] == "ready"
+    shown = (await hb.client.get(item_url(tid, iid))).json()
+    assert shown["state"] == "ready" and shown["reached"]
+    assert not any(s["changed"] for s in shown["suggestions"])
+
+
+async def confirm(hb, tid, iid, rev=None):
+    rev = rev or await revision(hb, iid)
+    return await hb.client.post(item_url(tid, iid, "/confirm"), json={"revision": rev})
+
+
+async def test_confirm_never_writes(hb, monkeypatch):
+    item, tid, iid, _ = await lost_reply(hb, monkeypatch, read_fails=True)
+    puts = len(hb.fake.puts)
+    r = await confirm(hb, tid, iid)
+    assert r.status_code == 200 and r.json()["state"] == "saved" and not r.json()["reached"]
+    assert len(hb.fake.puts) == puts and r.json()["applied"] == ["name"]
+    u = await undo(hb, tid, iid)
+    assert u.status_code == 200 and stored(hb, item)["name"] == "IMG_1"
+    assert len(hb.fake.puts) == puts + 1  # only undo wrote
+
+
+async def test_confirm_refuses_when_homebox_differs(hb, monkeypatch):
+    item, tid, iid, _ = await lost_reply(hb, monkeypatch, read_fails=True)
+    stored(hb, item)["name"] = "Somebody else's"
+    rev, puts = await revision(hb, iid), len(hb.fake.puts)
+    r = await confirm(hb, tid, iid)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "item_changed"
+    assert r.json()["error"]["changes"] == ["name"]
+    assert (await row(hb, iid))["state"] == "ready" and await revision(hb, iid) == rev
+    assert len(hb.fake.puts) == puts
+
+
+async def test_confirm_stale_revision_refused(hb, monkeypatch):
+    item, tid, iid, _ = await lost_reply(hb, monkeypatch, read_fails=True)
+    r = await confirm(hb, tid, iid, rev=(await revision(hb, iid)) - 1)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "stale"
+    assert (await row(hb, iid))["state"] == "ready"
+
+
+async def test_undo_of_place_only_move_from_no_place_sends_no_put(hb):
+    bench = hb.fake.place("Bench")
+    hb.fake.trees[hb.collection] = [bench]
+    item = put(hb, "Drill")
+    tid, iid = await make(hb, item, place={"id": bench["id"], "reason": ""})
+    assert (await approve(hb, tid, iid, place=True)).status_code == 200
+    puts = len(hb.fake.puts)
+    r = await undo(hb, tid, iid)
+    assert r.status_code == 200 and r.json()["state"] == "undone"
+    assert len(hb.fake.puts) == puts
+
+
+# -- a row that may already be in Homebox is never sent again -----------------------------------
+
+
+async def reached_row(hb, monkeypatch):
+    """A lost tag-and-name save whose read-back failed: the row is ready and `reached`."""
+    item, tid, iid, _ = await lost_reply(
+        hb, monkeypatch, read_fails=True, more={"description": DESC}
+    )
+    return item, tid, iid
+
+
+async def test_approve_refuses_a_reached_row(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    before, puts, rev = (await row(hb, iid))["before"], len(hb.fake.puts), await revision(hb, iid)
+    r = await approve(hb, tid, iid, rev=rev, rid="r2", fields=["name"])
+    assert r.status_code == 409 and r.json()["error"]["code"] == "reached"
+    assert "may already be in Homebox" in r.json()["error"]["message"]
+    assert len(hb.fake.puts) == puts and (await row(hb, iid))["before"] == before
+    assert (await row(hb, iid))["state"] == "ready"
+
+
+async def test_approve_sure_skips_a_reached_row(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    puts, before = len(hb.fake.puts), (await row(hb, iid))["before"]
+    r = await hb.client.post(f"/api/v1/tidies/{tid}/approve-sure")
+    assert r.status_code == 200 and r.json() == {"approved": 0, "left": 1}
+    assert len(hb.fake.puts) == puts and (await row(hb, iid))["before"] == before
+
+
+async def test_chat_proposal_cannot_resend_a_reached_row(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    await hb.app.state.db.execute("UPDATE tidies SET origin = 'chat' WHERE id = ?", (tid,))
+    puts, before = len(hb.fake.puts), (await row(hb, iid))["before"]
+    r = await approve(hb, tid, iid, rev=await revision(hb, iid), rid="r3", fields=["name"])
+    assert r.status_code == 409 and r.json()["error"]["code"] == "reached"
+    assert len(hb.fake.puts) == puts and (await row(hb, iid))["before"] == before
+
+
+async def test_approve_on_a_reached_row_of_a_deleted_chat_keeps_it_ready(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    await hb.app.state.db.execute(
+        "UPDATE tidies SET origin = 'chat', chat_id = NULL WHERE id = ?", (tid,)
+    )
+    r = await approve(hb, tid, iid, rev=await revision(hb, iid), rid="r3", fields=["name"])
+    assert r.status_code == 409 and r.json()["error"]["code"] == "reached"
+    assert (await row(hb, iid))["state"] == "ready"
+    c = await confirm(hb, tid, iid)
+    assert c.status_code == 200 and c.json()["state"] == "saved"
+
+
+async def test_a_failed_save_never_marks_the_shared_error(hb, monkeypatch):
+    from whatsit import memberships
+    from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
+
+    item = put(hb, "IMG_1")
+    tid, iid = await make(hb, item, fields={"name": NAME})
+
+    async def down(self, item_id, current, changes):
+        raise HomeboxUnavailable("down")
+
+    monkeypatch.setattr(HomeboxClient, "update_item", down)
+    r = await approve(hb, tid, iid, fields=["name"])
+    assert r.status_code == 503
+    assert not hasattr(memberships._UNAVAILABLE, "maybe_done")  # one request leaves no mark
+
+
+async def test_again_refuses_a_reached_row(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    before = (await row(hb, iid))["before"]
+    a = await hb.client.post(
+        item_url(tid, iid, "/again"), json={"revision": await revision(hb, iid)}
+    )
+    assert a.status_code == 409 and a.json()["error"]["code"] == "reached"
+    got = await row(hb, iid)
+    assert got["before"] == before and got["state"] == "ready"
+
+
+async def test_dismissing_or_asking_again_keeps_a_reached_rows_record(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    before = (await row(hb, iid))["before"]
+    rev = await revision(hb, iid)
+    d = await hb.client.post(item_url(tid, iid, "/dismiss"), json={"revision": rev})
+    assert d.status_code == 409 and d.json()["error"]["code"] == "reached"
+    # a row set aside before the rule, with its record: again refuses, and it shows as reached
+    await hb.app.state.db.execute("UPDATE tidy_items SET state = 'dismissed' WHERE id = ?", (iid,))
+    rev = await revision(hb, iid)
+    a = await hb.client.post(item_url(tid, iid, "/again"), json={"revision": rev})
+    assert a.status_code == 409 and a.json()["error"]["code"] == "reached"
+    assert (await row(hb, iid))["before"] == before
+    shown = (await hb.client.get(item_url(tid, iid))).json()
+    assert shown["state"] == "dismissed" and shown["reached"]
+    c = await confirm(hb, tid, iid)  # a way out of the dead end
+    assert c.status_code == 200 and c.json()["state"] == "saved"
+
+
+async def test_failed_after_restart_row_keeps_its_record(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    before = (await row(hb, iid))["before"]
+    await hb.app.state.db.execute(  # what a restart mid-save does
+        "UPDATE tidy_items SET state = 'failed', problem = 'x', revision = revision + 1 "
+        "WHERE id = ?", (iid,),
+    )  # fmt: skip
+    for tail in ("/again", "/dismiss"):
+        r = await hb.client.post(
+            item_url(tid, iid, tail), json={"revision": await revision(hb, iid)}
+        )
+        assert r.status_code == 409 and r.json()["error"]["code"] == "reached", tail
+    assert (await row(hb, iid))["before"] == before and (await row(hb, iid))["state"] == "failed"
+    assert (await hb.client.get(item_url(tid, iid))).json()["reached"]
+    c = await confirm(hb, tid, iid)
+    assert c.status_code == 200 and c.json()["state"] == "saved"
+
+
+async def test_dismiss_without_a_record_needs_no_homebox(hb, monkeypatch):
+    from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
+
+    item = put(hb, "IMG_1")
+    tid, iid = await make(hb, item, fields={"name": NAME})
+    reads = []
+
+    async def down(self, *args):
+        reads.append(args)
+        raise HomeboxUnavailable("down")
+
+    monkeypatch.setattr(HomeboxClient, "item", down)
+    monkeypatch.setattr(HomeboxClient, "places", down)
+    d = await hb.client.post(
+        item_url(tid, iid, "/dismiss"), json={"revision": await revision(hb, iid)}
+    )
+    assert d.status_code == 200 and d.json()["state"] == "dismissed" and reads == []
+
+
+async def test_dismiss_with_a_record_and_homebox_down_is_refused(hb, monkeypatch):
+    from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
+
+    item, tid, iid = await reached_row(hb, monkeypatch)
+
+    async def down(self, *args):
+        raise HomeboxUnavailable("down")
+
+    monkeypatch.setattr(HomeboxClient, "item", down)
+    d = await hb.client.post(
+        item_url(tid, iid, "/dismiss"), json={"revision": await revision(hb, iid)}
+    )
+    assert d.status_code == 503 and (await row(hb, iid))["state"] == "ready"
+
+
+async def test_again_after_a_failed_save_that_never_landed_still_works(hb, monkeypatch):
+    from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
+
+    item = put(hb, "IMG_1")
+    tid, iid = await make(hb, item, fields={"name": NAME})
+
+    async def down(self, item_id, current, changes):
+        raise HomeboxUnavailable("down")
+
+    monkeypatch.setattr(HomeboxClient, "update_item", down)
+    assert (await approve(hb, tid, iid, fields=["name"])).status_code == 503
+    assert (await row(hb, iid))["before"] and "intended" in (await row(hb, iid))["before"]
+    d = await hb.client.post(
+        item_url(tid, iid, "/dismiss"), json={"revision": await revision(hb, iid)}
+    )
+    assert d.status_code == 200
+    a = await hb.client.post(
+        item_url(tid, iid, "/again"), json={"revision": await revision(hb, iid)}
+    )
+    assert a.status_code == 200 and (await row(hb, iid))["before"] is None
+
+
+async def test_save_failing_after_chat_deleted_dismisses(hb, monkeypatch):
+    from whatsit.chat.store import new_chat
+    from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
+
+    item = put(hb, "IMG_1")
+    tid, iid = await make(hb, item, fields={"name": NAME})
+    db = hb.app.state.db
+    chat = await new_chat(db, hb.user, hb.collection)
+    await db.execute("UPDATE tidies SET origin = 'chat', chat_id = ? WHERE id = ?", (chat, tid))
+
+    async def deleted_midway(self, item_id, current, changes):
+        r = await hb.client.delete(f"/api/v1/chats/{chat}")  # while the save is under way
+        assert r.status_code == 204
+        raise HomeboxUnavailable("down")
+
+    monkeypatch.setattr(HomeboxClient, "update_item", deleted_midway)
+    r = await approve(hb, tid, iid, fields=["name"])
+    assert r.status_code == 503
+    got = await row(hb, iid)
+    assert got["state"] == "dismissed" and not hb.fake.puts
+    assert (await db.fetchone("SELECT chat_id FROM tidies WHERE id = ?", (tid,)))["chat_id"] is None
+
+
+async def _chat_tidy(hb, tid):
+    from whatsit.chat.store import new_chat
+
+    chat = await new_chat(hb.app.state.db, hb.user, hb.collection)
+    await hb.app.state.db.execute(
+        "UPDATE tidies SET origin = 'chat', chat_id = ? WHERE id = ?", (chat, tid)
+    )
+    return chat
+
+
+async def test_lost_reply_after_chat_deleted_stays_ready(hb, monkeypatch):
+    from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
+
+    item = put(hb, "IMG_1")
+    tid, iid = await make(hb, item, fields={"name": NAME})
+    chat = await _chat_tidy(hb, tid)
+    broken = {"on": False}
+
+    async def after():  # the write landed; the chat is deleted; the read-back then fails
+        assert (await hb.client.delete(f"/api/v1/chats/{chat}")).status_code == 204
+        broken["on"] = True
+
+    real = HomeboxClient.item
+
+    async def item_read(self, item_id):
+        if broken["on"]:
+            raise HomeboxUnavailable("down")
+        return await real(self, item_id)
+
+    monkeypatch.setattr(HomeboxClient, "item", item_read)
+    hb.fake.after_write, hb.fake.lose_answer = after, True
+    r = await approve(hb, tid, iid, fields=["name"])
+    hb.fake.after_write, hb.fake.lose_answer, broken["on"] = None, False, False
+    assert r.status_code == 503 and len(hb.fake.puts) == 1
+    assert (await row(hb, iid))["state"] == "ready"
+    shown = (await hb.client.get(item_url(tid, iid))).json()
+    assert shown["reached"]
+    c = await confirm(hb, tid, iid)
+    assert c.status_code == 200 and c.json()["state"] == "saved"
+
+
+async def test_cancelled_save_after_chat_deleted_stays_ready(hb, monkeypatch):
+    from whatsit.homebox_client import HomeboxClient
+    from whatsit.schemas import ApproveIn
+
+    item = put(hb, "IMG_1")
+    tid, iid = await make(hb, item, fields={"name": NAME})
+    chat = await _chat_tidy(hb, tid)
+
+    async def cancelled(self, item_id, current, changes):
+        assert (await hb.client.delete(f"/api/v1/chats/{chat}")).status_code == 204
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(HomeboxClient, "update_item", cancelled)
+    from whatsit.tidy.save import approve as approve_direct
+
+    with pytest.raises(asyncio.CancelledError):
+        await approve_direct(
+            hb.app.state, hb.user, tid, iid,
+            ApproveIn(revision=1, request_id="r1", fields=["name"]),
+        )  # fmt: skip
+    assert (await row(hb, iid))["state"] == "ready"
+
+
+async def test_chat_delete_leaves_a_reached_row_ready(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    chat = await _chat_tidy(hb, tid)
+    assert (await hb.client.delete(f"/api/v1/chats/{chat}")).status_code == 204
+    assert (await row(hb, iid))["state"] == "ready"
+    assert (await hb.client.get(item_url(tid, iid))).json()["reached"]
+    listed = (await hb.client.get(f"/api/v1/collections/{hb.collection}/tidies")).json()
+    assert tid in [x["id"] for x in listed]  # still findable in Tidy
+    c = await confirm(hb, tid, iid)
+    assert c.status_code == 200 and c.json()["state"] == "saved"

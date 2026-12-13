@@ -34,6 +34,16 @@ describe("TidyPicker", () => {
     await screen.findByText("Thing 1");
     expect(body(f, "preview")).toEqual({ place_id: "g", inside: true, q: null });
   });
+  it("a total that is only a lower bound says at least", async () => {
+    const { f, user } = setup();
+    f.preview = [candidate(1)];
+    f.total = 2500;
+    f.capped = true;
+    await user.click(screen.getByRole("radio", { name: "A search" }));
+    await user.type(screen.getByRole("searchbox", { name: "Search" }), "drill");
+    await user.click(screen.getByRole("button", { name: "Show items" }));
+    expect(await screen.findByText(/At least 2500 match/)).toBeInTheDocument();
+  });
   it("a search is sent as the search", async () => {
     const { f, user } = setup();
     f.preview = [candidate(1)];

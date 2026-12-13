@@ -399,3 +399,29 @@ async def test_forbidden_save_clears_how_it_was_approved(world):
     row = await w.draft(did)
     assert row["state"] == "save_failed" and row["approved_by"] is None
     assert row["approved_how"] is None
+
+
+# -- custom fields added by name -----------------------------------------------------------------
+
+
+def test_new_fields_capped_at_10_and_255():
+    from types import SimpleNamespace
+
+    from whatsit.saving import MAX_FIELD_VALUE, MAX_NEW_FIELDS, Saver
+
+    assert (MAX_NEW_FIELDS, MAX_FIELD_VALUE) == (10, 255)
+    job = SimpleNamespace(value={"custom": {f"F{i}": "x" * 300 for i in range(12)}})
+    added = Saver._new_fields(job, {"fields": []})
+    assert len(added) == 10 and all(len(f["textValue"]) == 255 for f in added)
+
+
+def test_new_fields_skip_existing_and_empty():
+    from types import SimpleNamespace
+
+    from whatsit.saving import Saver
+
+    job = SimpleNamespace(
+        value={"custom": {"Colour": "red", " voltage ": "9 V", "Empty": "", "New": "1"}}
+    )
+    have = {"fields": [{"name": "colour", "textValue": "blue"}, {"name": "Voltage"}]}
+    assert Saver._new_fields(job, have) == [{"name": "New", "type": "text", "textValue": "1"}]

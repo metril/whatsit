@@ -65,6 +65,17 @@ describe("PageBoundary", () => {
     expect(reloadOnce(go)).toBe(true);
   });
 
+  it("rejected page import leaves the reload guard set", async () => {
+    const go = vi.fn();
+    reloadOnce(go);
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const Gone = lazyPage(() => Promise.reject(new Error("Failed to fetch dynamically imported module")), "Gone");
+    render(<MemoryRouter><PageBoundary><Suspense fallback={null}><Gone /></Suspense></PageBoundary></MemoryRouter>);
+    await screen.findByRole("heading", { name: "This page needs a fresh copy." });
+    expect(reloadOnce(go), "the guard stays set").toBe(false);
+    quiet.mockRestore();
+  });
+
   it("a file that never arrived (the error was held back for a reload) does not clear the reload guard", async () => {
     const go = vi.fn();
     reloadOnce(go); // the reload that is under way

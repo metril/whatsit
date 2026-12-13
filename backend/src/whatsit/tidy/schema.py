@@ -2,6 +2,8 @@
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from whatsit.text import NEW_TAG_LENGTH  # noqa: F401  (the one cap; re-exported)
+
 MAX_PER_TIDY = 25
 MAX_PREVIEW = 200
 MAX_READ = 2000  # items read for one preview
@@ -12,7 +14,6 @@ KEEP_DAYS = 30  # tidies go this long after their last change
 
 MAX_TAG_CODES = 8  # tags kept from one answer
 MAX_NEW_TAGS = 2
-NEW_TAG_CHARS = 40
 MAX_PLACES = 200  # places offered to the AI as p1..p200
 REASON_CHARS = 160
 LOOKS_TIDY = "Looks tidy already."

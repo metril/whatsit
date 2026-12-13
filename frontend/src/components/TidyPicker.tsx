@@ -31,6 +31,7 @@ export function TidyPicker({
   const [shown, setShown] = useState<{
     items: Candidate[];
     total: number;
+    capped?: boolean;
   } | null>(null);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [photos, setPhotos] = useState(false);
@@ -170,7 +171,7 @@ export function TidyPicker({
               </p>
               {shown.total > shown.items.length && (
                 <p className="muted">
-                  {shown.total} match. The {shown.items.length} that need it
+                  {shown.capped ? `At least ${shown.total}` : shown.total} match. The {shown.items.length} that need it
                   most are listed.
                 </p>
               )}

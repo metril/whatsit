@@ -386,7 +386,7 @@ async def test_try_unknown_field_422(world):
 async def test_try_all_failing_does_not_clear_a_pause(world):
     jobs = world.app.state.jobs
     world.provider.override = AiError("connection")
-    jobs.answered = lambda: pytest.fail("answered() after only failures")
+    jobs.answered = lambda *_: pytest.fail("answered() after only failures")
     r = await run(world, "find_look")
     assert r.status_code == 200 and r.json()["current"]["error"]
 

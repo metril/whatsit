@@ -31,6 +31,11 @@ describe("the item picker", () => {
     expect(onPick).toHaveBeenLastCalledWith(expect.objectContaining({ id: "i1" }), true);
   });
 
+  it("search box says notes are not matched", () => {
+    render(<ItemPicker search={async () => []} onPick={vi.fn()} onClose={() => {}} />);
+    expect(screen.getByRole("searchbox", { name: "Search Homebox" })).toHaveAccessibleDescription("Matches names and descriptions, not notes.");
+  });
+
   it("says plainly when nothing matches, and shows a refusal as it is", async () => {
     const s = fakeDrafts();
     s.items = [hit("i1", "Claw hammer")];

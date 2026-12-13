@@ -117,9 +117,8 @@ export function TryIt({ view, text, blank, announce }: { view: PromptView; text:
 
   return (
     <section className="stack-s" aria-labelledby={`${id}-h`}>
-      <h4 id={`${id}-h`}>Try it</h4>
-      <p className="hint">Runs the AI twice. Counts toward the monthly limit.</p>
-      <p className="hint">Nothing is saved to Homebox, and your text isn't saved either.</p>
+      <h4 id={`${id}-h`}>Try your draft</h4>
+      <p className="hint">Runs the AI twice and counts toward the monthly limit. Nothing is saved.</p>
       {photo && (
         <div className="field">
           <label htmlFor={`${id}-photo`}>Photo</label>
@@ -149,8 +148,8 @@ export function TryIt({ view, text, blank, announce }: { view: PromptView; text:
         </>
       )}
       {kind === "item" && collection && (
-        <div className="stack-s">
-          <p className="field-label">Item</p>
+        <fieldset className="stack-s">
+          <legend className="field-label">Item</legend>
           {item && <p>{item.name}{item.place ? `, ${item.place}` : ""}</p>}
           {picking ? (
             <ItemPicker
@@ -169,7 +168,7 @@ export function TryIt({ view, text, blank, announce }: { view: PromptView; text:
               <Button ref={choose} onClick={() => setPicking(true)}>{item ? "Choose another item" : "Choose an item"}</Button>
             </div>
           )}
-        </div>
+        </fieldset>
       )}
       {kind === "question" && <Field label="Question" value={question} onChange={(e) => setQuestion(e.target.value)} autoComplete="off" />}
       <div className="row">

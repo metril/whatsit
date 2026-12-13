@@ -1,31 +1,16 @@
 """The rules code enforces on what the AI says. Its output is untrusted text."""
 
-import re
-import unicodedata
-
 from whatsit.ai.types import AiError
 from whatsit.recognise import sizes
 from whatsit.recognise.schema import Found, Item
 from whatsit.schemas import Tag
+from whatsit.text import NEW_TAG_LENGTH, clean_text  # noqa: F401  (re-exported for others)
 
 MAX_ITEMS = 30
 LIMITS = {"name": 255, "manufacturer": 255, "model_number": 255, "serial_number": 255,
           "description": 1000, "notes": 1000, "size": 60}  # fmt: skip
 MAX_QUANTITY = 100_000
 MAX_NEW_TAGS = 2
-NEW_TAG_LENGTH = 50
-
-
-def clean_text(text: str, limit: int) -> str:
-    """No control or invisible formatting characters, one space between words, cut to `limit`."""
-    out = []
-    for ch in text:
-        kind = unicodedata.category(ch)
-        if ch in "\t\n\r\v\f" or kind in ("Zl", "Zp"):
-            out.append(" ")
-        elif kind not in ("Cc", "Cf"):
-            out.append(ch)
-    return re.sub(r"\s+", " ", "".join(out)).strip()[:limit].strip()
 
 
 CUSTOM_CHARS = 255

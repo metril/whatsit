@@ -15,7 +15,7 @@ from fastapi import APIRouter, Path, Request, Response
 
 from whatsit.ai.types import AiError
 from whatsit.auth import CurrentUser
-from whatsit.chat.propose import Prepared, prepare
+from whatsit.chat.propose import Prepared, opened_elsewhere, prepare
 from whatsit.chat.reads import Reads
 from whatsit.chat.run import ask, parts, spoken
 from whatsit.chat.schema import HISTORY, MAX_MESSAGES
@@ -135,7 +135,8 @@ async def delete_route(chat_id: ChatId, request: Request, user: CurrentUser) -> 
             (
                 "UPDATE tidy_items SET state = 'dismissed', revision = revision + 1 "
                 "WHERE tidy_id IN (SELECT id FROM tidies WHERE chat_id = ?) "
-                "AND state IN ('queued', 'ready', 'none', 'failed')",
+                "AND state IN ('queued', 'ready', 'none', 'failed') "
+                "AND (before IS NULL OR json_extract(before, '$.intended') IS NULL)",
                 (cid,),
             ),
             ("UPDATE tidies SET chat_id = NULL, touched_at = ? WHERE chat_id = ?", (now, cid)),
@@ -177,6 +178,7 @@ async def send(state: Any, user: User, chat_id: str, body: MessageIn) -> ChatMes
     if user.id in state.chatting:
         raise ApiError(409, "chatting", "Already answering a question.")
     state.chatting.add(user.id)
+    fp = state.jobs.fingerprint()  # what this answer is made under
     cid = chat["collection_id"]
     try:
         prior = await state.db.fetchall(
@@ -212,7 +214,7 @@ async def send(state: Any, user: User, chat_id: str, body: MessageIn) -> ChatMes
         except TimeoutError:
             raise ApiError(504, "chat_slow", "That took too long. Try again.") from None
         except Paused as stop:
-            state.jobs.paused_outside(stop.reason)
+            state.jobs.paused_outside(stop.reason, fp)
             raise _paused(state, stop.reason) from None
         except AiError as exc:
             reached = "AI couldn't be reached. Try again in a moment."
@@ -221,7 +223,7 @@ async def send(state: Any, user: User, chat_id: str, body: MessageIn) -> ChatMes
         except HomeboxError as exc:
             raise await state.memberships.translate(user, cid, exc) from None
         out = await _store(state, user, chat, text, body.request_id, reply, pieces, cited, made)
-        state.jobs.answered()
+        state.jobs.answered(fp)
         return out
     finally:
         state.chatting.discard(user.id)
@@ -251,7 +253,13 @@ async def _store(state, user, chat, text, request_id, reply, pieces, cited, made
                 return done
             if not attempt:
                 raise  # an item was opened elsewhere meanwhile: retried without the tidy
-            made = Prepared(None, [], made.skipped)
+            left = await opened_elsewhere(state, user, chat["collection_id"], made)
+            skipped = [*made.skipped, *left]
+            if left:
+                note = _skip_note(left)
+                reply = f"{reply} {note}"
+                pieces = [*pieces, Part(text=f" {note}")]
+            made = Prepared(None, [], skipped)
     row = await state.db.fetchone("SELECT * FROM chat_messages WHERE id = ?", (answer_id,))
     if row is None:
         raise NOT_FOUND  # the chat was deleted: nothing, tidy included, was stored

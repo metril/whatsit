@@ -24,8 +24,8 @@ from whatsit.chat.schema import (
     ProposalOut,
     Step,
 )
-from whatsit.find.shortlist import place_path
-from whatsit.recognise.rules import LIMITS, clean_text
+from whatsit.find.shortlist import place_path, place_paths
+from whatsit.recognise.rules import LIMITS, NEW_TAG_LENGTH, clean_text
 from whatsit.schemas import Cited, Part, Place, User
 
 MARK = re.compile(r"\[(i\d+)\]")
@@ -63,7 +63,7 @@ def _change(c: Change, ledger: Ledger) -> Change | None:
     said = c.model_dump()
     text = {f: (clean_text(said[f], LIMITS[f]) or None) if said[f] is not None else None
             for f in TEXT_FIELDS}  # fmt: skip
-    new = [n for n in (clean_text(t, 40) for t in c.new_tags) if n][:NEW_TAGS]
+    new = [n for n in (clean_text(t, NEW_TAG_LENGTH) for t in c.new_tags) if n][:NEW_TAGS]
     return Change(
         ref=c.ref, **text,
         tags=list(dict.fromkeys(t for t in c.tags if t in ledger.tags)),
@@ -120,11 +120,11 @@ async def _opening(state: Any, reads: Reads, question: str):
 
 
 async def first_step(
-    state: Any, user: User, reads: Reads, question: str, collection: str, text: str
+    state: Any, user: User, reads: Reads, question: str, collection: str, task_text: str
 ) -> Step:
-    """Only the first call of `ask`, with `text` as the editable words. Reads only; nothing kept."""
+    """Only the first call of `ask`, with `task_text` as the editable words. Reads only."""
     provider, question, ledger, places, tags, seen = await _opening(state, reads, question)
-    prompt = chat_prompt(question, [], ledger, places, tags, False, seen, collection, text)
+    prompt = chat_prompt(question, [], ledger, places, tags, False, seen, collection, task_text)
     got = await state.ai.generate(
         "chat", [], prompt, Step, person_id=user.id, group_id=None, provider=provider
     )
@@ -183,6 +183,7 @@ def parts(
     place paths and links come from the rows read, never from the AI; a marker or ref that was
     not read is dropped."""
     cards: dict[str, Cited] = {}
+    paths = place_paths(tree)
 
     def card(ref: str) -> Cited | None:
         row = ledger.items.get(ref)
@@ -195,7 +196,7 @@ def parts(
             cards[ref] = Cited(
                 id=item_id,
                 name=clean_text(str(row.get("name") or ""), 255),
-                place=place_path(tree, row),
+                place=place_path(paths, row),
                 url=f"{homebox_url.rstrip('/')}/item/{item_id}" if homebox_url else None,
             )
         return cards[ref]

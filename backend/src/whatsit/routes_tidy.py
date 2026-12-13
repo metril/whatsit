@@ -34,10 +34,10 @@ async def preview_route(
     client = await state.memberships.client(user, collection_id)
     try:
         tree = await client.places()
-        items, total = await preview(client, tree, body.place_id, body.inside, body.q)
+        items, total, capped = await preview(client, tree, body.place_id, body.inside, body.q)
     except HomeboxError as exc:
         raise await state.memberships.translate(user, collection_id, exc) from None
-    return TidyPreview(items=items, total=total)
+    return TidyPreview(items=items, total=total, capped=capped)
 
 
 @router.post("/collections/{cid}/tidy", status_code=201)
@@ -101,3 +101,10 @@ async def undo_route(
     tid: Tid, iid: Tid, body: UndoIn, request: Request, user: CurrentUser
 ) -> TidyItem:
     return await save.undo(request.app.state, user, str(tid), str(iid), body.revision, body.anyway)
+
+
+@router.post("/tidies/{tid}/items/{iid}/confirm")
+async def confirm_route(
+    tid: Tid, iid: Tid, body: RevisionIn, request: Request, user: CurrentUser
+) -> TidyItem:
+    return await save.confirm(request.app.state, user, str(tid), str(iid), body.revision)

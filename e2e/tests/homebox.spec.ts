@@ -151,6 +151,31 @@ test("lost answer is adopted @contract", async ({ page, env, realHomebox: hb }) 
   }
 });
 
+// Why put_body must read first and send everything back: a PUT that leaves `fields` out deletes them.
+test("Homebox drops a custom field left out of a whole-item PUT @contract", async ({ realHomebox: hb }) => {
+  test.setTimeout(120_000);
+  const who = await hb.newPerson("Omits");
+  const call = (method: string, path: string, body?: unknown) => homebox(hb, who, method, path, body);
+  const types = (await call("GET", "/entity-types")).json as { id: string; isLocation: boolean }[];
+  const shelf = (await call("POST", "/entities", { name: "Omit shelf", entityTypeId: types.find((t) => t.isLocation)!.id })).json.id as string;
+  const id = (await call("POST", "/entities", { name: "Omit item", parentId: shelf, quantity: 1 })).json.id as string;
+  const dropped = new Set(["createdAt", "updatedAt", "attachments", "children", "imageId", "thumbnailId", "location", "parent", "entityType", "tags"]);
+  const putBody = (item: any, changes: object = {}) => ({
+    ...Object.fromEntries(Object.entries(item).filter(([k]) => !dropped.has(k))),
+    parentId: item.parent?.id,
+    entityTypeId: item.entityType?.id,
+    tagIds: item.tags.map((t: any) => t.id),
+    ...changes,
+  });
+  let item = (await call("GET", `/entities/${id}`)).json;
+  expect((await call("PUT", `/entities/${id}`, putBody(item, { fields: [{ name: "Colour", type: "text", textValue: "red" }] }))).status).toBe(200);
+  item = (await call("GET", `/entities/${id}`)).json;
+  expect(item.fields.map((f: any) => f.name)).toEqual(["Colour"]);
+  const { fields: _gone, ...rest } = putBody(item) as Record<string, unknown>;
+  expect((await call("PUT", `/entities/${id}`, rest)).status).toBe(200);
+  expect(((await call("GET", `/entities/${id}`)).json).fields).toEqual([]);
+});
+
 // What the saving code assumes about 0.27.1, asked of the real thing. If a line here fails, Homebox
 // answers differently from what whatsit expects: report it, do not bend the test.
 test("Homebox answers what saving assumes @contract", async ({ realHomebox: hb }) => {

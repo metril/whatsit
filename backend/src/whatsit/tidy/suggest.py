@@ -35,7 +35,7 @@ from whatsit.tidy.schema import (
     MAX_ATTEMPTS,
     MAX_NEW_TAGS,
     MAX_TAG_CODES,
-    NEW_TAG_CHARS,
+    NEW_TAG_LENGTH,
     REASON_CHARS,
     UNREAD,
     TidyResult,
@@ -135,8 +135,8 @@ def _tags(result: TidyResult, item: dict, tags: list[Tag] | None) -> tuple[list[
             take(tag)
     new: list[str] = []
     for raw in result.new_tags:
-        name = clean_text(raw, NEW_TAG_CHARS + 1)
-        if not name or len(name) > NEW_TAG_CHARS:
+        name = clean_text(raw, NEW_TAG_LENGTH + 1)
+        if not name or len(name) > NEW_TAG_LENGTH:
             continue
         if (tag := by_name.get(name.casefold())) is not None:
             take(tag)  # it exists: a tag, not a new one
@@ -294,6 +294,7 @@ class Tidier:
         except Paused:
             await self._release(tidy_item_id)
             return AI_WAITS
+        fp = state.jobs.fingerprint()
         try:
             got = await state.ai.generate(
                 "tidy", [image] if image is not None else [],
@@ -303,7 +304,7 @@ class Tidier:
                 TidyResult, person_id=user.id, group_id=None, provider=provider,
             )  # fmt: skip
         except Paused as stop:
-            state.jobs.paused_outside(stop.reason)
+            state.jobs.paused_outside(stop.reason, fp)
             await self._release(tidy_item_id)
             return AI_WAITS
         except AiError as exc:
@@ -312,7 +313,7 @@ class Tidier:
                 return AI_WAITS
             await self._release(tidy_item_id, attempt=True, now=exc.kind == "invalid_response")
             return DONE
-        state.jobs.answered()
+        state.jobs.answered(fp)
         left = clean(got.value, item, tags, places, image is not None)
         if not (left["fields"] or left["tags"] or left["place"]):
             await self._finish(tidy_item_id, "none", seen=seen, problem=LOOKS_TIDY)

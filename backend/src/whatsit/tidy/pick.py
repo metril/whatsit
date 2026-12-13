@@ -10,7 +10,7 @@ from typing import Any
 
 from whatsit.db import utcnow
 from whatsit.errors import ApiError
-from whatsit.find.shortlist import place_path
+from whatsit.find.shortlist import place_path, place_paths
 from whatsit.homebox_client import HomeboxClient, HomeboxError, HomeboxNotFound, find, is_place
 from whatsit.schemas import Candidate, Place, Tidy, TidyIn, TidyItem, User
 from whatsit.tidy.schema import (
@@ -70,41 +70,105 @@ def _inside(place: Place) -> list[str]:
     return ids
 
 
+def _chunks(ids: list[str]) -> list[list[str]]:
+    return [ids[i : i + PLACES_PER_READ] for i in range(0, len(ids), PLACES_PER_READ)]
+
+
+async def _drain(
+    client: HomeboxClient, chunk: list[str] | None, q: str | None, rows: dict, read: int, cap: int
+) -> tuple[int, bool, int]:
+    """Read a chunk page by page into `rows` until it ends or `read` reaches `cap`.
+    (read so far, whether the chunk was read to its end, what Homebox says matches)."""
+    page, first = 1, 0
+    while read < cap:
+        got, matching = await client.items_in(chunk, q, page=page, size=PAGE)
+        first = matching if page == 1 else first
+        read += len(got)
+        rows.update({r["id"]: r for r in got if isinstance(r.get("id"), str)})
+        if len(got) < PAGE or page * PAGE >= matching:
+            return read, True, first
+        page += 1
+    return read, False, first
+
+
+COUNTS_AT_ONCE = 5  # count reads sent together past the read cap
+
+
+async def _count(client: HomeboxClient, chunk: list[str] | None, q: str | None) -> int:
+    return (await client.items_in(chunk, q, page=1, size=1))[1]
+
+
 async def preview(
     client: HomeboxClient, tree: list[Place], place_id: str | None, inside: bool, q: str | None
-) -> tuple[list[Candidate], int]:
-    """Up to 200 items, worst first; at most 2 000 are read. (candidates, total matching)."""
-    chunks: list[list[str] | None] = [None]
-    if place_id is not None:
+) -> tuple[list[Candidate], int, bool]:
+    """Up to 200 items, worst first; at most 2 000 are read. (candidates, total, capped): `capped`
+    says the total is only a lower bound.
+    Items inside items count: they are found by walking the items in the places, level by level.
+    Past the read cap the total is at least what Homebox counts for the places and items reached."""
+    rows: dict[str, dict] = {}
+    total = read = 0
+    capped = False
+    if place_id is None:
+        read, _, total = await _drain(client, None, q, rows, 0, MAX_READ)
+    else:
         hit = find(tree, place_id)
         if hit is None:
             raise ApiError(404, "not_found", "That place no longer exists.")
-        ids = _inside(hit[0]) if inside else [place_id]
-        chunks = [ids[i : i + PLACES_PER_READ] for i in range(0, len(ids), PLACES_PER_READ)]
-    rows: dict[str, dict] = {}
-    total = read = 0
-    for chunk in chunks:
-        page = 1
-        while read < MAX_READ:
-            got, matching = await client.items_in(chunk, q, page=page, size=PAGE)
-            if page == 1:
+        parents = _inside(hit[0]) if inside else [place_id]
+        walked: dict[str, dict] = {}
+        frontier, known = list(parents), set(parents)
+        counted: dict[tuple[str, ...], int] = {}  # what Homebox said for chunks already read
+        walk_cap = MAX_READ if q is None else MAX_READ // 2  # a search needs room for its own read
+        while frontier and not capped:
+            level: list[str] = []
+            for chunk in _chunks(frontier):
+                found: dict[str, dict] = {}
+                read, done, matching = await _drain(client, chunk, None, found, read, walk_cap)
+                if found or done:
+                    counted[tuple(chunk)] = matching
+                walked.update(found)
+                level += [i for i in found if i not in known]
+                known.update(found)
+                if not done:
+                    capped = True
+                    break
+            frontier = level
+        everywhere = list(known)
+        if q is None:
+            rows = walked
+            if not capped:
+                total = len(walked)
+            else:  # what was read is counted already; only ids no read covered are asked about
+                covered = {i for c in counted for i in c}
+                rest = _chunks([i for i in everywhere if i not in covered])
+                gate = asyncio.Semaphore(COUNTS_AT_ONCE)
+
+                async def counted_once(chunk: list[str]) -> int:
+                    async with gate:
+                        return await _count(client, chunk, None)
+
+                total = sum(counted.values()) + sum(
+                    await asyncio.gather(*(counted_once(c) for c in rest))
+                )
+        else:
+            for chunk in _chunks(everywhere):
+                if read >= MAX_READ:  # not read: only counted, so the total stays exact
+                    total += await _count(client, chunk, q)
+                    continue
+                read, _, matching = await _drain(client, chunk, q, rows, read, MAX_READ)
                 total += matching
-            read += len(got)
-            rows.update({r["id"]: r for r in got if isinstance(r.get("id"), str)})
-            if len(got) < PAGE or page * PAGE >= matching:
-                break
-            page += 1
     found = []
+    paths = place_paths(tree)
     for row in rows.values():
         if row.get("archived") or is_place(row):
             continue
         score, reasons = needs(row)
         name = str(row.get("name") or "")
         found.append(Candidate(
-            id=row["id"], name=name, place=place_path(tree, row), score=score, reasons=reasons
+            id=row["id"], name=name, place=place_path(paths, row), score=score, reasons=reasons
         ))  # fmt: skip
     found.sort(key=lambda c: (-c.score, c.name.casefold(), c.id))
-    return found[:MAX_PREVIEW], total
+    return found[:MAX_PREVIEW], total, capped
 
 
 def _paused(reason: str, message: str) -> ApiError:

@@ -107,7 +107,7 @@ async def test_item_read_drops_serial_price_purchase_custom_fields(hb):
     for banned in (a, "SN-99", "123.45", "Shop", "secret", "att", "manual"):
         assert banned not in dumped
     assert not {"id", "serialNumber", "purchasePrice", "fields", "attachments"} & row.keys()
-    assert row_for_ai({"name": "x"}, [], None).get("tags") is None
+    assert row_for_ai({"name": "x"}, {}, None).get("tags") is None
 
 
 async def test_reads_over_12_skipped_with_limit_note(hb):
@@ -289,3 +289,48 @@ async def test_own_chat_checks_membership(hb):
     with pytest.raises(ApiError) as e:
         await own_chat(db, hb.user, chat, hb.app.state.memberships)
     assert e.value.status == 404
+
+
+async def test_place_read_leaves_archived_out(hb):
+    shelf = hb.fake.place("Shelf A")
+    hb.fake.trees[hb.collection] = [shelf]
+    put(hb, "Glue", shelf)
+    put(hb, "Glue old", shelf, archived=True)
+    reads, led = await reads_of(hb), ledger()
+    ref = next(p["ref"] for p in reads.place_list(led) if p["path"] == ["Shelf A"])
+    real = reads._client.items_in
+
+    async def with_archived(ids, q, *, page, size=100):
+        # whatever Homebox sends, the read drops archived rows itself
+        rows, total = await real(ids, q, page=page, size=size)
+        return [*rows, {"id": new_id(), "name": "Glue old", "archived": True}], total + 1
+
+    reads._client.items_in = with_archived
+    out = await reads.run(led, Read(tool="place", arg=ref))
+    assert [r["name"] for r in out["items"]] == ["Glue"]
+
+
+async def test_cleanup_chat_delete_nulls_tidy_chat_id(hb):
+    db, now = hb.app.state.db, utc_now()
+    await db.execute(
+        "INSERT INTO chats (id, user_id, collection_id, title, created_at, touched_at) "
+        "VALUES ('old', ?, ?, '', ?, ?)",
+        (hb.user.id, hb.collection, utcnow(), stamp(now - timedelta(days=31))),
+    )
+    await db.execute(
+        "INSERT INTO tidies (id, user_id, collection_id, photos, places, created_at, touched_at, "
+        "origin, chat_id) VALUES ('t', ?, ?, 0, 0, ?, ?, 'chat', 'old')",
+        (hb.user.id, hb.collection, utcnow(), utcnow()),
+    )
+    await Cleaner(hb.app.state, clock=lambda: now).sweep()
+    row = await db.fetchone("SELECT chat_id FROM tidies WHERE id = 't'")
+    assert row is not None and row["chat_id"] is None
+
+
+async def test_item_read_of_an_item_archived_since_is_gone(hb):
+    a = put(hb, "Glue")
+    reads, led = await reads_of(hb), ledger()
+    await reads.run(led, search("Glue"))
+    hb.fake.items[hb.collection][a]["archived"] = True
+    out = await reads.run(led, Read(tool="item", arg="i1"))
+    assert "gone" in out and "item" not in out

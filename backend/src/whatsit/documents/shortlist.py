@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 from whatsit.homebox_client import HomeboxClient, HomeboxNotFound, is_place
 from whatsit.paperless_client import PaperDoc
-from whatsit.recognise.rules import clean_text
+from whatsit.text import clean_text
 
 MAX_TOKENS = 10
 MIN_WORD = 3
