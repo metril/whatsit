@@ -560,6 +560,10 @@ export interface TidyItem {
   applied: TidyField[];
   problem: string | null;
   saved_at: string | null;
+  /** The save's reply was lost, but Homebox already holds the change. */
+  reached: boolean;
+  /** Saved by reading Homebox back after a lost reply. */
+  recovered: boolean;
 }
 export interface Tidy {
   id: string;

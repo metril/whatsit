@@ -149,6 +149,46 @@ describe("the tidy run", () => {
     expect(f.calls.filter((c) => c.path === "approve")[1].body).toMatchObject({ fields: [], tags: ["red things"] });
   });
 
+  it("ticks cleared note goes away after the next tick", async () => {
+    const f = fakeTidy();
+    f.approveFails = [{ status: 500, code: "server_error", message: "Homebox hiccup." }];
+    const user = userEvent.setup();
+    open();
+    await user.click(await box(/Description/));
+    await user.click(screen.getByRole("checkbox", { name: /red things/ }));
+    f.tidy.items[0].suggestions[0].changed = true;
+    await user.click(screen.getByRole("button", { name: "Save ticked" }));
+    await waitFor(() => expect(screen.getByRole("status", { name: "Ticked" })).toHaveTextContent("1 tick cleared: changed in Homebox."));
+    await user.click(screen.getByRole("checkbox", { name: /tools/ }));
+    expect(screen.getByRole("status", { name: "Ticked" })).not.toHaveTextContent("cleared");
+  });
+
+  it("reached item offers mark as saved, then undo", async () => {
+    const f = fakeTidy([tidyItem(1, { reached: true })]);
+    const user = userEvent.setup();
+    open();
+    expect(await screen.findByText("This change reached Homebox, but the reply was lost.")).toBeInTheDocument();
+    for (const c of screen.getAllByRole("checkbox")) expect(c).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Save ticked" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Mark as saved" }));
+    expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument();
+    expect(last(f, "confirm")).toEqual({ revision: 2 });
+    expect(f.calls.some((c) => c.path === "approve")).toBe(false);
+  });
+
+  it("mark as saved shows changed when Homebox differs", async () => {
+    const f = fakeTidy([tidyItem(1, { reached: true })]);
+    f.confirmFails = [{ status: 409, code: "item_changed", message: "Homebox doesn't hold this change: name.", changes: ["name"] }];
+    f.tidy.items[0].suggestions[1].changed = true;
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: "Mark as saved" }));
+    expect(await screen.findByText(/Homebox doesn't hold this change after all/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText("Changed in Homebox")).toBeInTheDocument());
+    expect(screen.queryByText("This change reached Homebox, but the reply was lost.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save ticked" })).toBeInTheDocument();
+  });
+
   it("save needs something ticked", async () => {
     const f = fakeTidy();
     const user = userEvent.setup();

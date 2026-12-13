@@ -338,3 +338,30 @@ async def test_start_race_one_wins_other_is_already_open(hb):
     errs = [g for g in got if isinstance(g, ApiError)]
     assert len(wins) == 1 and len(errs) == 1 and errs[0].code == "already_open"
     assert len(await hb.app.state.db.fetchall("SELECT id FROM tidies")) == 1
+
+
+async def test_preview_includes_items_inside_items(hb):
+    shelf = hb.fake.place("Shelf")
+    hb.fake.trees[hb.collection] = [shelf]
+    box = put(hb, "Box", shelf)
+    tin = put(hb, "Tin", parent={"id": box})
+    deeper = put(hb, "Lid", parent={"id": tin})
+    elsewhere = put(hb, "Other")
+    client = client_of(hb)
+    got, total = await preview(client, await client.places(), shelf["id"], True, None)
+    assert {x.id for x in got} == {box, tin, deeper} and total == 3 and elsewhere not in got
+    searched, _ = await preview(client, await client.places(), shelf["id"], True, "Tin")
+    assert [x.id for x in searched] == [tin]
+
+
+async def test_preview_total_exact_past_2000_across_chunks(hb):
+    rooms = [hb.fake.place(f"P{i}") for i in range(60)]
+    hb.fake.trees[hb.collection] = [hb.fake.place("Root", rooms)]
+    root = hb.fake.trees[hb.collection][0]
+    for i in range(2150):
+        put(hb, f"IMG_{i}", rooms[i % 60])
+    client = client_of(hb)
+    got, total = await preview(client, await client.places(), root["id"], True, None)
+    assert len(got) == 200 and total == 2150
+    got, total = await preview(client, await client.places(), root["id"], True, "IMG_")
+    assert len(got) == 200 and total == 2150

@@ -890,6 +890,8 @@ class TidyItem(BaseModel):
     applied: list[TidyField] = []
     problem: str | None = None
     saved_at: str | None = None
+    reached: bool = False  # a save whose reply was lost: Homebox already holds the change
+    recovered: bool = False  # saved by reading Homebox back after a lost reply
 
 
 class Tidy(BaseModel):

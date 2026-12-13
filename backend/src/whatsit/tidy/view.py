@@ -68,6 +68,37 @@ def _parent(item: dict) -> str | None:
     return found if isinstance(found, str) else None
 
 
+def unmatched(current: dict, intended: dict) -> list[str]:
+    """What a save meant to change that Homebox does not hold now (empty: it all arrived).
+    Tags only need to be there; others may have been added since."""
+    out = []
+    for f in ORDER:
+        if KEYS[f] in intended["fields"]:
+            if not _same(_text(current.get(KEYS[f])), _text(intended["fields"][KEYS[f]])):
+                out.append(f)
+    if not set(intended["added"]) <= set(_tag_ids(current)):
+        out.append("tags")
+    if intended["parent"] is not None and _parent(current) != intended["parent"]:
+        out.append("place")
+    return out
+
+
+def _same(a: Any, b: Any) -> bool:
+    return (a or "") == (b or "")
+
+
+def _tag_ids(item: dict) -> list[str]:
+    rows = item.get("tags")
+    found = [t.get("id") for t in rows if isinstance(t, dict)] if isinstance(rows, list) else []
+    return [t for t in found if isinstance(t, str)]
+
+
+def intended_of(row: Any) -> dict | None:
+    """What a save that did not finish meant to change, kept before it was sent."""
+    kept = json.loads(row["before"]) if row["before"] else {}
+    return kept.get("intended") if isinstance(kept, dict) else None
+
+
 def _link(state: Any, item_id: str) -> str | None:
     url = (state.settings.get().homebox_url or "").rstrip("/")
     return f"{url}/item/{item_id}" if url else None
@@ -91,6 +122,9 @@ def _shown(state: Any, row: Any, item: dict | None, tree: list | None) -> TidyIt
     result = json.loads(row["result"])
     seen = json.loads(row["seen"]) if row["seen"] else {}
     now_item = item
+    meant = intended_of(row) if row["state"] == "ready" else None
+    reached = bool(meant) and now_item is not None and not unmatched(now_item, meant)
+    head["reached"] = reached
     suggestions = []
     for field in ORDER:
         said = result.get("fields", {}).get(field)
@@ -107,7 +141,7 @@ def _shown(state: Any, row: Any, item: dict | None, tree: list | None) -> TidyIt
                 reason=said["reason"],
                 sure=said["sure"],
                 fills=_empty(now),
-                changed=now_item is not None and (now or "") != (was or ""),
+                changed=now_item is not None and not reached and (now or "") != (was or ""),
             )
         )
     tags = [TagPick(**t) for t in result.get("tags", [])]
@@ -120,7 +154,7 @@ def _shown(state: Any, row: Any, item: dict | None, tree: list | None) -> TidyIt
             path=place_path(paths, {"location": {"id": asked["id"]}}),
             now=place_path(paths, now_item),
             reason=asked["reason"],
-            changed=_parent(now_item) != seen.get("parent"),  # the snapshot keeps `parent`
+            changed=not reached and _parent(now_item) != seen.get("parent"),  # snapshot's `parent`
         )
     return TidyItem(**head, suggestions=suggestions, tags=tags, place=place)
 

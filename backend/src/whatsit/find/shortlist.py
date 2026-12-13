@@ -5,8 +5,8 @@ from dataclasses import dataclass
 
 from whatsit.documents.shortlist import MAX_TOKENS, MAX_WORD, MIN_WORD, opened, search_hits
 from whatsit.homebox_client import HomeboxClient, HomeboxError
-from whatsit.recognise.rules import clean_text
 from whatsit.schemas import Place
+from whatsit.text import clean_text
 
 MAX_OUTER_READS = 20
 

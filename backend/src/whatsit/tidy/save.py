@@ -10,7 +10,7 @@ from typing import Any, NamedTuple
 
 from whatsit.db import utcnow
 from whatsit.errors import ApiError
-from whatsit.homebox_client import HomeboxError, HomeboxNotFound
+from whatsit.homebox_client import HomeboxError, HomeboxNotFound, HomeboxUnavailable
 from whatsit.saving import snapshot
 from whatsit.schemas import ApproveIn, TidyItem, User
 from whatsit.tidy.schema import GONE
@@ -22,10 +22,13 @@ from whatsit.tidy.view import (
     _empty,
     _own_item,
     _parent,
+    _tag_ids,
     _text,
     _touch,
+    intended_of,
     item_view,
     own_tidy,
+    unmatched,
 )
 
 NOTHING_TICKED = ApiError(422, "nothing_ticked", "Tick something to save first.")
@@ -44,12 +47,6 @@ _TAG_LOCKS: dict[str, asyncio.Lock] = {}
 
 def _norm(name: str) -> str:
     return " ".join(name.split()).casefold()
-
-
-def _tag_ids(item: dict) -> list[str]:
-    rows = item.get("tags")
-    found = [t.get("id") for t in rows if isinstance(t, dict)] if isinstance(rows, list) else []
-    return [t for t in found if isinstance(t, str)]
 
 
 def tidy_changes(current: dict, ticked: Ticked, result: dict) -> dict:
@@ -138,7 +135,8 @@ async def approve(
     if not (body.fields or body.tags or body.place):
         raise NOTHING_TICKED
     got = await db.fetchall(
-        "UPDATE tidy_items SET state = 'saving', revision = revision + 1, request_id = ? "
+        "UPDATE tidy_items SET state = 'saving', revision = revision + 1, request_id = ?, "
+        "before = NULL "
         "WHERE id = ? AND revision = ? AND state = 'ready' RETURNING id",
         (body.request_id, iid, body.revision),
     )
@@ -149,15 +147,18 @@ async def approve(
             return await item_view(state, user, tid, iid, fresh=False)  # the same press again
         raise STALE if now["revision"] != body.revision else NOT_CHANGEABLE
     try:
-        await _write(state, user, tidy, row, body, only_fills)
+        recovered = await _write(state, user, tidy, row, body, only_fills)
     except BaseException:
         await _release(db, iid)
         raise
     await _touch(db, tid)
-    return await item_view(state, user, tid, iid, fresh=False)
+    shown = await item_view(state, user, tid, iid, fresh=False)
+    return shown.model_copy(update={"recovered": True}) if recovered else shown
 
 
-async def _write(state: Any, user: User, tidy: Any, row: Any, body: ApproveIn, only: bool) -> None:
+async def _write(state: Any, user: User, tidy: Any, row: Any, body: ApproveIn, only: bool) -> bool:
+    """Send the ticked changes. True when the reply was lost and a read of Homebox showed the
+    change had arrived (it is then recorded as saved). A lost reply never sends a second PUT."""
     db, cid, iid = state.db, tidy["collection_id"], row["id"]
     result = json.loads(row["result"] or "{}")
     seen = json.loads(row["seen"] or "{}")
@@ -192,19 +193,48 @@ async def _write(state: Any, user: User, tidy: Any, row: Any, body: ApproveIn, o
             "parent": _parent(current) if body.place else None,
             "moved": body.place,
         }
-        await client.update_item(row["item_id"], current, changes)
+        applied = [
+            *fields, *(["tags"] if before["added"] else []), *(["place"] if body.place else [])
+        ]  # fmt: skip
+        # Kept before sending: if the reply is lost, this is what to look for in Homebox.
+        kept = {**before, "intended": {
+            "fields": {k: v for k, v in changes.items() if k in KEYS.values()},
+            "added": before["added"],
+            "parent": changes.get("parentId") if body.place else None,
+            "applied": applied,
+        }}  # fmt: skip
+        await db.execute(
+            "UPDATE tidy_items SET before = ? WHERE id = ? AND request_id = ? AND state = 'saving'",
+            (json.dumps(kept), iid, body.request_id),
+        )
+        recovered = False
         try:
-            after = json.dumps(snapshot(await client.item(row["item_id"])))
-        except HomeboxError:
-            after = None  # undo will then ask for "anyway"
+            await client.update_item(row["item_id"], current, changes)
+            after_item = None
+        except HomeboxUnavailable as lost:
+            if not lost.maybe_done:
+                raise
+            try:  # only a read: the PUT is never sent again
+                after_item = await client.item(row["item_id"])
+            except HomeboxError:
+                raise lost from None
+            if unmatched(after_item, kept["intended"]):
+                raise lost from None
+            recovered = True
+        if after_item is None:
+            try:
+                after_item = await client.item(row["item_id"])
+            except HomeboxError:
+                after_item = None  # undo will then ask for "anyway"
+        after = json.dumps(snapshot(after_item)) if after_item is not None else None
     except HomeboxError as exc:
         raise await state.memberships.translate(user, cid, exc) from None
-    applied = [*fields, *(["tags"] if before["added"] else []), *(["place"] if body.place else [])]
     await db.execute(
         "UPDATE tidy_items SET state = 'saved', applied = ?, before = ?, after = ?, saved_at = ?, "
         "problem = NULL WHERE id = ?",
         (json.dumps(applied), json.dumps(before), after, utcnow(), iid),
     )
+    return recovered
 
 
 def _picked(result: dict, names: list[str]) -> list[dict]:
@@ -240,6 +270,46 @@ async def approve_sure(state: Any, user: User, tid: str) -> dict:
         except ApiError:
             left += 1
     return {"approved": approved, "left": left}
+
+
+async def confirm(state: Any, user: User, tid: str, iid: str, revision: int) -> TidyItem:
+    """A save whose reply was lost: if Homebox now holds what it meant to write, record it as saved
+    so it can be undone. Only reads Homebox; never writes."""
+    db = state.db
+    tidy, row = await _own_item(db, user, tid, iid)
+    cid = tidy["collection_id"]
+    await state.memberships.require(user, cid)
+    if row["revision"] != revision:
+        raise STALE
+    meant = intended_of(row)
+    if row["state"] != "ready" or not meant:
+        raise NOT_CHANGEABLE
+    client = await state.memberships.client(user, cid)
+    try:
+        current = await client.item(row["item_id"])
+    except HomeboxNotFound:
+        raise ApiError(409, "gone", GONE) from None
+    except HomeboxError as exc:
+        raise await state.memberships.translate(user, cid, exc) from None
+    if differs := unmatched(current, meant):
+        raise ApiError(
+            409,
+            "item_changed",
+            "Homebox doesn't hold this change: " + ", ".join(differs) + ".",
+            {"changes": differs},
+        )
+    before = {k: v for k, v in json.loads(row["before"]).items() if k != "intended"}
+    claimed = await db.fetchall(
+        "UPDATE tidy_items SET state = 'saved', revision = revision + 1, applied = ?, before = ?, "
+        "after = ?, saved_at = ?, problem = NULL "
+        "WHERE id = ? AND revision = ? AND state = 'ready' RETURNING id",
+        (json.dumps(meant["applied"]), json.dumps(before), json.dumps(snapshot(current)),
+         utcnow(), iid, revision),
+    )  # fmt: skip
+    if not claimed:
+        raise STALE
+    await _touch(db, tid)
+    return await item_view(state, user, tid, iid, fresh=False)
 
 
 def _differs(saved: dict, now: dict) -> list[str]:
@@ -297,7 +367,8 @@ async def undo(state: Any, user: User, tid: str, iid: str, revision: int, anyway
         raise STALE
     held = revision + 1
     try:
-        await client.update_item(row["item_id"], current, changes)
+        if changes:  # a place-only move from no place has nothing to put back
+            await client.update_item(row["item_id"], current, changes)
     except BaseException as exc:
         await db.execute(  # let it be tried again: the revision moves on, never back
             "UPDATE tidy_items SET revision = revision + 1 WHERE id = ? AND revision = ?",

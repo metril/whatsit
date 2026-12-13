@@ -101,3 +101,10 @@ async def undo_route(
     tid: Tid, iid: Tid, body: UndoIn, request: Request, user: CurrentUser
 ) -> TidyItem:
     return await save.undo(request.app.state, user, str(tid), str(iid), body.revision, body.anyway)
+
+
+@router.post("/tidies/{tid}/items/{iid}/confirm")
+async def confirm_route(
+    tid: Tid, iid: Tid, body: RevisionIn, request: Request, user: CurrentUser
+) -> TidyItem:
+    return await save.confirm(request.app.state, user, str(tid), str(iid), body.revision)

@@ -529,3 +529,115 @@ async def test_undo_changed_then_anyway_with_the_same_revision(hb):
     r = await undo(hb, tid, iid, rev, anyway=True)
     assert r.status_code == 200 and r.json()["state"] == "undone"
     assert stored(hb, item)["name"] == "IMG_1" and stored(hb, item)["quantity"] == 7
+
+
+# -- a save whose reply was lost: read back, never write again ----------------------------------
+
+
+async def lost_reply(hb, monkeypatch, *, read_fails=False):
+    """Approve a name change whose answer is lost. With `read_fails` the read-back fails too."""
+    from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
+
+    item = put(hb, "IMG_1")
+    tid, iid = await make(hb, item, fields={"name": NAME})
+    broken = {"on": False}
+
+    async def after():
+        broken["on"] = read_fails
+
+    real = HomeboxClient.item
+
+    async def item_read(self, item_id):
+        if broken["on"]:
+            raise HomeboxUnavailable("down")
+        return await real(self, item_id)
+
+    monkeypatch.setattr(HomeboxClient, "item", item_read)
+    hb.fake.after_write, hb.fake.lose_answer = after, True
+    r = await approve(hb, tid, iid, fields=["name"])
+    hb.fake.after_write, hb.fake.lose_answer = None, False
+    broken["on"] = False
+    return item, tid, iid, r
+
+
+async def test_timed_out_save_confirmed_by_read_back_is_undoable(hb, monkeypatch):
+    item, tid, iid, r = await lost_reply(hb, monkeypatch)
+    assert r.status_code == 200 and r.json()["state"] == "saved" and r.json()["recovered"]
+    assert len(hb.fake.puts) == 1 and stored(hb, item)["name"] == "Cordless drill"
+    u = await undo(hb, tid, iid)
+    assert u.status_code == 200 and u.json()["state"] == "undone"
+    assert stored(hb, item)["name"] == "IMG_1"
+
+
+async def test_timed_out_save_not_in_homebox_is_released(hb, monkeypatch):
+    from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
+
+    item = put(hb, "IMG_1")
+    tid, iid = await make(hb, item, fields={"name": NAME})
+    tries = []
+
+    async def never_left(self, item_id, current, changes):
+        tries.append(item_id)
+        raise HomeboxUnavailable("timeout", maybe_done=True)
+
+    monkeypatch.setattr(HomeboxClient, "update_item", never_left)
+    r = await approve(hb, tid, iid, fields=["name"])
+    assert r.status_code == 503 and len(tries) == 1 and not hb.fake.puts
+    assert (await row(hb, iid))["state"] == "ready"
+    shown = (await hb.client.get(item_url(tid, iid))).json()
+    assert shown["state"] == "ready" and not shown["reached"]
+
+
+async def test_read_back_failure_releases_then_view_shows_reached(hb, monkeypatch):
+    item, tid, iid, r = await lost_reply(hb, monkeypatch, read_fails=True)
+    assert r.status_code == 503 and len(hb.fake.puts) == 1
+    assert (await row(hb, iid))["state"] == "ready"
+    shown = (await hb.client.get(item_url(tid, iid))).json()
+    assert shown["state"] == "ready" and shown["reached"]
+    assert not any(s["changed"] for s in shown["suggestions"])
+
+
+async def confirm(hb, tid, iid, rev=None):
+    rev = rev or await revision(hb, iid)
+    return await hb.client.post(item_url(tid, iid, "/confirm"), json={"revision": rev})
+
+
+async def test_confirm_never_writes(hb, monkeypatch):
+    item, tid, iid, _ = await lost_reply(hb, monkeypatch, read_fails=True)
+    puts = len(hb.fake.puts)
+    r = await confirm(hb, tid, iid)
+    assert r.status_code == 200 and r.json()["state"] == "saved" and not r.json()["reached"]
+    assert len(hb.fake.puts) == puts and r.json()["applied"] == ["name"]
+    u = await undo(hb, tid, iid)
+    assert u.status_code == 200 and stored(hb, item)["name"] == "IMG_1"
+    assert len(hb.fake.puts) == puts + 1  # only undo wrote
+
+
+async def test_confirm_refuses_when_homebox_differs(hb, monkeypatch):
+    item, tid, iid, _ = await lost_reply(hb, monkeypatch, read_fails=True)
+    stored(hb, item)["name"] = "Somebody else's"
+    rev, puts = await revision(hb, iid), len(hb.fake.puts)
+    r = await confirm(hb, tid, iid)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "item_changed"
+    assert r.json()["error"]["changes"] == ["name"]
+    assert (await row(hb, iid))["state"] == "ready" and await revision(hb, iid) == rev
+    assert len(hb.fake.puts) == puts
+
+
+async def test_confirm_stale_revision_refused(hb, monkeypatch):
+    item, tid, iid, _ = await lost_reply(hb, monkeypatch, read_fails=True)
+    r = await confirm(hb, tid, iid, rev=(await revision(hb, iid)) - 1)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "stale"
+    assert (await row(hb, iid))["state"] == "ready"
+
+
+async def test_undo_of_place_only_move_from_no_place_sends_no_put(hb):
+    bench = hb.fake.place("Bench")
+    hb.fake.trees[hb.collection] = [bench]
+    item = put(hb, "Drill")
+    tid, iid = await make(hb, item, place={"id": bench["id"], "reason": ""})
+    assert (await approve(hb, tid, iid, place=True)).status_code == 200
+    puts = len(hb.fake.puts)
+    r = await undo(hb, tid, iid)
+    assert r.status_code == 200 and r.json()["state"] == "undone"
+    assert len(hb.fake.puts) == puts
