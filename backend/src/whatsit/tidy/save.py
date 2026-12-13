@@ -29,6 +29,9 @@ from whatsit.tidy.view import (
 
 NOTHING_TICKED = ApiError(422, "nothing_ticked", "Tick something to save first.")
 PLACE_STAYED = "Everything else is back. Move it back in Homebox."
+NOT_FOR_CHAT = ApiError(
+    422, "not_for_chat", "Suggestions from chat are ticked one at a time, never all at once."
+)
 TAG_GONE = ApiError(409, "stale", "A tag was removed in Homebox. Reload and try again.")
 
 
@@ -215,7 +218,9 @@ async def approve_sure(state: Any, user: User, tid: str) -> dict:
     """Tick all sure on every ready item of a tidy. Each item is its own save; one that can't be
     saved (changed, nothing sure) is left for a person."""
     db = state.db
-    await own_tidy(db, user, tid)
+    tidy = await own_tidy(db, user, tid)
+    if tidy["origin"] == "chat":
+        raise NOT_FOR_CHAT
     rows = await db.fetchall(
         "SELECT id, revision FROM tidy_items WHERE tidy_id = ? AND state = 'ready' "
         "ORDER BY position",

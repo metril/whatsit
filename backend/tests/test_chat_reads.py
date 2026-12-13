@@ -166,6 +166,9 @@ def breaks_read_only(source: str) -> list[str]:
             mods = [node.module or ""] + [f"{node.module}.{a.name}" for a in node.names]
         else:
             mods = []
+        if isinstance(node, ast.ImportFrom) and node.module == "whatsit.saving":
+            if {a.name for a in node.names} == {"snapshot"}:
+                mods = []  # reads only: tells whether an item changed
         found += [
             f"import {m}"
             for m in mods
@@ -200,6 +203,9 @@ def test_read_only_rule_bites():
     assert breaks_read_only("from importlib import import_module") != []
     assert breaks_read_only("update_item(a, b, c)") == ["call update_item"]
     assert breaks_read_only("import httpx") == ["import httpx"]
+    assert breaks_read_only("from whatsit.saving import snapshot") == []
+    assert breaks_read_only("from whatsit.saving import snapshot, save_item") != []
+    assert breaks_read_only("import whatsit.saving") != []
     assert breaks_read_only("from whatsit.tidy.save import approve") != []
     assert breaks_read_only("await thing.request('PUT', u)") == ["use request"]
     assert breaks_read_only("await client.search_items('x')") == []
