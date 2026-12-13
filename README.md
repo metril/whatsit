@@ -64,25 +64,36 @@ docker compose restart whatsit
 **HTTPS.** Behind a reverse proxy, terminate TLS there and pass the original host through;
 set the public address in Settings to the HTTPS address people use.
 
-**Data.** Everything is in `/data`: the database and `secret.key`. `secret.key` decrypts
-the saved keys and tokens. Stop the app (`docker compose stop whatsit`) before copying
-the folder, so the database is consistent, and back up the whole folder together. If you
-bind-mount a host folder instead of a volume, it must be writable by user 1000. Without the key, the saved
-secrets cannot be read, and whatsit refuses to start rather than make a new one.
-`/data` must be on a local filesystem that supports hard links (a Docker volume or a
-local disk). Network shares such as NFS or SMB are not supported.
+**Storage.** whatsit keeps three kinds of data in three fixed folders. Mount each one
+separately (see `docker/compose.example.yml`), so each can sit on a filesystem or ZFS dataset
+set up for it. Bind-mounted host folders must be writable by user 1000.
 
-**Photos.** Every photo is kept in `/data/photos`, one folder per shoot: the original as it
-came from the phone (`.orig`) and two smaller pictures made from it for showing on screen
-(`.view.jpg` and `.thumb.jpg`, re-encoded, with no location or camera data). Only the
-smaller pictures are ever sent to a browser, to AI or to Homebox; the original stays on the
-server. Plan for about 5 MB for each photo, so 1,000 photos need about 5 GB. Back up the
-whole `/data` folder: the database says which photos belong to which shoot, and
-`/data/photos` holds the photos themselves. Making the smaller pictures needs about 0.5 GB
-of memory per worker in the worst case (a very large photo); ordinary photos need far less.
+| Mount | Holds | Back up? | Sync |
+| --- | --- | --- | --- |
+| `/data` | the database and `secret.key` | Always | Must sync (no `sync=disabled`) |
+| `/photos` | every original photo, one folder per shoot (`.orig`) | Yes: until a photo is saved, the original exists nowhere else | Must sync (no `sync=disabled`) |
+| `/cache` | the smaller pictures made from each original (`.view.jpg`, `.thumb.jpg`) | No | May use `sync=disabled` |
+
+`secret.key` decrypts the saved keys and tokens. Without it the saved secrets cannot be read,
+and whatsit refuses to start rather than make a new one, so back it up with the database.
+Stop the app (`docker compose stop whatsit`) before copying the folders, so the database is
+consistent, and back up `/data` and `/photos` together: the database says which photos belong
+to which shoot, and `/photos` holds the photos themselves. `/data` must be on a local
+filesystem that supports hard links (a Docker volume or a local disk). Network shares such as
+NFS or SMB are not supported.
+
+`/cache` can be wiped at any time, and may lose its latest writes in a crash: whatsit makes any
+missing or damaged picture again from its original, the next time it is needed. The pictures are
+re-encoded, with no location or camera data. Only they are ever sent to a browser, to AI or to
+Homebox; the original stays on the server. Plan for about 5 MB for each photo in `/photos` (1,000
+photos need about 5 GB) and about 1 MB in `/cache`. Making the pictures needs about 0.5 GB of
+memory per worker in the worst case (a very large photo); ordinary photos need far less.
 Photos are deleted from the server some days after all their items are saved (30 by default;
 change it under Photos in Settings). Photos of items that were never saved are never deleted,
 and Homebox keeps its own copies of what it was sent.
+
+Upgrading from a version that kept everything in `/data`: add the `/photos` and `/cache` mounts
+and start. whatsit moves `/data/photos` into them by itself, and can resume if stopped midway.
 
 **AI.** Pick a service in Settings (Anthropic, OpenAI, Gemini, Ollama, or any OpenAI-compatible
 server) and whatsit reads each item's photos by itself while you keep shooting. Shooting never
