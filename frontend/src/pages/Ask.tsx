@@ -35,7 +35,7 @@ export function Ask({ admin = false }: { admin?: boolean }) {
   const chats = useChats(active?.id ?? null);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
-  const [problem, setProblem] = useState<{ message: string; full?: boolean } | null>(null);
+  const [problem, setProblem] = useState<{ message: string; full?: boolean; code?: string } | null>(null);
   const [said, setSaid] = useState("");
   const [focusId, setFocusId] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
@@ -95,7 +95,7 @@ export function Ask({ admin = false }: { admin?: boolean }) {
       if (e instanceof ApiError && e.code === "ai_paused") void status.refetch();
       if (e instanceof ApiError && e.status === 404) void chat.refetch();
       const full = e instanceof ApiError && e.code === "chat_full";
-      setProblem({ message: e instanceof Error ? e.message : "That didn't work. Try again.", full });
+      setProblem({ message: e instanceof Error ? e.message : "That didn't work. Try again.", full, code: e instanceof ApiError ? e.code : undefined });
       setTimeout(() => box.current?.focus(), 0); // the question is still in the box
     }
     setSending(false);
@@ -206,7 +206,7 @@ export function Ask({ admin = false }: { admin?: boolean }) {
               )}
               {sending && <p className="state ask-wait" role="status">Looking in Homebox…</p>}
               <div className="sr-only" role="status" aria-label="Latest answer">{said}</div>
-              {problem && (
+              {problem && !(problem.code === "ai_paused" && pause && held) && ( // the pause notice above says it
                 <div className="ask-problem">
                   <Notice tone="error">{problem.message}{!problem.full && trimmed && " Your question is still in the box."}</Notice>
                   {problem.full && <Button onClick={fresh}>New chat</Button>}

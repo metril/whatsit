@@ -384,3 +384,15 @@ async def test_removed_owner_cannot_list_or_create(hb):
     assert (await hb.client.get(chats(hb.collection))).status_code == 404
     assert (await hb.client.post(chats(hb.collection))).status_code == 404
     assert len(await rows(hb, "chats")) == 1 and chat_id
+
+
+async def test_follow_up_history_says_names_not_refs(hb):
+    put(hb, "Drill")
+    provider = await ready(hb, FindFake(chat=looks(chat_reply("It is [i1].", ["i1"]),
+                                                  chat_reply("Which?"))))  # fmt: skip
+    chat_id = await start(hb.client, hb.collection)
+    assert (await hb.client.post(say(chat_id), json=body())).status_code == 200
+    assert (await hb.client.post(say(chat_id), json=body("rename it"))).status_code == 200
+    user = provider.prompts[-1][1]
+    line = next(ln for ln in user.splitlines() if ln.startswith("Earlier messages"))
+    assert "[i" not in line and "It is Drill" in line

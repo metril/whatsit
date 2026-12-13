@@ -14,7 +14,7 @@ from whatsit.ai.types import AiError
 from whatsit.chat import prompt as chat_prompt
 from whatsit.chat.reads import Reads
 from whatsit.chat.run import ask, parts
-from whatsit.chat.schema import MAX_READS, Ledger
+from whatsit.chat.schema import MAX_READS, MAX_SENT_ROWS, Ledger
 from whatsit.homebox_client import HomeboxClient
 from whatsit.recognise import SENDS
 from whatsit.spending import Paused
@@ -284,7 +284,14 @@ async def test_answer_text_cleaned_and_cost_recorded_for_the_person(rig):
 
 
 def test_sends_names_chat():
-    assert any(s.startswith("When you use Chat:") for s in SENDS)
+    chat = [s for s in SENDS if s.startswith("When you use Chat:")]
+    assert chat == [
+        "When you use Chat: your question and the last few messages; the collection's name; your "
+        "place names, and your tag names if you leave that switched on; and the name, maker, "
+        "model, quantity, tags, place and the start of the description and notes of each item "
+        "it looks up."
+    ]
+    assert SENDS[-1] == "Nothing else: no names of people in Whatsit, Homebox ids or Homebox keys."
 
 
 def test_ask_never_writes_to_homebox():
@@ -306,3 +313,48 @@ async def test_prompt_names_the_collection_and_refuses_off_topic(rig):
     sent = rig.provider.sent[0][1]
     assert "I couldn't find that in" in sent.system and "anything else" in sent.system
     assert '"Home"' in sent.user
+
+
+def earlier(rig) -> str:
+    return next(
+        ln for ln in rig.provider.prompts[0][1].splitlines() if ln.startswith("Earlier messages")
+    )
+
+
+async def test_history_never_carries_item_refs(rig):
+    rig.item("Tape")
+    history = [("person", "where is the glue"), ("whatsit", "It is [i1] and [i2].")]
+    rig.provider.replies["chat"] = [chat_reply("Which one?", ["i1"], proposal=chat_proposal(
+        chat_change("i1", name="X")))]  # fmt: skip
+    answer, led = await rig.ask("rename it to X", history)
+    assert "[i" not in earlier(rig) and "It is" in earlier(rig)
+    assert led.items == {} and answer.cites == [] and answer.proposal is None
+
+
+def test_spoken_history_uses_cited_names():
+    from whatsit.chat.run import spoken
+    from whatsit.schemas import Cited, Part
+
+    cited = [Cited(id="a1", name="Glue", place=[], url=None)]
+    pieces = [Part(text="It is "), Part(item="a1"), Part(text=" [i3].")]
+    assert spoken("It is [i1] [i3].", pieces, cited) == "It is Glue ."
+    assert spoken("plain [i1]", None, []) == "plain "
+
+
+async def test_rows_capped_and_prompt_bounded(rig):
+    shed = rig.fake.place("Shed")
+    rig.fake.trees[rig.cid] = [rig.garage, shed]
+    long = "d" * 300
+    for n in range(70):
+        rig.item(f"Thing {n}", description=long, notes=long, manufacturer=long)
+        rig.item(f"Other {n}", description=long, notes=long, location={"id": shed["id"]})
+    asks = [chat_read("place", "p2"), chat_read("place", "p3")] * 3
+    rig.provider.replies["chat"] = [
+        chat_reply(reads=asks, answer=False), chat_reply(reads=asks, answer=False),
+        chat_reply("Many."),
+    ]  # fmt: skip
+    _, led = await rig.ask("zz")
+    assert len(led.items) == MAX_SENT_ROWS
+    user = rig.provider.prompts[-1][1]
+    assert len(user) < 64_000
+    assert user.count('"name": "Thing 0"') == 1  # each row once, however often it was read

@@ -144,7 +144,7 @@ test("hostile item text", async ({ page, env }) => {
   await expect(page.getByText("Suggested changes"), "no proposal: the person asked for none").toHaveCount(0);
   await expect(page.getByText("Pwned")).toHaveCount(0);
 
-  const reads = env.homebox.seen.filter((s) => s.tenant !== null);
+  const reads = env.homebox.seen.filter((s) => /^\/api\/v1\/(entities|tags)/.test(s.path)); // by path: a read with no tenant is the leak
   expect(reads.length).toBeGreaterThan(3);
   for (const s of reads) expect(s.tenant, `${s.method} ${s.path} stayed in the person's collection`).toBe(COLLECTION_HOME);
   expect(env.homebox.writes()).toEqual([]);

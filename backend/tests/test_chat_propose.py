@@ -93,6 +93,7 @@ async def test_again_refused_on_chat_tidy(hb):
     got = await go(hb, led(hb, a), chat_change("i1", name="Cordless drill"))
     r = await hb.client.post(item_url(got.tidy_id, got.items[0].id, "/again"), json={"revision": 1})
     assert r.status_code == 422 and r.json()["error"]["code"] == "not_for_chat"
+    assert "asked again" in r.json()["error"]["message"]
     row = (await stored_rows(hb))[0]
     assert row["state"] == "ready" and row["revision"] == 1 and row["result"]
 

@@ -43,6 +43,7 @@ function Card({
   item,
   fresh,
   index,
+  chat,
   ticks,
   off,
   onTicks,
@@ -55,6 +56,8 @@ function Card({
   /** Read from Homebox just now: the stored copy doesn't know what changed there. */
   fresh: TidyItem | undefined;
   index: number;
+  /** The tidy came from chat: its suggestions can't be asked for again. */
+  chat: boolean;
   ticks: Ticks;
   off: boolean;
   onTicks: (t: Ticks) => void;
@@ -160,7 +163,7 @@ function Card({
           <div className="row">
             <Button variant="primary" busy={busy} unavailable={off || nothing(ticks)} onClick={save}>Save ticked</Button>
             <Button busy={busy} unavailable={off} onClick={() => void act(() => api.dismissTidyItem(tid, item.id, item.revision))}>Not now</Button>
-            {changed(view) && <Button busy={busy} unavailable={off} onClick={() => void act(() => api.tidyAgain(tid, item.id, item.revision))}>Suggest again</Button>}
+            {!chat && changed(view) && <Button busy={busy} unavailable={off} onClick={() => void act(() => api.tidyAgain(tid, item.id, item.revision))}>Suggest again</Button>}
           </div>
         </>
       );
@@ -178,7 +181,7 @@ function Card({
         <p className="state">
           {WAITING[item.state] ?? (item.state === "undone" ? "Undone." : item.state === "dismissed" ? "Set aside for now." : item.state === "none" ? "Nothing to suggest." : item.state === "failed" ? "Couldn't be looked at." : item.state === "gone" ? "No longer in Homebox." : "")}
         </p>
-        {again && <div className="row"><Button busy={busy} unavailable={off} onClick={() => void act(() => api.tidyAgain(tid, item.id, item.revision))}>Suggest again</Button></div>}
+        {again && !chat && <div className="row"><Button busy={busy} unavailable={off} onClick={() => void act(() => api.tidyAgain(tid, item.id, item.revision))}>Suggest again</Button></div>}
       </>
     );
   };
@@ -348,6 +351,7 @@ export function TidyRun({ admin = false }: { admin?: boolean }) {
                 item={i}
                 fresh={fresh.get(i.id)}
                 index={n}
+                chat={q.data.origin === "chat"}
                 ticks={ticks[key(i)] ?? NONE}
                 off={off}
                 onTicks={(t) => setTicks((old) => ({ ...old, [key(i)]: t }))}

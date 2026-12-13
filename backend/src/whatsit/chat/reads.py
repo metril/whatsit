@@ -12,6 +12,7 @@ from whatsit.chat.schema import (
     MAX_PLACES,
     MAX_READS,
     MAX_ROWS,
+    MAX_SENT_ROWS,
     PLACE_ROWS,
     SEARCH_MAX,
     SEARCH_MIN,
@@ -110,7 +111,8 @@ class Reads:
         return [r for r in rows if not r.get("archived")]
 
     def offer(self, ledger: Ledger, rows: list[dict]) -> list[dict]:
-        """Give each row a ref (the same item keeps its ref) and the row the AI may see."""
+        """Give each row a ref (the same item keeps its ref) and the row the AI may see. A row
+        already shown comes back as its ref alone; past 60 rows, new ones are left out."""
         out = []
         for row in rows:
             item_id = row.get("id")
@@ -118,15 +120,23 @@ class Reads:
                 continue
             ref = next((r for r, i in ledger.items.items() if i.get("id") == item_id), None)
             if ref is None:
+                if len(ledger.items) >= MAX_SENT_ROWS:
+                    continue
                 ref = f"i{len(ledger.items) + 1}"
             ledger.items[ref] = row
-            out.append({"ref": ref, **row_for_ai(row, self._tree, self._names)})
+            if ref in ledger.shown:
+                out.append({"ref": ref, "shown": True})
+            else:
+                ledger.shown.add(ref)
+                out.append({"ref": ref, **row_for_ai(row, self._tree, self._names)})
         return out
 
     async def run(self, ledger: Ledger, read: Read) -> dict:
         if ledger.used >= MAX_READS:
             return dict(LIMIT)
         ledger.used += 1  # refused reads count too: a loop of bad asks ends
+        if read.tool != "item" and len(ledger.items) >= MAX_SENT_ROWS:
+            return {"skipped": "enough read"}
         if read.tool == "search":
             q = " ".join(read.arg.split())
             if not SEARCH_MIN <= len(q) <= SEARCH_MAX:
@@ -149,6 +159,6 @@ class Reads:
             fresh = await self._client.item(old["id"])
         except HomeboxNotFound:
             return {"gone": "no longer in Homebox"}
-        (shown,) = self.offer(ledger, [{**fresh, "id": old["id"]}])
-        shown.pop("ref")
-        return {"item": shown}
+        ledger.items[read.arg] = {**fresh, "id": old["id"]}
+        ledger.shown.add(read.arg)
+        return {"item": row_for_ai(ledger.items[read.arg], self._tree, self._names)}

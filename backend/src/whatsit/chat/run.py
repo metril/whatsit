@@ -72,6 +72,15 @@ def _change(c: Change, ledger: Ledger) -> Change | None:
     )  # fmt: skip
 
 
+def spoken(text: str, pieces: list[Part] | None, cited: list[Cited]) -> str:
+    """An earlier answer as it was heard: the cited name where an item chip was, never a ref,
+    which means nothing in a later message. Without parts, the text with its markers cut."""
+    if pieces is None:
+        return MARK.sub("", text)
+    names = {c.id: c.name for c in cited}
+    return MARK.sub("", "".join(p.text or names.get(p.item or "", "") for p in pieces))
+
+
 def nothing(collection: str) -> str:
     return f"I couldn't find that in {clean_text(collection, 100) or 'this collection'}."
 

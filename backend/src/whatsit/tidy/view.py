@@ -24,6 +24,9 @@ NOT_CHANGEABLE = ApiError(409, "not_changeable", "This item can't be changed now
 NOT_FOR_CHAT = ApiError(
     422, "not_for_chat", "Suggestions from chat are ticked one at a time, never all at once."
 )
+NOT_AGAIN = ApiError(
+    422, "not_for_chat", "Suggestions from chat can't be asked again. Ask in the chat."
+)
 SHOWN_TIDIES = 20
 # result field -> where Homebox keeps it
 KEYS = {"name": "name", "description": "description", "manufacturer": "manufacturer",
@@ -202,7 +205,7 @@ async def again(state: Any, user: User, tid: str, iid: str, revision: int) -> Ti
     """Ask the AI afresh: what it said and what it saw are dropped and the item is queued."""
     tidy, _ = await _own_item(state.db, user, tid, iid)
     if tidy["origin"] == "chat":
-        raise NOT_FOR_CHAT  # the Tidier would replace what chat proposed with sure suggestions
+        raise NOT_AGAIN  # the Tidier would replace what chat proposed with sure suggestions
     try:
         await _bump(
             state.db, iid, revision, ("ready", "none", "failed", "dismissed"),

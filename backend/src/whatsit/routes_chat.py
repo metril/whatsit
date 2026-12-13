@@ -17,7 +17,7 @@ from whatsit.ai.types import AiError
 from whatsit.auth import CurrentUser
 from whatsit.chat.propose import Prepared, prepare
 from whatsit.chat.reads import Reads
-from whatsit.chat.run import ask, parts
+from whatsit.chat.run import ask, parts, spoken
 from whatsit.chat.schema import HISTORY, MAX_MESSAGES
 from whatsit.chat.store import NOT_FOUND, new_chat, own_chat
 from whatsit.db import utcnow
@@ -180,11 +180,13 @@ async def send(state: Any, user: User, chat_id: str, body: MessageIn) -> ChatMes
     cid = chat["collection_id"]
     try:
         prior = await state.db.fetchall(
-            "SELECT role, text FROM chat_messages WHERE chat_id = ? ORDER BY position", (chat_id,)
+            "SELECT role, text, parts, cited FROM chat_messages WHERE chat_id = ? "
+            "ORDER BY position",
+            (chat_id,),
         )
         if len(prior) >= MAX_MESSAGES:
             raise ApiError(409, "chat_full", "This chat is full. Start a new one.")
-        history = [(r["role"], r["text"]) for r in prior[-HISTORY:]]
+        history = [(r["role"], _spoken(r)) for r in prior[-HISTORY:]]
         collection = await state.memberships.require(user, cid)
         try:
             async with asyncio.timeout(CHAT_SECONDS):
@@ -223,6 +225,11 @@ async def send(state: Any, user: User, chat_id: str, body: MessageIn) -> ChatMes
         return out
     finally:
         state.chatting.discard(user.id)
+
+
+def _spoken(row) -> str:
+    pieces = [Part(**p) for p in json.loads(row["parts"])] if row["parts"] else None
+    return spoken(row["text"], pieces, [Cited(**c) for c in json.loads(row["cited"] or "[]")])
 
 
 async def _store(state, user, chat, text, request_id, reply, pieces, cited, made):

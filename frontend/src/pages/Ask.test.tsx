@@ -203,6 +203,19 @@ describe("the Ask tab", () => {
     expect(box).toHaveValue("Hi");
   });
 
+  it("a pause shows its notice once", async () => {
+    const f = fakeChat();
+    f.replies = [{ status: 409, code: "ai_paused", message: "The monthly limit is reached." }];
+    const b = fakeBackend();
+    const user = userEvent.setup();
+    renderApp("/find/ask");
+    const box = await screen.findByRole("textbox", { name: "Your question" });
+    b.aiStatus = { ...b.aiStatus, paused: { reason: "limit", message: "The monthly limit is reached." } };
+    await user.type(box, "Hi{Enter}");
+    await screen.findAllByText(/The monthly limit is reached/);
+    await waitFor(() => expect(screen.getAllByText(/The monthly limit is reached/)).toHaveLength(1));
+  });
+
   it("a full chat offers a new one", async () => {
     fakeChat([personMsg(), answerMsg()]).replies = [{ status: 409, code: "chat_full", message: "This chat is full. Start a new one." }];
     const user = userEvent.setup();

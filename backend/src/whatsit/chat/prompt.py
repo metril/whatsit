@@ -4,6 +4,7 @@ Homebox and from the person goes as quoted JSON data, after the instructions. No
 price is ever in it."""
 
 import json
+import re
 
 from whatsit.ai.types import Prompt
 from whatsit.chat.schema import HISTORY, MAX_READS, Ledger
@@ -27,6 +28,7 @@ Use only refs you were shown, written exactly. Never invent a ref, a link or a p
 Write plain text. No links, no markdown, no HTML. Don't describe people.\
 """
 
+MARK = re.compile(r"\[i\d+\]")
 LAST = "You have no more reads: answer now with what you have."
 
 
@@ -46,7 +48,10 @@ def chat_prompt(
 ) -> Prompt:
     """`read`: what the reads of this message gave back, already stripped for the AI. `last`: the
     caller asks for an `Answer` only, so no more reads are offered."""
-    earlier = [{"from": role, "text": clean_text(text, 500)} for role, text in history[-HISTORY:]]
+    earlier = [
+        {"from": role, "text": clean_text(MARK.sub("", text), 500)}
+        for role, text in history[-HISTORY:]
+    ]  # refs restart with every message: an old one must never reach this one
     lines = [
         _block("The person's question, as a string", clean_text(question, 500)).replace(
             ", as quoted data", ""

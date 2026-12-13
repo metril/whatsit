@@ -57,6 +57,15 @@ describe("the tidy run", () => {
     expect(screen.queryByRole("button", { name: "Tick all sure" })).not.toBeInTheDocument();
   });
 
+  it("a chat tidy offers no Suggest again", async () => {
+    const suggestions = [{ field: "description" as const, now: "Edited", value: "A box", reason: "r", sure: false, fills: false, changed: true }];
+    const f = fakeTidy([tidyItem(1, { suggestions, tags: [], place: null })]);
+    f.tidy.origin = "chat";
+    open();
+    await screen.findByRole("heading", { name: "Thing 1" });
+    expect(screen.queryByRole("button", { name: "Suggest again" })).not.toBeInTheDocument();
+  });
+
   it("changed field cannot be ticked", async () => {
     const suggestions = [{ field: "description" as const, now: "Edited", value: "A box", reason: "r", sure: true, fills: false, changed: true }];
     fakeTidy([tidyItem(1, { suggestions, tags: [], place: null })]);

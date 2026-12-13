@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from whatsit.schemas import Place, Tag
 
 MAX_READS = 12  # Homebox reads for one message, beyond the tree, the tag list and the seed search
+MAX_SENT_ROWS = 60  # item rows sent to the AI for one message, each once
 MAX_ROWS = 10  # rows a search gives back
 PLACE_ROWS = 50  # rows, and place ids, in one place read
 MAX_ROUNDS = 2  # read rounds before the AI must answer
@@ -89,5 +90,6 @@ class Ledger:
     items: dict[str, dict] = field(default_factory=dict)  # i1... -> the item as read
     places: dict[str, Place] = field(default_factory=dict)  # p1...
     tags: dict[str, Tag] = field(default_factory=dict)  # t1...
+    shown: set[str] = field(default_factory=set)  # refs whose row the AI has been sent
     used: int = 0
     seeded: bool = False  # the one free search of this message has been used
