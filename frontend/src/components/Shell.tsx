@@ -33,11 +33,19 @@ const icon = {
   ),
 };
 
-function Item({ to, label, glyph, count }: { to: string; label: string; glyph: keyof typeof icon; count?: number }) {
+function Item({ to, label, short, glyph, count }: { to: string; label: string; short?: string; glyph: keyof typeof icon; count?: number }) {
   return (
     <NavLink to={to} end={to === "/"}>
       <svg viewBox="0 0 24 24" aria-hidden="true">{icon[glyph]}</svg>
-      {label}
+      {short ? (
+        <>
+          {/* On a phone the short word is shown; the full name stays for everyone who listens. */}
+          <span className="nav-full">{label}</span>
+          <span className="nav-short" aria-hidden="true">{short}</span>
+        </>
+      ) : (
+        label
+      )}
       {!!count && (
         <span className="nav-count">
           <span aria-hidden="true">{count}</span>
@@ -90,9 +98,9 @@ export function Shell({ user }: { user: User }) {
         <nav className="nav" aria-label="Main">
           <Item to="/" label="Home" glyph="home" />
           <Item to="/find" label="Find" glyph="search" />
-          <Item to="/documents" label="Documents" glyph="doc" count={ready} />
+          <Item to="/documents" label="Documents" short="Docs" glyph="doc" count={ready} />
           <Item to="/tidy" label="Tidy" glyph="broom" count={tidyReady} />
-          <Item to="/connections" label="Connections" glyph="link" />
+          <Item to="/connections" label="Connections" short="Links" glyph="link" />
           {user.is_admin && <Item to="/settings" label="Settings" glyph="gear" />}
         </nav>
         <div className="acct">

@@ -1,8 +1,10 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { tidyPoll } from "../api/query.ts";
+import { http, HttpResponse } from "msw";
+import { sheetPoll, tidyPoll } from "../api/query.ts";
 import { fakeBackend } from "../test/backend.ts";
+import { server } from "../test/server.ts";
 import { fakeTidy, tidyItem, TID } from "../test/tidy.ts";
 import { isOff, renderApp } from "../test/utils.tsx";
 
@@ -249,6 +251,33 @@ describe("the tidy run", () => {
     fakeTidy([tidyItem(1, { state: "undone", problem: "Everything else is back. Move it back in Homebox." })]);
     open();
     expect(await screen.findByRole("status", { name: "Note" })).toHaveTextContent("Move it back in Homebox.");
+  });
+
+  it("reads the AI status while items wait and stops when none do", async () => {
+    sheetPoll.ms = 30;
+    tidyPoll.ms = 30;
+    try {
+      const b = fakeBackend();
+      let asked = 0;
+      server.use(http.get("/api/v1/ai/status", () => (asked++, HttpResponse.json(structuredClone(b.aiStatus)))));
+      const f = fakeTidy([tidyItem(1, { state: "queued", suggestions: [], tags: [], place: null })]);
+      open();
+      await screen.findByText("Waiting its turn.");
+      b.aiStatus = { ...b.aiStatus, paused: { reason: "limit", message: "The monthly AI limit is reached." } };
+      expect(await screen.findByText("The monthly AI limit is reached.", {}, { timeout: 3000 })).toBeInTheDocument();
+      Object.assign(f.tidy.items[0], tidyItem(1)); // nothing waits any more
+      await screen.findByRole("button", { name: "Save ticked" }, { timeout: 3000 });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 100));
+      });
+      const then = asked;
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 200));
+      });
+      expect(asked).toBe(then);
+    } finally {
+      sheetPoll.ms = 3000;
+    }
   });
 
   it("announces how many are ready", async () => {

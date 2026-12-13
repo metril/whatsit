@@ -401,3 +401,39 @@ test("Homebox tidy writes @contract", async ({ page, env, realHomebox: hb }) => 
   expect(undone.fields.map((f: any) => [f.name, f.textValue])).toEqual([["Colour", "red"]]);
   expect(undone.attachments).toHaveLength(2);
 });
+
+test("tidy failed screen", async ({ page, env }, info) => {
+  await ready(page, env);
+  env.ai.setMode("notjson"); // the AI answers nonsense: each item fails at once
+  await suggest(page);
+  await expect(page.getByRole("heading", { name: "All done" })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("Couldn't be looked at.").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Suggest again" }).first()).toBeVisible();
+  await snap(page, info, "tidy-failed");
+});
+
+// ---- the phone's nav with six items ------------------------------------------------------------
+
+for (const width of [360, 390]) {
+  test(`phone nav labels fit at ${width}px @phone`, async ({ page, env }) => {
+    await ready(page, env);
+    await suggested(page); // a ready item puts a count on the Tidy entry
+    await page.setViewportSize({ width, height: 844 });
+    await page.reload();
+    const nav = page.getByRole("navigation", { name: "Main" });
+    await expect(nav.getByRole("link", { name: /Tidy\s*, \d+ ready/ })).toBeVisible();
+    const cells = await nav.locator("a").evaluateAll((links) =>
+      links.map((a) => {
+        const r = a.getBoundingClientRect();
+        const icon = a.querySelector("svg")!.getBoundingClientRect();
+        return { name: a.textContent ?? "", left: r.left, right: r.right, iconTop: icon.top, fits: a.scrollWidth <= a.clientWidth + 1 };
+      }),
+    );
+    expect(cells.length).toBe(6);
+    for (const c of cells) expect(c.fits, `"${c.name}" fits its cell`).toBe(true);
+    for (let i = 1; i < cells.length; i++) expect(cells[i].left, `"${cells[i].name}" does not overlap`).toBeGreaterThanOrEqual(cells[i - 1].right - 0.5);
+    expect(Math.max(...cells.map((c) => c.right))).toBeLessThanOrEqual(width);
+    const tops = cells.map((c) => Math.round(c.iconTop));
+    expect(new Set(tops).size, `icons on one line (${tops.join(",")})`).toBe(1); // a badge must not push an icon up
+  });
+}

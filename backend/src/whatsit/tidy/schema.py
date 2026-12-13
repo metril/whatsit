@@ -18,6 +18,8 @@ REASON_CHARS = 160
 LOOKS_TIDY = "Looks tidy already."
 FAILED = "AI couldn't suggest anything for this item. Try again."
 GONE = "This item is no longer in Homebox."
+LOST = "You no longer have access to this collection in Homebox."
+UNREAD = "Homebox couldn't be read for this item. Try again."
 MAX_ATTEMPTS = 3
 
 

@@ -14,7 +14,7 @@ describe("the Tidy page", () => {
     fakeTidy();
     renderApp("/tidy");
     const nav = await screen.findByRole("navigation", { name: "Main" });
-    const names = within(nav).getAllByRole("link").map((a) => a.textContent);
+    const names = within(nav).getAllByRole("link").map((a) => a.querySelector(".nav-full")?.textContent ?? a.textContent);
     expect(names.indexOf("Tidy")).toBe(names.indexOf("Documents") + 1);
     expect(names.indexOf("Tidy")).toBeGreaterThan(-1);
   });

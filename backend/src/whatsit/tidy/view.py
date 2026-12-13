@@ -132,6 +132,7 @@ async def _tidy(state: Any, tidy: Any, items: list[TidyItem]) -> Tidy:
 async def tidy_view(state: Any, user: User, tid: str) -> Tidy:
     """A tidy and its items as last stored: no Homebox call, so no place and no `changed`."""
     tidy = await own_tidy(state.db, user, tid)
+    await state.memberships.require(user, tidy["collection_id"])  # a removed member reads nothing
     return await _stored(state, tidy)
 
 

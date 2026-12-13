@@ -13,7 +13,13 @@ from whatsit.ai.types import AiError
 from whatsit.db import utcnow
 from whatsit.errors import ApiError
 from whatsit.find.photo import NotAPhoto, ai_image
-from whatsit.homebox_client import HomeboxClient, HomeboxError, HomeboxNotFound
+from whatsit.homebox_client import (
+    HomeboxClient,
+    HomeboxError,
+    HomeboxForbidden,
+    HomeboxNotFound,
+    HomeboxUnavailable,
+)
 from whatsit.recognise.rules import LIMITS, clean_text
 from whatsit.recognise.tags import tags_for
 from whatsit.saving import snapshot
@@ -24,11 +30,13 @@ from whatsit.tidy.schema import (
     FAILED,
     GONE,
     LOOKS_TIDY,
+    LOST,
     MAX_ATTEMPTS,
     MAX_NEW_TAGS,
     MAX_TAG_CODES,
     NEW_TAG_CHARS,
     REASON_CHARS,
+    UNREAD,
     TidyResult,
 )
 from whatsit.users import get_user
@@ -241,7 +249,7 @@ class Tidier:
         wants = await db.fetchone("SELECT photos, places FROM tidies WHERE id = ?", (c["tidy_id"],))
         user = await get_user(db, c["user_id"])
         if wants is None or user is None:
-            await self._release(tidy_item_id)
+            await self._release(tidy_item_id, now=True, problem=LOST)
             return PERSON_WAITS
         try:
             client = await self._client(user, c["collection_id"])
@@ -255,7 +263,16 @@ class Tidier:
             return DONE
         except (HomeboxError, ApiError) as exc:
             log.info("An item could not be read for tidying: %s", type(exc).__name__)
-            await self._release(tidy_item_id)
+            lost = isinstance(exc, HomeboxForbidden) or (
+                isinstance(exc, ApiError) and exc.status == 404
+            )
+            unreachable = isinstance(exc, HomeboxUnavailable) and exc.status is None
+            if lost:  # no longer this person's collection: never going to work
+                await self._release(tidy_item_id, now=True, problem=LOST)
+            elif unreachable:  # a wait, not a try
+                await self._release(tidy_item_id)
+            else:  # answered, but not usably: three tries, like documents
+                await self._release(tidy_item_id, attempt=True, problem=UNREAD)
             return PERSON_WAITS
         try:
             provider = state.ai.provider()
@@ -317,7 +334,7 @@ class Tidier:
         await self._touch(tidy_item_id)
 
     async def _release(
-        self, tidy_item_id: str, *, attempt: bool = False, now: bool = False
+        self, tidy_item_id: str, *, attempt: bool = False, now: bool = False, problem: str = FAILED
     ) -> None:
         """Back to queued. `attempt` counts one try and the third fails it; `now` fails at once."""
         await self._db.execute(
@@ -326,9 +343,10 @@ class Tidier:
             "problem = CASE WHEN ? OR attempts + ? >= ? THEN ? ELSE problem END "
             "WHERE id = ? AND state = 'suggesting'",
             (int(attempt), int(now), int(attempt), MAX_ATTEMPTS,
-             int(now), int(attempt), MAX_ATTEMPTS, FAILED, tidy_item_id),
+             int(now), int(attempt), MAX_ATTEMPTS, problem, tidy_item_id),
         )  # fmt: skip
-        await self._touch(tidy_item_id)
+        if attempt or now:  # a plain wait changes nothing, so it must not renew the retention
+            await self._touch(tidy_item_id)
 
     async def _touch(self, tidy_item_id: str) -> None:
         await self._db.execute(

@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from conftest import age_memberships
 from fake_homebox import new_id
 from shoot import second_person
 from test_tidy_pick import put
@@ -187,3 +188,14 @@ async def test_no_key_in_any_tidy_response(hb):
     for text in bodies:
         assert hb.key not in text
         assert "api_key" not in text and "token" not in text.lower()
+
+
+async def test_a_removed_member_cannot_read_a_stored_tidy(hb):
+    item = put(hb, "Drill")
+    tid, iid = await make(hb, item)
+    assert (await hb.client.get(f"/api/v1/tidies/{tid}")).status_code == 200
+    hb.fake.keys[hb.key] = []  # Homebox no longer lists the collection for this key
+    await age_memberships(hb.app, 9999)
+    r = await hb.client.get(f"/api/v1/tidies/{tid}")
+    assert r.status_code == 404
+    assert (await hb.client.get(list_url(hb))).status_code == 404

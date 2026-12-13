@@ -4,12 +4,14 @@ import ast
 import json
 from pathlib import Path
 
+from conftest import age_memberships
 from fake_ai import FindFake, said, tidy_reply
 from fake_homebox import new_id
 from jobs_kit import jpeg
 from test_tidy_pick import put
 
 from whatsit.ai.types import AiError
+from whatsit.homebox_client import HomeboxUnavailable
 from whatsit.schemas import TidyIn
 from whatsit.tidy.pick import start
 from whatsit.tidy.prompt import tidy_prompt
@@ -293,6 +295,54 @@ def _failing(provider, error=None):
         raise error or AiError("refusal")
 
     return call
+
+
+async def _touched(hb) -> str:
+    return (await hb.app.state.db.fetchone("SELECT touched_at FROM tidies"))["touched_at"]
+
+
+async def test_lost_access_fails_at_once_with_a_plain_message(hb):
+    item = put(hb, "IMG_1")
+    provider, _ = await world(hb, item)
+    hb.fake.keys[hb.key] = []  # Homebox no longer lists the collection for this key
+    await age_memberships(hb.app, 9999)
+    await drain(hb)
+    r = await row(hb, item)
+    assert r["state"] == "failed" and provider.sent == []
+    assert r["problem"] == "You no longer have access to this collection in Homebox."
+
+
+async def test_homebox_answering_badly_fails_after_three_tries(hb, monkeypatch):
+    item = put(hb, "IMG_1")
+    provider, _ = await world(hb, item)
+
+    async def broken(user, collection_id):
+        raise HomeboxUnavailable("Homebox answered HTTP 500.", status=500)
+
+    monkeypatch.setattr(hb.app.state.tidier, "_client", broken)
+    for _ in range(2):
+        await drain(hb)
+    assert (await row(hb, item))["state"] == "queued"
+    await drain(hb)
+    r = await row(hb, item)
+    assert r["state"] == "failed" and r["attempts"] == 3 and provider.sent == []
+    assert r["problem"] == "Homebox couldn't be read for this item. Try again."
+
+
+async def test_homebox_out_of_reach_waits_and_changes_nothing(hb, monkeypatch):
+    item = put(hb, "IMG_1")
+    await world(hb, item)
+    before = await _touched(hb)
+
+    async def down(user, collection_id):
+        raise HomeboxUnavailable("could not connect")
+
+    monkeypatch.setattr(hb.app.state.tidier, "_client", down)
+    for _ in range(4):
+        await drain(hb)
+    r = await row(hb, item)
+    assert r["state"] == "queued" and r["attempts"] == 0
+    assert await _touched(hb) == before  # a wait is not a change: retention keeps counting
 
 
 def test_suggesting_never_writes_to_homebox():
