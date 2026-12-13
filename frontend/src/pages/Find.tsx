@@ -7,6 +7,7 @@ import { chooseCamera, chosenCamera } from "../capture/camera.ts";
 import type { Camera } from "../capture/camera.ts";
 import { useCamera } from "../capture/useCamera.ts";
 import { Button } from "../components/Button.tsx";
+import { FindTabs } from "../components/FindTabs.tsx";
 import { Film } from "../components/Film.tsx";
 import { FoundList } from "../components/FoundList.tsx";
 import { Notice } from "../components/Notice.tsx";
@@ -153,6 +154,7 @@ export function Find({ admin = false }: { admin?: boolean }) {
         <h1>Find</h1>
         <p className="lede">Take or pick a photo of something you own. whatsit shows where it&apos;s kept in Homebox.</p>
       </div>
+      <FindTabs />
 
       {collections.isError && <Problem error={collections.error} onRetry={() => void collections.refetch()} />}
       {list?.length === 0 && <Notice tone="error">There is no collection in Homebox yet. Make one there first.</Notice>}

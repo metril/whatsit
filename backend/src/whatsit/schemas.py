@@ -816,3 +816,54 @@ class Tidy(BaseModel):
     places: bool
     created_at: str
     items: list[TidyItem]
+    origin: Literal["tidy", "chat"] = "tidy"
+    chat_id: str | None = None
+
+
+class Cited(BaseModel):
+    id: str
+    name: str
+    place: list[str]  # top down; [] when Homebox can't say
+    url: str | None
+
+
+class Part(BaseModel):
+    text: str | None = None
+    item: str | None = None  # a Cited id
+
+
+class Proposal(BaseModel):
+    tidy_id: str
+    items: list[TidyItem]
+    skipped: list[str]
+
+
+class ChatMessage(BaseModel):
+    id: str
+    role: Literal["person", "whatsit"]
+    text: str
+    parts: list[Part]
+    cited: list[Cited]
+    proposal: Proposal | None
+    created_at: str
+
+
+class Chat(BaseModel):
+    id: str
+    collection_id: str
+    created_at: str
+    messages: list[ChatMessage]
+
+
+class MessageIn(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+    request_id: str = Field(min_length=1, max_length=100)  # the same send again answers once
+
+
+class ChatSummary(BaseModel):
+    id: str
+    collection_id: str
+    created_at: str
+    title: str
+    count: int
+    touched_at: str

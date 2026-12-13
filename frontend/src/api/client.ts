@@ -38,6 +38,10 @@ import type {
   Tape,
   TestResult,
   TestService,
+  Chat,
+  ChatMessage,
+  ChatSummary,
+  MessageIn,
   Tidy,
   TidyApproveIn,
   TidyIn,
@@ -243,6 +247,11 @@ export const api = {
     request<TidyItem>("POST", `/tidies/${enc(id)}/items/${enc(iid)}/undo`, anyway ? { revision, anyway } : { revision }),
   tidyAgain: (id: string, iid: string, revision: number) => request<TidyItem>("POST", `/tidies/${enc(id)}/items/${enc(iid)}/again`, { revision }),
   dismissTidyItem: (id: string, iid: string, revision: number) => request<TidyItem>("POST", `/tidies/${enc(id)}/items/${enc(iid)}/dismiss`, { revision }),
+  chats: (cid: string) => request<ChatSummary[]>("GET", `/collections/${enc(cid)}/chats`),
+  startChat: (cid: string) => request<Chat>("POST", `/collections/${enc(cid)}/chats`),
+  chat: (id: string) => request<Chat>("GET", `/chats/${enc(id)}`),
+  deleteChat: (id: string) => request<void>("DELETE", `/chats/${enc(id)}`),
+  sendChat: (id: string, body: MessageIn) => request<ChatMessage>("POST", `/chats/${enc(id)}/messages`, body),
   handDraft: (gid: string, body: { name: string; quantity: number }) => request<Draft>("POST", `/groups/${enc(gid)}/drafts`, body),
 };
 

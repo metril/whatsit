@@ -4,7 +4,13 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { App } from "./App.tsx";
 import { createQueryClient } from "./api/query.ts";
+import { reloadOnce } from "./lib/reload.ts";
 import "./theme.css";
+
+// A file from an older build is gone: one reload fetches the new one. The photo outbox is in IndexedDB and is untouched.
+window.addEventListener("vite:preloadError", (e) => {
+  if (reloadOnce()) e.preventDefault();
+});
 
 const client = createQueryClient();
 

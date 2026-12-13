@@ -65,14 +65,17 @@ def clean(
     tags: list[Tag] | None,
     places: list[Flat] | None,
     photo_sent: bool,
+    also: str = "",
 ) -> dict:
     """What is left of the AI's answer: {"fields": {field: {value, reason, sure}}, "tags": [{id,
     name, new, sure}], "place": {id, reason} | None}. Text is cleaned and cut; a value the same as
     now, a maker or model that is nowhere in the item's text (unless the photo was sent), a tag
-    the item has, and any code that was not offered are dropped."""
+    the item has, and any code that was not offered are dropped. `also` is more text a maker or
+    model may come from (the person's own words in a chat)."""
     fields: dict[str, dict] = {}
     text = " ".join(
-        clean_text(str(item.get(k) or ""), 1000) for k in ("name", "description", "notes")
+        [clean_text(str(item.get(k) or ""), 1000) for k in ("name", "description", "notes")]
+        + [clean_text(also, 1000)]
     ).casefold()
     for field, key in FIELDS.items():
         said = getattr(result, field)

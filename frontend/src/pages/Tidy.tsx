@@ -69,6 +69,7 @@ export function Tidy({ admin = false }: { admin?: boolean }) {
             {past.data.map((t) => (
               <li key={t.id}>
                 <Link to={`/tidy/${t.id}`}>{day(t.created_at)} · {summary(t)}</Link>
+                {t.origin === "chat" && <span className="tag"> From chat</span>}
               </li>
             ))}
           </ul>

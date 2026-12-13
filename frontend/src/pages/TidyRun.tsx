@@ -43,6 +43,7 @@ function Card({
   item,
   fresh,
   index,
+  chat,
   ticks,
   off,
   onTicks,
@@ -55,6 +56,8 @@ function Card({
   /** Read from Homebox just now: the stored copy doesn't know what changed there. */
   fresh: TidyItem | undefined;
   index: number;
+  /** The tidy came from chat: its suggestions can't be asked for again. */
+  chat: boolean;
   ticks: Ticks;
   off: boolean;
   onTicks: (t: Ticks) => void;
@@ -160,7 +163,7 @@ function Card({
           <div className="row">
             <Button variant="primary" busy={busy} unavailable={off || nothing(ticks)} onClick={save}>Save ticked</Button>
             <Button busy={busy} unavailable={off} onClick={() => void act(() => api.dismissTidyItem(tid, item.id, item.revision))}>Not now</Button>
-            {changed(view) && <Button busy={busy} unavailable={off} onClick={() => void act(() => api.tidyAgain(tid, item.id, item.revision))}>Suggest again</Button>}
+            {!chat && changed(view) && <Button busy={busy} unavailable={off} onClick={() => void act(() => api.tidyAgain(tid, item.id, item.revision))}>Suggest again</Button>}
           </div>
         </>
       );
@@ -178,7 +181,7 @@ function Card({
         <p className="state">
           {WAITING[item.state] ?? (item.state === "undone" ? "Undone." : item.state === "dismissed" ? "Set aside for now." : item.state === "none" ? "Nothing to suggest." : item.state === "failed" ? "Couldn't be looked at." : item.state === "gone" ? "No longer in Homebox." : "")}
         </p>
-        {again && <div className="row"><Button busy={busy} unavailable={off} onClick={() => void act(() => api.tidyAgain(tid, item.id, item.revision))}>Suggest again</Button></div>}
+        {again && !chat && <div className="row"><Button busy={busy} unavailable={off} onClick={() => void act(() => api.tidyAgain(tid, item.id, item.revision))}>Suggest again</Button></div>}
       </>
     );
   };
@@ -315,6 +318,7 @@ export function TidyRun({ admin = false }: { admin?: boolean }) {
       <div className="page-head">
         <p><Link to="/tidy">Back to Tidy</Link></p>
         <h1>Tidy</h1>
+        {q.data?.origin === "chat" && <p><span className="tag">From chat</span></p>}
         <p className="lede">Tick what to keep, then save. Nothing is changed in Homebox until you do.</p>
         <p><WhatsSent /></p>
       </div>
@@ -333,7 +337,9 @@ export function TidyRun({ admin = false }: { admin?: boolean }) {
           </p>
           {ready.length > 0 && (
             <div className="tidy-bar">
-              <Button variant="primary" unavailable={off || fresh.size === 0} onClick={tickSure}>Tick all sure</Button>
+              {q.data.origin !== "chat" && (
+                <Button variant="primary" unavailable={off || fresh.size === 0} onClick={tickSure}>Tick all sure</Button>
+              )}
               <p role="status" aria-label="Ticked">{count} {count === 1 ? "item" : "items"} with something ticked{cleared && ` ${cleared}`}</p>
             </div>
           )}
@@ -345,6 +351,7 @@ export function TidyRun({ admin = false }: { admin?: boolean }) {
                 item={i}
                 fresh={fresh.get(i.id)}
                 index={n}
+                chat={q.data.origin === "chat"}
                 ticks={ticks[key(i)] ?? NONE}
                 off={off}
                 onTicks={(t) => setTicks((old) => ({ ...old, [key(i)]: t }))}

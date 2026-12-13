@@ -165,6 +165,13 @@ async def test_no_tags_sent_when_setting_off(hb):
     assert (await row(hb, item))["state"] == "none"
 
 
+async def test_items_own_tags_not_sent_when_setting_off(hb):
+    item = put(hb, "Cordless drill", description="", tags=[{"id": new_id(), "name": "secret-tag"}])
+    provider, _ = await world(hb, item, ai_send_tags=False)
+    await drain(hb)
+    assert "secret-tag" not in provider.sent[0][1].user
+
+
 async def test_places_sent_only_when_asked(hb):
     hb.fake.trees[hb.collection] = [hb.fake.place("Garage", [hb.fake.place("Shelf 2")])]
     a, b = put(hb, "Cordless drill"), put(hb, "Cordless saw")

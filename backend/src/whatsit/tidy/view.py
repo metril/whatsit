@@ -21,6 +21,12 @@ from whatsit.schemas import (
 NOT_FOUND = ApiError(404, "not_found", "Not found")
 STALE = ApiError(409, "stale", "This item changed. Reload and try again.")
 NOT_CHANGEABLE = ApiError(409, "not_changeable", "This item can't be changed now.")
+NOT_FOR_CHAT = ApiError(
+    422, "not_for_chat", "Suggestions from chat are ticked one at a time, never all at once."
+)
+NOT_AGAIN = ApiError(
+    422, "not_for_chat", "Suggestions from chat can't be asked again. Ask in the chat."
+)
 SHOWN_TIDIES = 20
 # result field -> where Homebox keeps it
 KEYS = {"name": "name", "description": "description", "manufacturer": "manufacturer",
@@ -126,6 +132,8 @@ async def _tidy(state: Any, tidy: Any, items: list[TidyItem]) -> Tidy:
         places=bool(tidy["places"]),
         created_at=tidy["created_at"],
         items=items,
+        origin=tidy["origin"],
+        chat_id=tidy["chat_id"],
     )
 
 
@@ -195,7 +203,9 @@ async def _touch(db: Any, tid: str) -> None:
 
 async def again(state: Any, user: User, tid: str, iid: str, revision: int) -> TidyItem:
     """Ask the AI afresh: what it said and what it saw are dropped and the item is queued."""
-    await _own_item(state.db, user, tid, iid)
+    tidy, _ = await _own_item(state.db, user, tid, iid)
+    if tidy["origin"] == "chat":
+        raise NOT_AGAIN  # the Tidier would replace what chat proposed with sure suggestions
     try:
         await _bump(
             state.db, iid, revision, ("ready", "none", "failed", "dismissed"),

@@ -1,23 +1,27 @@
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { ApiError } from "./api/client.ts";
 import { useMe } from "./api/query.ts";
+import { lazyPage } from "./lib/lazyPage.ts";
 import { person } from "./capture/person.ts";
 import { Shell } from "./components/Shell.tsx";
 import { Loading, Unreachable } from "./components/Screens.tsx";
-import { Connections } from "./pages/Connections.tsx";
-import { Find } from "./pages/Find.tsx";
-import { Documents } from "./pages/Documents.tsx";
-import { Receipt } from "./pages/Receipt.tsx";
-import { Tidy } from "./pages/Tidy.tsx";
-import { TidyRun } from "./pages/TidyRun.tsx";
-import { Labels } from "./pages/Labels.tsx";
-import { Home } from "./pages/Home.tsx";
-import { Settings } from "./pages/Settings.tsx";
-import { Sheet } from "./pages/Sheet.tsx";
 import { Setup } from "./pages/Setup.tsx";
 import { Shoot } from "./pages/Shoot.tsx";
 import type { ShootWho } from "./pages/Shoot.tsx";
 import { SignIn } from "./pages/SignIn.tsx";
+
+// Pages load when first opened; the shoot screen and sign-in stay in the main file so they work offline.
+const Connections = lazyPage(() => import("./pages/Connections.tsx"), "Connections");
+const Ask = lazyPage(() => import("./pages/Ask.tsx"), "Ask");
+const Find = lazyPage(() => import("./pages/Find.tsx"), "Find");
+const Documents = lazyPage(() => import("./pages/Documents.tsx"), "Documents");
+const Receipt = lazyPage(() => import("./pages/Receipt.tsx"), "Receipt");
+const Tidy = lazyPage(() => import("./pages/Tidy.tsx"), "Tidy");
+const TidyRun = lazyPage(() => import("./pages/TidyRun.tsx"), "TidyRun");
+const Labels = lazyPage(() => import("./pages/Labels.tsx"), "Labels");
+const Home = lazyPage(() => import("./pages/Home.tsx"), "Home");
+const Settings = lazyPage(() => import("./pages/Settings.tsx"), "Settings");
+const Sheet = lazyPage(() => import("./pages/Sheet.tsx"), "Sheet");
 
 export function App() {
   const me = useMe();
@@ -55,6 +59,7 @@ export function App() {
       <Route element={<Shell user={user} />}>
         <Route index element={<Home user={user} />} />
         <Route path="find" element={<Find admin={user.is_admin} />} />
+        <Route path="find/ask/:chatId?" element={<Ask admin={user.is_admin} />} />
         <Route path="sessions/:sessionId" element={<Sheet user={user} />} />
         <Route path="sessions/:sessionId/labels" element={<Labels />} />
         <Route path="documents" element={<Documents />} />

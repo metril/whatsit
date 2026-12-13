@@ -76,8 +76,9 @@ def tidy_prompt(item: dict, tags: list[Tag] | None, places: list[Flat] | None) -
         "manufacturer": clean_text(str(item.get("manufacturer") or ""), TEXT_CHARS["manufacturer"]),
         "model_number": clean_text(str(item.get("modelNumber") or ""), TEXT_CHARS["modelNumber"]),
         "notes": clean_text(str(item.get("notes") or ""), TEXT_CHARS["notes"]),
-        "tags": [n for n in own if n],
     }
+    if tags is not None:  # the person switched tags off for the AI: the item's own go nowhere
+        record["tags"] = [n for n in own if n]
     parts = ["The item, as quoted data: " + json.dumps(record, ensure_ascii=True)]
     if tags is None:
         parts.append("Tags: none. tags: always []. new_tags: always [].")

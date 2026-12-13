@@ -47,7 +47,8 @@ export const SENDS = [
   "Your photos, made smaller, with no camera or place details.",
   "The names of your Homebox tags, if you leave that switched on in Settings.",
   "The instructions for reading them.",
-  "Nothing else: no place names, collection name, names of people in Whatsit, Homebox ids or Homebox keys.",
+  "When you use Chat: your question and the last few messages; the collection's name; your place names, and your tag names if you leave that switched on; and the name, maker, model, quantity, tags, place and the start of the description and notes of each item it looks up.",
+  "Nothing else: no names of people in Whatsit, Homebox ids or Homebox keys.",
 ];
 
 export interface Call {

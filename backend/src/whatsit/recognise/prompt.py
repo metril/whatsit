@@ -52,11 +52,13 @@ SENDS = [
     "name, maker, model and serial of the items it might cover.",
     "When you use Find: that photo, made smaller, and the name, maker, model and description of "
     "the items it might be.",
-    "When you tidy items: each item's name, description, maker, model, notes and tag names; "
+    "When you tidy items: each item's name, description, maker, model, notes, and tag names if you leave that switched on; "
     "your place names only if you ask for places; its main photo, made smaller, only if you ask "
     "for photos.",
-    "Nothing else: no place names, collection name, names of people in Whatsit, Homebox ids "
-    "or Homebox keys.",
+    "When you use Chat: your question and the last few messages; the collection's name; your "
+    "place names, and your tag names if you leave that switched on; and the name, maker, model, "
+    "quantity, tags, place and the start of the description and notes of each item it looks up.",
+    "Nothing else: no names of people in Whatsit, Homebox ids or Homebox keys.",
 ]
 
 

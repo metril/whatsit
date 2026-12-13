@@ -17,6 +17,7 @@ from whatsit.tidy.schema import GONE
 from whatsit.tidy.view import (
     KEYS,
     NOT_CHANGEABLE,
+    NOT_FOR_CHAT,
     STALE,
     _empty,
     _own_item,
@@ -215,7 +216,9 @@ async def approve_sure(state: Any, user: User, tid: str) -> dict:
     """Tick all sure on every ready item of a tidy. Each item is its own save; one that can't be
     saved (changed, nothing sure) is left for a person."""
     db = state.db
-    await own_tidy(db, user, tid)
+    tidy = await own_tidy(db, user, tid)
+    if tidy["origin"] == "chat":
+        raise NOT_FOR_CHAT
     rows = await db.fetchall(
         "SELECT id, revision FROM tidy_items WHERE tidy_id = ? AND state = 'ready' "
         "ORDER BY position",

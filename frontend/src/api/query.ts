@@ -160,3 +160,12 @@ export const useTidy = (id: string) =>
     },
     refetchIntervalInBackground: false,
   });
+
+export const useChats = (collectionId: string | null) =>
+  useQuery({ queryKey: ["chats", collectionId], queryFn: () => api.chats(collectionId!), enabled: !!collectionId });
+export const useChat = (id: string | null) =>
+  useQuery({
+    queryKey: ["chat", id],
+    queryFn: () => api.chat(id!),
+    enabled: !!id,
+  });
