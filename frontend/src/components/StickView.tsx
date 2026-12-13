@@ -1,42 +1,32 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { pictureUrl } from "../api/client.ts";
-import type { Box, Label, Print } from "../api/types.ts";
+import { useEffect, useRef, useState } from "react";
+import type { Label, Photo, Print } from "../api/types.ts";
 import { Button } from "./Button.tsx";
+import { Dialog } from "./Dialog.tsx";
+import { Picture } from "./Frame.tsx";
 
 const SWIPE = 50;
 
-/** The item's crop of its photo, as on the sheet; the whole photo when there is no crop. */
-function cropped(crop: Box | null): CSSProperties {
-  if (!crop) return {};
-  const [x, y, w, h] = crop;
-  const pct = (n: number) => `${Math.max(0, Math.min(100, n * 100))}%`;
-  return { objectViewBox: `inset(${pct(y)} ${pct(1 - x - w)} ${pct(1 - y - h)} ${pct(x)})` } as CSSProperties;
-}
-
-function Shot({ label }: { label: Label }) {
-  const [failed, setFailed] = useState(false);
-  if (!label.photo_id || failed) return <p className="stick-name" aria-hidden="true">{label.name}</p>;
-  return <img className="stick-picture" style={cropped(label.crop)} src={pictureUrl(label.photo_id, "view")} alt={label.name} onError={() => setFailed(true)} />;
-}
+/** Labels only know their photo's id: the files are there unless they were removed after saving. */
+const photoOf = (l: Label): Photo => ({ id: l.photo_id ?? "", group_id: "", state: "ready", width: null, height: null, taken_at: "", taken_by: "", purged: l.photo_purged });
 
 /**
  * Full screen, one picture at a time, in the order of the last print: what to stick each label on.
- * Only labels that have printed are shown, so while a print runs the list grows.
+ * Only labels that have printed are shown, so while a print runs the list grows. A label that is no
+ * longer in the list (its item was undone) is left out.
  */
 export function StickView({ labels, print, onDone }: { labels: Label[]; print: Print | null; onDone: () => void }) {
   const byId = new Map(labels.map((l) => [l.id, l]));
   const printed = new Set(print?.printed_ids);
   const list = (print?.label_ids ?? []).filter((id) => printed.has(id)).flatMap((id) => byId.get(id) ?? []);
   const [at, setAt] = useState(0);
-  const i = Math.min(at, Math.max(0, list.length - 1));
   const n = list.length;
+  const i = Math.min(at, Math.max(0, n - 1));
   const go = (to: number) => setAt(Math.max(0, Math.min(n - 1, to)));
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e) => {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key === "ArrowRight") go(i + 1);
     else if (e.key === "ArrowLeft") go(i - 1);
-    else if (e.key === "Escape") onDone();
     else return;
     e.preventDefault();
   };
@@ -47,8 +37,9 @@ export function StickView({ labels, print, onDone }: { labels: Label[]; print: P
   }, []);
   const start = useRef<{ x: number; y: number } | null>(null);
   const label = list[i];
+  const said = label ? `Label ${i + 1} of ${n}: ${label.name}` : print?.state === "failed" ? "Nothing printed." : "Waiting for the first label to print.";
   return (
-    <div className="stick" role="dialog" aria-modal="true" aria-label="Stick the labels on">
+    <Dialog title={label?.name ?? "Stick the labels on"} onClose={onDone} full>
       <div
         className="stick-stage"
         data-testid="stick-stage"
@@ -64,21 +55,21 @@ export function StickView({ labels, print, onDone }: { labels: Label[]; print: P
       >
         {label ? (
           <figure className="stick-shot" key={label.id}>
-            <Shot label={label} />
-            <figcaption>
-              <h2>{label.name}</h2>
-              <p className="muted" role="status">Label {i + 1} of {n}</p>
-            </figcaption>
+            <div className="stick-slot">
+              {label.photo_id ? <Picture photo={photoOf(label)} size="view" alt={label.name} crop={label.crop} /> : <p className="stick-name" aria-hidden="true">{label.name}</p>}
+            </div>
+            <figcaption className="stick-count" aria-hidden="true">Label {i + 1} of {n}</figcaption>
           </figure>
         ) : (
-          <p className="lede" role="status">{print?.state === "failed" ? "Nothing printed." : "Waiting for the first label to print."}</p>
+          <p className="lede" aria-hidden="true">{said}</p>
         )}
+        <p className="sr-only" role="status">{said}</p>
       </div>
       <div className="stick-bar">
         <Button unavailable={i === 0} onClick={() => go(i - 1)}>Back</Button>
-        <Button variant="primary" unavailable={i >= n - 1} onClick={() => go(i + 1)}>Next</Button>
+        <Button variant="primary" data-autofocus unavailable={i >= n - 1} onClick={() => go(i + 1)}>Next</Button>
         <Button onClick={onDone}>Done</Button>
       </div>
-    </div>
+    </Dialog>
   );
 }

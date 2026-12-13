@@ -590,14 +590,17 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .print-bar .save-line { justify-content: center; }
 
 /* Stick view: one item at a time, full screen */
-.stick { position: fixed; inset: 0; z-index: 40; display: grid; grid-template-rows: 1fr auto; background: var(--film); color: var(--on-film); padding-bottom: env(safe-area-inset-bottom); }
-.stick-stage { display: grid; place-items: center; min-height: 0; padding: 16px; touch-action: pan-y; overflow: hidden; }
-.stick-shot { margin: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 14px; width: 100%; height: 100%; justify-items: center; min-height: 0; }
-.stick-picture { max-width: 100%; max-height: 100%; min-height: 0; object-fit: contain; border-radius: var(--radius); background: var(--film); }
-.stick-name { align-self: center; font-size: 2rem; font-weight: 700; text-align: center; overflow-wrap: anywhere; margin: 0; }
-.stick-shot figcaption { text-align: center; max-width: 100%; }
-.stick-shot h2 { margin: 0; font-size: 1.5rem; overflow-wrap: anywhere; }
-.stick-shot .muted, .stick .lede { color: var(--on-film); opacity: .8; margin: 0; }
+.picture-crop { position: relative; display: block; overflow: hidden; width: min(100cqw, 100cqh * var(--aspect)); aspect-ratio: var(--aspect); }
+.picture-crop img { position: absolute; max-width: none; }
+.scrim-full { padding: 0; place-items: stretch; background: var(--film); }
+.dialog-full { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; width: 100%; max-width: none; height: 100%; max-height: none; border-radius: 0; border: 0; background: var(--film); color: var(--on-film); padding: 12px 0 env(safe-area-inset-bottom); }
+.dialog-full h2 { margin: 0; padding: 0 16px; text-align: center; font-size: 1.5rem; overflow-wrap: anywhere; }
+.stick-stage { display: grid; place-items: center; min-height: 0; padding: 8px 16px; touch-action: pan-y; overflow: hidden; }
+.stick-slot { container-type: size; display: grid; place-items: center; width: 100%; height: 100%; min-height: 0; }
+.stick-slot .picture { width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; }
+.stick-slot .picture-note, .stick-name { font-size: 1.5rem; font-weight: 700; text-align: center; overflow-wrap: anywhere; margin: 0; }
+.stick-count, .stick-stage .lede { color: var(--on-film); opacity: .8; margin: 8px 0 0; text-align: center; }
+.stick-shot { margin: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; width: 100%; height: 100%; min-height: 0; }
 .stick-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 12px 16px 16px; }
 .stick-bar .btn { min-height: 64px; font-size: 1.25rem; }
 .stick-bar .btn:last-child { grid-column: 1 / -1; min-height: 48px; font-size: 1rem; }

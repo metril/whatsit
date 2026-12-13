@@ -46,7 +46,9 @@ def _needs_labelmaker(request: Request) -> None:
         raise LABELMAKER_OFF
 
 
-def label_view(row: LabelRow, draft: DraftRow, tape: Tape, users: dict[int, str]) -> Label:
+def label_view(
+    row: LabelRow, draft: DraftRow, tape: Tape, users: dict[int, str], purged: bool = False
+) -> Label:
     """What a person sees of a label. `stale` is a design made for another tape."""
     definition: dict[str, Any] = json.loads(row.definition) if row.definition else {}
     params = definition.get("params", {})
@@ -70,6 +72,7 @@ def label_view(row: LabelRow, draft: DraftRow, tape: Tape, users: dict[int, str]
         draft_id=row.draft_id,
         name=str(json.loads(draft.value).get("name", "")),
         photo_id=draft.photo_id,
+        photo_purged=purged,
         crop=crop_of(draft.box, draft.crop),
         state=row.state,  # type: ignore[arg-type]
         stale=stale,
@@ -109,7 +112,10 @@ async def _views(request: Request, rows: list[LabelRow]) -> list[Label]:
     for row in rows:
         draft = await find_draft(db, row.draft_id)
         if draft is not None:  # its photo was deleted: it leaves with the photo
-            out.append(label_view(row, draft, tape, users))
+            gone = draft.photo_id is not None and await db.fetchone(
+                "SELECT 1 FROM photos WHERE id = ? AND purged_at IS NOT NULL", (draft.photo_id,)
+            )
+            out.append(label_view(row, draft, tape, users, purged=bool(gone)))
     return out
 
 

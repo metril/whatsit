@@ -12,3 +12,15 @@ describe("a removed photo", () => {
     expect(screen.queryByRole("img")).toBeNull();
   });
 });
+
+describe("a cropped picture", () => {
+  it("scales and offsets the photo inside a clipped frame", () => {
+    const ok: Photo = { ...photo, purged: false, width: 4, height: 2 };
+    render(<Picture photo={ok} size="view" alt="Item" crop={[0.5, 0.5, 0.5, 0.5]} />);
+    const img = screen.getByRole("img");
+    expect(img.style.width).toBe("200%");
+    expect(img.style.left).toBe("-100%");
+    expect(img.style.top).toBe("-100%");
+    expect((img.parentElement as HTMLElement).style.getPropertyValue("--aspect")).toBe("2");
+  });
+});

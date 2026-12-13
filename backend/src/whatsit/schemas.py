@@ -648,6 +648,7 @@ class Label(BaseModel):
     draft_id: str
     name: str
     photo_id: str | None
+    photo_purged: bool = False
     crop: tuple[float, float, float, float] | None
     state: LabelState
     stale: bool

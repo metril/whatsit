@@ -8,6 +8,7 @@ export function label(n: number, over: Partial<Label> = {}): Label {
     draft_id: `d${n}`,
     name: `Item ${n}`,
     photo_id: null,
+    photo_purged: false,
     crop: null,
     state: "ready",
     stale: false,

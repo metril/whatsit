@@ -331,6 +331,8 @@ export interface Label {
   draft_id: string;
   name: string;
   photo_id: string | null;
+  /** The photo's files were deleted some days after saving. */
+  photo_purged: boolean;
   crop: [number, number, number, number] | null;
   state: LabelState;
   /** Made for another tape. */
