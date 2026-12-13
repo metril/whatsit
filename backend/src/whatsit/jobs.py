@@ -21,6 +21,8 @@ from whatsit.ai.client import finish
 from whatsit.codes import Code
 from whatsit.db import utcnow
 from whatsit.errors import ApiError
+from whatsit.labels.design import FAILURES as LABEL_FAILURES
+from whatsit.labels.design import UNSURE as LABEL_UNSURE
 from whatsit.labels.design import design
 from whatsit.recognise import Item, hints_for, read, tags_for
 from whatsit.recognise.correct import correct
@@ -642,7 +644,8 @@ class Jobs:
                 "AND j.attempts < ? "
                 "AND (j.run_after IS NULL OR j.run_after <= ?) "
                 f"AND (j.asked = 1 OR g.created_at >= ?){' AND j.asked = 1' if asked_only else ''} "
-                f"ORDER BY j.created_at {'DESC' if asked_only else ''}, "
+                "ORDER BY (j.kind = 'label'), "
+                f"j.created_at {'DESC' if asked_only else ''}, "
                 f"j.rowid {'DESC' if asked_only else ''} LIMIT 1",
                 (MAX_TRIES, stamp(now), stamp(now - YOUNG)),
             )
@@ -712,7 +715,11 @@ class Jobs:
         try:
             outcome, problem = await design(self._state, job)
         except AiError as exc:
-            await self._failed_call(job, exc, fp)
+            if exc.kind in FAILURES or exc.kind == "unsupported":
+                # text-only calls say nothing about reading photos: no count, no gate
+                await self._end(job["id"], "failed", LABEL_FAILURES.get(exc.kind, LABEL_UNSURE))
+            else:
+                await self._failed_call(job, exc, fp)
             return
         except Paused as stop:
             await self._paused(job, stop, fp)

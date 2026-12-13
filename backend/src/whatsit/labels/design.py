@@ -21,6 +21,11 @@ from whatsit.schemas import Tape, User
 if TYPE_CHECKING:
     from whatsit.jobs import Jobs
 
+FAILURES = {
+    "refusal": "AI declined to design this label. Try different words.",
+    "truncated": "AI couldn't finish this label. Try again.",
+}
+UNSURE = "AI couldn't design this label. Try again."
 UNREACHABLE = "Can't reach the label maker. Try again."
 NO_LABELMAKER = "Connect the label maker first."
 NO_HOMEBOX = "Connect Homebox first: labels link to it."
@@ -234,8 +239,10 @@ async def design(state, job: Any) -> tuple[str, str | None]:
     db = state.db
     label = await db.fetchone("SELECT * FROM labels WHERE draft_id = ?", (job["draft_id"],))
     found = await _facts(db, job["draft_id"])
-    if label is None or found is None or label["revision"] != job["draft_rev"]:
-        return "superseded", None  # undone, changed or gone
+    if label is None or found is None:
+        return "superseded", None  # undone or gone: its row went with it
+    if label["revision"] != job["draft_rev"]:
+        return "superseded", CHANGED  # a newer row or change: say so, never leave it designing
     facts, group_id = found
     setup = await _setup(state)
     if isinstance(setup, str):

@@ -7,7 +7,7 @@ import respx
 from fake_ai import label_reply
 from fake_homebox import FakeHomebox
 from fake_labelmaker import PNG, FakeLabelMaker
-from jobs_kit import SESSION, Fake, World
+from jobs_kit import SESSION, Fake, World, found
 
 from whatsit.ai.types import AiError
 from whatsit.errors import ApiError
@@ -372,3 +372,57 @@ def test_odd_asset_ids_are_stored_as_null(odd):
 
     assert asset_of({"assetId": odd}) is None
     assert asset_of({"assetId": "000-004"}) == "000-004"
+
+
+# -- fix round 1 ----------------------------------------------------------------------------------
+
+
+async def test_adjust_undo_save_again_never_sticks_in_designing(make):
+    w = await make(label_reply(), label_reply())
+    did = await saved(w)
+    first = await labels(w, did)
+    row = await label(w, did)
+    await adjust(w.db, w.jobs, first, row["revision"], "shorter", w.user)  # job queued, not run
+    await w.db.execute("DELETE FROM labels WHERE draft_id = ?", (did,))  # undone, saved again
+    await want_labels(w.db, w.jobs, SESSION, w.user)  # its own job is refused: one is live
+    await w.jobs.drain()
+    assert (await label(w, did))["state"] != "designing"
+    from whatsit.labels.design import CHANGED
+
+    assert (await label(w, did))["problem"] == CHANGED
+
+
+async def test_label_rejections_never_close_the_gate(make):
+    w = await make(AiError("rejected"))
+    dids = [await saved(w, f"Item {n}") for n in range(4)]
+    await want_labels(w.db, w.jobs, SESSION, w.user)
+    await w.jobs.drain()
+    for did in dids:
+        assert (await label(w, did))["state"] == "failed"
+    assert w.jobs.gate() is None
+    w.provider.plan = [[found()]]
+    gid = await w.shot()
+    w.clock.advance(7)
+    await w.jobs.drain()
+    assert (await w.drafts(gid))[0].state == "done"
+
+
+async def test_label_failures_use_label_wording(make):
+    w = await make(AiError("refusal"))
+    did = await saved(w)
+    await labels(w, did)
+    problem = (await label(w, did))["problem"]
+    assert "label" in problem and "photo" not in problem
+
+
+async def test_readings_run_before_queued_label_jobs(make):
+    w = await make([found()], label_reply())
+    w.provider.at_once = 1
+    for n in range(5):
+        await saved(w, f"Item {n}")
+    await want_labels(w.db, w.jobs, SESSION, w.user)  # five label jobs wait first
+    gid = await w.shot()  # a photo read comes after them
+    w.clock.advance(7)
+    await w.jobs.drain()
+    assert w.provider.images[0] == 1 and w.provider.images[1:] == [0] * 5
+    assert (await w.drafts(gid))[0].state == "done"
