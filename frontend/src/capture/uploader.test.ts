@@ -259,7 +259,8 @@ describe("uploader", () => {
     await o.keep(other);
     stop = fast().start(1);
     await vi.waitFor(() => expect(s.stored).toEqual([other.id]), { timeout: 3000 });
-    expect((await o.meta()).map((m) => m.id)).toEqual([stuck.id]);
+    // the server stores a photo before the phone has the receipt and clears its row, so wait for that too
+    await vi.waitFor(async () => expect((await o.meta()).map((m) => m.id)).toEqual([stuck.id]), { timeout: 3000 });
   });
 
   it("says so when the server answers badly, and not that it is sending", async () => {
