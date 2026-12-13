@@ -118,9 +118,10 @@ test("auto-save saves only sure items, undo removes one @phone", async ({ page, 
 
   await page.goto(`${env.url}/sessions/${shot.sid}`);
   await expect(page.getByRole("heading", { name: "Auto-saved (2)" })).toBeVisible();
+  const undoneId = /\/item\/([0-9a-f-]{36})$/.exec((await drafts(page, env, shot.sid)).find((d) => d.name === "Widget 3")!.homebox_url ?? "")![1];
   await page.getByRole("button", { name: "Undo Widget 3" }).click();
   await expect(page.getByText("Widget 3 was taken back out of Homebox.")).toBeVisible();
-  expect(hb.deleted).toHaveLength(1);
+  expect(hb.deleted).toEqual([undoneId]);
   expect(hb.items.map((i) => i.name).sort()).toEqual(["Widget 1", "Widget 2", "Widget 4"]);
   const back = (await drafts(page, env, shot.sid)).find((d) => d.name === "Widget 3")!;
   expect(back).toMatchObject({ state: "ready", auto: false });
@@ -153,7 +154,7 @@ async function snap(page: Page, info: TestInfo, name: string) {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect.soft(overflow, `sideways scroll on "${name}"`).toBe(0);
   const path = info.outputPath(`${info.project.name}-${name}.png`);
-  await page.screenshot({ path, fullPage: true });
+  await page.screenshot({ path, fullPage: !(await page.getByRole("dialog").count()) }); // a dialog is shown at the viewport, where its backdrop is
   await info.attach(`${info.project.name}-${name}`, { path, contentType: "image/png" });
 }
 
@@ -266,16 +267,27 @@ test("delete an item @contract", async ({ page, env, realHomebox: hb }) => {
 test("barcode lookup @contract", async ({ realHomebox: hb }) => {
   test.setTimeout(60_000);
   const who = hb.a;
-  const ask = (query: string) => fetch(`${hb.url}/api/v1/products/search-from-barcode${query}`, { headers: { authorization: `Bearer ${who.key}`, "x-tenant": who.collectionId } });
-  const unknown = await ask("?productEAN=0000000000000");
-  const text = await unknown.text();
-  test.info().annotations.push({ type: "barcode-lookup", description: JSON.stringify({ status: unknown.status, body: text.slice(0, 300) }) });
-  // 204 is "no match", not trouble; 200 is a list of rows (Homebox asks a public database, and this one knew the code).
-  expect([200, 204], `Homebox answered ${unknown.status}: ${text.slice(0, 200)}`).toContain(unknown.status);
-  if (unknown.status === 200) expect(Array.isArray(JSON.parse(text))).toBe(true);
-  else expect(text).toBe("");
+  const ask = (query: string) =>
+    fetch(`${hb.url}/api/v1/products/search-from-barcode${query}`, { headers: { authorization: `Bearer ${who.key}`, "x-tenant": who.collectionId }, signal: AbortSignal.timeout(15_000) });
+  // The name productEAN is what Homebox reads: without it, a validation error (not a crash).
   const without = await ask("");
-  expect(without.status).toBeGreaterThanOrEqual(400); // the name productEAN is what it reads: without it, it complains
+  expect(without.status).toBeGreaterThanOrEqual(400);
+  expect(without.status).toBeLessThan(500);
+  // Homebox asks public product databases, so the answer needs the network. The 204 "no match" handling is proven in backend/tests/test_codes.py.
+  let status: number;
+  let text = "";
+  try {
+    const found = await ask("?productEAN=2000000000008");
+    status = found.status;
+    text = await found.text();
+  } catch {
+    status = 0; // no answer in time
+  }
+  test.info().annotations.push({ type: "barcode-lookup", description: JSON.stringify({ status, body: text.slice(0, 200) }) });
+  test.skip(status === 0 || status >= 500, "Homebox's public product database could not be reached");
+  expect([200, 204], `Homebox answered ${status}: ${text.slice(0, 200)}`).toContain(status); // accepted: not the 4xx that no parameter got
+  if (status === 200) expect(Array.isArray(JSON.parse(text))).toBe(true);
+  else expect(text).toBe("");
 });
 
 test("asset link @contract", async ({ realHomebox: hb }) => {
@@ -291,6 +303,6 @@ test("asset link @contract", async ({ realHomebox: hb }) => {
   const found = await call("GET", `/assets/${formatted}`);
   expect(found.status, JSON.stringify(found.json).slice(0, 300)).toBe(200);
   expect(found.json.items.map((i: { id: string }) => i.id)).toContain(made.id); // a location is found by its asset number
-  // The web paths whatsit writes in links (and reads on labels): /item/{id} and /location/{id} are pages of Homebox.
-  for (const path of [`/location/${made.id}`, `/item/${made.id}`]) expect((await fetch(`${hb.url}${path}`)).status, path).toBe(200);
+  // The web paths: Homebox serves its app on any path, so a 200 here shows nothing about them; they come from Homebox's own label maker (/a/{asset}, /location/{id}, /item/{id}), not from this check.
+  expect((await fetch(`${hb.url}/a/${formatted}`)).status).toBe(200);
 });
