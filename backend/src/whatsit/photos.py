@@ -53,6 +53,7 @@ class NewPhoto:
     taken_at: str
     uploaded_by: int
     content_length: int | None = None
+    replaces: str | None = None  # a retake: this photo is removed once the new one is kept
 
 
 def _full(exc: BaseException) -> bool:
@@ -316,7 +317,7 @@ class PhotoStore:
                         await self._mend(row, part, orig)
                     return receipt, False
                 await self.thread(_install, part, orig)
-                await self._db.execute(
+                insert = (
                     "INSERT INTO photos (id, session_id, group_id, sha256, bytes, state, seq, "
                     "taken_at, uploaded_at, uploaded_by) "
                     "VALUES (?, ?, ?, ?, ?, 'stored', ?, ?, ?, ?)",
@@ -332,6 +333,19 @@ class PhotoStore:
                         row.uploaded_by,
                     ),
                 )
+                if row.replaces is None:
+                    await self._db.execute(*insert)
+                else:  # the old photo goes in the same commit, so a failure keeps it
+                    await self._db.execute_atomic(
+                        [
+                            insert,
+                            (
+                                "UPDATE photos SET deleted_at = ? WHERE id = ? AND group_id = ? "
+                                "AND deleted_at IS NULL",
+                                (utcnow(), row.replaces, row.group_id),
+                            ),
+                        ]
+                    )
                 return receipt, True
         except (OSError, sqlite3.OperationalError) as exc:
             if _full(exc):

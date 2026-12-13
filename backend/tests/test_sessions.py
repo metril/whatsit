@@ -263,6 +263,13 @@ CASES = {
     ("POST", "/api/v1/drafts/{did}/skip"): lambda i: dict(json={"revision": 1}),
     ("POST", "/api/v1/drafts/{did}/reopen"): lambda i: dict(json={"revision": 1}),
     ("POST", "/api/v1/drafts/{did}/correct"): lambda i: dict(json={"revision": 1, "words": "x"}),
+    ("POST", "/api/v1/sessions/{sid}/merge"): lambda i: dict(
+        json={
+            "keep": {"id": i["did"], "revision": 1},
+            "others": [{"id": i["did"], "revision": 1}],
+        }
+    ),
+    ("POST", "/api/v1/drafts/{did}/split"): lambda i: dict(json={"revision": 1}),
     ("GET", "/api/v1/sessions/{sid}/tags"): lambda i: {},
     ("POST", "/api/v1/sessions/{sid}/save"): lambda i: {},
     ("POST", "/api/v1/sessions/{sid}/approve-sure"): lambda i: {},

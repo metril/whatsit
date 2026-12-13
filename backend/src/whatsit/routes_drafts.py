@@ -7,8 +7,18 @@ from whatsit import drafts
 from whatsit.auth import CurrentUser
 from whatsit.errors import ApiError
 from whatsit.recognise.tags import tags_for
-from whatsit.schemas import CorrectIn, Draft, DraftEdit, ItemHit, RevisionIn, SureOut, Tag, TargetIn
-from whatsit.sessions import DraftRow, require_draft, require_session
+from whatsit.schemas import (
+    CorrectIn,
+    Draft,
+    DraftEdit,
+    ItemHit,
+    MergeIn,
+    RevisionIn,
+    SureOut,
+    Tag,
+    TargetIn,
+)
+from whatsit.sessions import NOT_FOUND, DraftRow, find_draft, require_draft, require_session
 
 router = APIRouter(prefix="/api/v1")
 
@@ -72,6 +82,30 @@ async def correct_draft(did: UUID, body: CorrectIn, request: Request, user: Curr
         body.words,
         user,
         homebox_url=_link(request),
+    )
+
+
+@router.post("/sessions/{sid}/merge")
+async def merge_drafts(sid: UUID, body: MergeIn, request: Request, user: CurrentUser) -> Draft:
+    """Fold drafts into the first one chosen. All or nothing."""
+    session = await require_session(request, sid, user)
+    db = request.app.state.db
+    found = []
+    for pick in (body.keep, *body.others):
+        draft = await find_draft(db, pick.id)
+        if draft is None or draft.session_id != session.id:
+            raise NOT_FOUND
+        found.append((draft, pick.revision))
+    return await drafts.merge(
+        db, request.app.state.jobs, *found[0], found[1:], homebox_url=_link(request)
+    )
+
+
+@router.post("/drafts/{did}/split", status_code=201)
+async def split_draft(did: UUID, body: RevisionIn, request: Request, user: CurrentUser) -> Draft:
+    draft = await require_draft(request, did, user)
+    return await drafts.split(
+        request.app.state.db, draft, body.revision, homebox_url=_link(request)
     )
 
 

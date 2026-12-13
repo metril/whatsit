@@ -2,6 +2,8 @@
 how far each group's reading has got."""
 
 import json
+import logging
+import sqlite3
 from typing import Any
 from uuid import uuid4
 
@@ -25,6 +27,7 @@ from whatsit.sessions import (
 )
 from whatsit.spending import stamp
 
+log = logging.getLogger(__name__)
 FIELDS = ("name", "description", "manufacturer", "model_number", "serial_number", "size", "notes")
 IDENTITY = ("name", "manufacturer", "model_number", "serial_number", "size")  # edit: check again
 __all__ = ["BLOCKERS", "is_sure"]  # the rule lives in sessions.py; the saver cannot reach this file
@@ -131,7 +134,7 @@ async def drafts_view(
     }
     draft_rows = await db.fetchall(
         "SELECT d.*, u.name AS approver FROM drafts d JOIN photo_groups g ON g.id = d.group_id "
-        "LEFT JOIN users u ON u.id = d.approved_by WHERE d.session_id = ? "
+        "LEFT JOIN users u ON u.id = d.approved_by WHERE d.session_id = ? AND d.state != 'merged' "
         "ORDER BY g.created_at, d.group_id, d.position, d.created_at, d.id",
         (session.id,),
     )
@@ -647,3 +650,178 @@ async def ask_correction(
         raise await _refusal(db, draft.id, revision)
     await jobs.queue_correction(draft.id, draft.group_id, revision, text, user.id)
     return await _fresh(db, draft.id, homebox_url)
+
+
+# -- merge and split ------------------------------------------------------------------------------
+
+
+def _lock_check(draft_id: str, revision: int, extra: str = "", params: tuple[Any, ...] = ()):
+    """A statement that breaks a NOT NULL rule, so the whole transaction is undone, unless the draft
+    is still as the person saw it, open, and not partly in Homebox."""
+    marks = ", ".join("?" for _ in OPEN)
+    return (
+        "UPDATE drafts SET revision = NULL WHERE id = ? AND NOT (revision = ? "
+        f"AND state IN ({marks}) AND {PARTLY} {extra})",
+        (draft_id, revision, *OPEN, *params),
+    )
+
+
+async def _why_not_merged(db: Database, picks: list[tuple[DraftRow, int]]) -> ApiError | None:
+    for draft, revision in picks:
+        row = await db.fetchone(
+            "SELECT state, revision FROM drafts WHERE id = ?",
+            (draft.id,),
+        )
+        if row is None:
+            return NOT_FOUND
+        if row["revision"] != revision:
+            return CHANGED
+        partly = await db.fetchone(
+            "SELECT 1 FROM save_steps WHERE draft_id = ? AND step = 'create' AND outcome = 'done'",
+            (draft.id,),
+        )
+        if row["state"] not in OPEN or partly is not None:
+            return ApiError(
+                409, "draft_locked", "Only items not yet saved to Homebox can be merged."
+            )
+    return None
+
+
+async def merge(
+    db: Database,
+    jobs,
+    keep: DraftRow,
+    keep_rev: int,
+    others: list[tuple[DraftRow, int]],
+    *,
+    homebox_url: str | None = None,
+) -> Draft:
+    """Fold `others` into `keep` in one transaction, or change nothing. `keep` keeps its values and
+    quantity and fills its empty fields from the others, first to last. Photos of the others'
+    groups, and every draft there, move to `keep`'s group. The others become `merged`."""
+    picks = [(keep, keep_rev), *others]
+    ids = [d.id for d, _ in picks]
+    if len(set(ids)) != len(ids):
+        raise ApiError(422, "bad_merge", "Pick each item once.")
+    if any(d.session_id != keep.session_id for d, _ in picks):
+        raise NOT_FOUND
+    for _ in range(3):  # the duplicate check writes `checks` without a new revision
+        now = await db.fetchall(
+            "SELECT id, value, checks, revision FROM drafts "
+            f"WHERE id IN ({', '.join('?' for _ in ids)})",
+            tuple(ids),
+        )
+        by_id = {r["id"]: r for r in now}
+        if len(by_id) != len(ids) or any(by_id[d.id]["revision"] != r for d, r in picks):
+            raise await _why_not_merged(db, picks) or CHANGED
+        value = json.loads(by_id[keep.id]["value"])
+        checks = json.loads(by_id[keep.id]["checks"])
+        for other, _ in others:
+            theirs = json.loads(by_id[other.id]["value"])
+            for name in (*FIELDS, "tags", "new_tags"):
+                if not value.get(name) and theirs.get(name):
+                    value[name] = theirs[name]
+                    if name == "size" and "size_unconfirmed" in json.loads(
+                        by_id[other.id]["checks"]
+                    ):
+                        checks = [*checks, "size_unconfirmed"]
+        if value.get("size"):
+            checks = [c for c in checks if c != "size_needed"]
+        checks = [c for c in dict.fromkeys(checks) if c != "unchecked"] + ["unchecked"]
+        stamped = utcnow()
+        far = [d.group_id for d, _ in others if d.group_id != keep.group_id]
+        far = list(dict.fromkeys(far))
+        statements: list[tuple[str, tuple[Any, ...]]] = [
+            _lock_check(keep.id, keep_rev, "AND checks = ?", (by_id[keep.id]["checks"],)),
+            *(_lock_check(d.id, r) for d, r in others),
+        ]
+        marks = ", ".join("?" for _ in far)
+        if far:
+            statements += [
+                (
+                    "UPDATE drafts SET group_id = ?, touched_at = COALESCE(touched_at, ?), "
+                    "position = position + (SELECT COALESCE(MAX(position) + 1, 0) FROM drafts "
+                    "WHERE group_id = ?), revision = revision + 1, "
+                    "state = CASE WHEN state = 'approved' THEN 'ready' ELSE state END, "
+                    "approved_by = CASE WHEN state = 'approved' THEN NULL ELSE approved_by END, "
+                    "approved_at = CASE WHEN state = 'approved' THEN NULL ELSE approved_at END, "
+                    "approved_how = CASE WHEN state = 'approved' THEN NULL ELSE approved_how END "
+                    f"WHERE group_id IN ({marks}) AND id != ?",
+                    (keep.group_id, stamped, keep.group_id, *far, keep.id),
+                ),
+                (
+                    f"UPDATE photos SET group_id = ? WHERE group_id IN ({marks})",
+                    (keep.group_id, *far),
+                ),
+            ]
+        statements += [
+            (
+                "UPDATE drafts SET state = 'merged', touched_at = ?, revision = revision + 1, "
+                "approved_by = NULL, approved_at = NULL, approved_how = NULL, problem = NULL "
+                f"WHERE id IN ({', '.join('?' for _ in others)})",
+                (stamped, *(d.id for d, _ in others)),
+            ),
+            (
+                "UPDATE drafts SET value = ?, checks = ?, checked_rev = NULL, state = 'ready', "
+                "approved_by = NULL, approved_at = NULL, approved_how = NULL, problem = NULL, "
+                "revision = revision + 1, touched_at = ? WHERE id = ?",
+                (json.dumps(value), json.dumps(checks), stamped, keep.id),
+            ),
+        ]
+        try:
+            await db.execute_atomic(statements)
+        except sqlite3.IntegrityError:
+            refusal = await _why_not_merged(db, picks)
+            if refusal is not None:
+                raise refusal from None
+            continue
+        for gid in (keep.group_id, *far):
+            try:
+                await jobs.touch(gid)
+            except Exception as exc:  # the groups are changed; a read looks again later
+                log.warning("could not queue a reading: %s", type(exc).__name__)
+        return await _fresh(db, keep.id, homebox_url)
+    raise CHANGED
+
+
+async def split(
+    db: Database, draft: DraftRow, revision: int, *, homebox_url: str | None = None
+) -> Draft:
+    """ "Split off one": a copy beside this draft, without its serial number and size, quantity 1.
+    A fastener must be given a size."""
+    value = json.loads(draft.value)
+    value |= {"serial_number": "", "size": "", "quantity": 1}
+    checks = ["unchecked"]
+    if "assortment" in draft.checks:
+        checks.append("assortment")
+    elif is_fastener(str(value.get("name", ""))):
+        checks.append("size_needed")
+    made, stamped = str(uuid4()), utcnow()
+    try:
+        await db.execute_atomic(
+            [
+                (
+                    "UPDATE drafts SET revision = NULL WHERE id = ? "
+                    "AND NOT (revision = ? AND state != 'merged')",
+                    (draft.id, revision),
+                ),
+                (
+                    "UPDATE drafts SET position = position + 1 WHERE group_id = ? AND position > "
+                    "(SELECT position FROM drafts WHERE id = ?)",
+                    (draft.group_id, draft.id),
+                ),
+                (
+                    "INSERT INTO drafts (id, session_id, group_id, job_id, position, ai_value, "
+                    "value, photo_id, box, crop, checks, touched_at, created_at) "
+                    "SELECT ?, session_id, group_id, NULL, position + 1, NULL, ?, photo_id, box, "
+                    "crop, ?, ?, ? FROM drafts WHERE id = ?",
+                    (made, json.dumps(value), json.dumps(checks), stamped, stamped, draft.id),
+                ),
+            ]
+        )
+    except sqlite3.IntegrityError:
+        row = await db.fetchone("SELECT state, revision FROM drafts WHERE id = ?", (draft.id,))
+        if row is None or row["state"] == "merged":
+            raise NOT_FOUND from None
+        raise CHANGED from None
+    return await _fresh(db, made, homebox_url)

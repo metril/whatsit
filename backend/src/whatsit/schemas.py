@@ -586,6 +586,22 @@ class CorrectIn(BaseModel):
     words: Annotated[str, Field(min_length=1, max_length=500)]
 
 
+class MergePick(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: Annotated[str, AfterValidator(uuid_text)]
+    revision: Annotated[int, Field(ge=1, le=2**31)]
+
+
+class MergeIn(BaseModel):
+    """The first draft chosen is kept; the others (1 to 9) are folded into it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    keep: MergePick
+    others: Annotated[list[MergePick], Field(min_length=1, max_length=9)]
+
+
 class RevisionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
