@@ -18,6 +18,8 @@ const PEOPLE: Record<string, { name: string; collection: { id: string; name: str
 export const TAG_NAME = "Fasteners";
 export const TAG_ID = "7a600000-0000-4000-8000-0000000000f1";
 const TAGS_AT_START = [{ id: TAG_ID, name: TAG_NAME }];
+/** How an item with nothing filled in shows its purchase and warranty fields. */
+const EMPTY_PURCHASE = { purchaseFrom: "", purchasePrice: 0, purchaseDate: "", warrantyExpires: "", warrantyDetails: "" };
 const LOCATION_TYPE = "11f49f50-6f77-456a-9688-b90c476d2d33";
 const ITEM_TYPE = "11f49f50-6f77-456a-9688-b90c476d2d34";
 
@@ -26,7 +28,9 @@ export interface Seen {
   path: string;
   tenant: string | null;
   /** A POST to /entities: a new place (a location type) or a new item; a POST to /tags is a tag. */
-  kind?: "place" | "item" | "tag";
+  kind?: "place" | "item" | "tag" | "link";
+  /** The JSON of a PUT or a link, as it was sent. */
+  body?: Record<string, any>;
 }
 
 /** An item as Homebox keeps it, with the pictures sent to it. */
@@ -41,9 +45,16 @@ export interface StubItem {
   serialNumber: string;
   notes: string;
   tagIds: string[];
+  purchaseFrom: string;
+  purchasePrice: number;
+  purchaseDate: string;
+  warrantyExpires: string;
+  warrantyDetails: string;
+  /** Set for items that show where they are as a `locationId`, which a PUT must send back. */
+  locationId?: string;
   /** Homebox gives every item made through its API the next number of its collection, like "000-001". */
   assetId?: string;
-  attachments: { id: string; title: string; primary: boolean; bytes: number }[];
+  attachments: { id: string; title: string; primary: boolean; bytes: number; type?: string; path?: string }[];
   /** How many PUTs it has had. */
   puts: number;
 }
@@ -179,6 +190,7 @@ export async function startHomebox(): Promise<HomeboxStub> {
         serialNumber: "",
         notes: "",
         tagIds: body.tagIds ?? [],
+        ...EMPTY_PURCHASE,
         assetId: assetFor(tenant),
         attachments: [],
         puts: 0,
@@ -206,11 +218,13 @@ export async function startHomebox(): Promise<HomeboxStub> {
     if (entityId && !entityId[2] && method === "PUT") {
       const item = items.find((i) => i.id === entityId[1]);
       const body = JSON.parse(await readBody(req)) as Partial<StubItem>;
+      entry.body = body;
       if (!item) return json(res, 404, { error: "Not Found" });
       if (body.parentId && !known(body.parentId)) return json(res, 404, { error: "Not Found" });
       // A PUT replaces the whole item, as Homebox does: what the body leaves out goes back to its default.
-      const defaults = { name: "", description: "", quantity: 1, parentId: "", manufacturer: "", modelNumber: "", serialNumber: "", notes: "", tagIds: [] as string[] };
+      const defaults = { name: "", description: "", quantity: 1, parentId: "", manufacturer: "", modelNumber: "", serialNumber: "", notes: "", tagIds: [] as string[], ...EMPTY_PURCHASE };
       for (const [k, fallback] of Object.entries(defaults)) Object.assign(item, { [k]: (body as Record<string, unknown>)[k] ?? fallback });
+      if (item.locationId !== undefined) item.locationId = body.locationId ?? "";
       item.puts += 1;
       return json(res, 200, shown(item));
     }
@@ -221,6 +235,17 @@ export async function startHomebox(): Promise<HomeboxStub> {
       api.deleted.push(entityId[1]);
       res.statusCode = 204;
       return void res.end();
+    }
+    const external = /^\/api\/v1\/entities\/([0-9a-f-]{36})\/attachments\/external$/.exec(url.pathname);
+    if (external && method === "POST") {
+      entry.kind = "link";
+      const body = JSON.parse(await readBody(req)) as { source_type?: string; external_id?: string; title?: string; attachment_type?: string };
+      entry.body = body;
+      const item = items.find((i) => i.id === external[1]);
+      if (!item) return json(res, 404, { error: "Not Found" });
+      if (body.source_type !== "link" || !body.external_id || !body.title) return json(res, 422, { error: "bad link" });
+      item.attachments.push({ id: randomUUID(), title: body.title, primary: false, bytes: 0, type: body.attachment_type ?? "attachment", path: body.external_id });
+      return json(res, 201, shown(item));
     }
     if (entityId?.[2] && method === "POST") {
       const item = items.find((i) => i.id === entityId[1]);
@@ -256,12 +281,18 @@ export async function startHomebox(): Promise<HomeboxStub> {
       modelNumber: i.modelNumber,
       serialNumber: i.serialNumber,
       notes: i.notes,
+      purchaseFrom: i.purchaseFrom,
+      purchasePrice: i.purchasePrice,
+      purchaseDate: i.purchaseDate,
+      warrantyExpires: i.warrantyExpires,
+      warrantyDetails: i.warrantyDetails,
+      ...(i.locationId !== undefined ? { locationId: i.locationId } : {}),
       assetId: i.assetId ?? "",
       parent: where,
       location: where,
       entityType: { id: ITEM_TYPE, isLocation: false },
       tags: i.tagIds.map((id) => ({ id, name: tags.find((t) => t.id === id)?.name ?? "" })),
-      attachments: i.attachments.map((a) => ({ id: a.id, title: a.title, primary: a.primary, type: "photo", mimeType: "image/jpeg" })),
+      attachments: i.attachments.map((a) => ({ id: a.id, title: a.title, primary: a.primary, type: a.type ?? "photo", mimeType: a.path ? "link/url" : "image/jpeg", ...(a.path ? { path: a.path } : {}) })),
       fields: [],
       archived: false,
     };
@@ -279,7 +310,7 @@ export async function startHomebox(): Promise<HomeboxStub> {
     barcodes: [],
     seed: (item) => {
       const made: StubItem = {
-        description: "", quantity: 1, manufacturer: "", modelNumber: "", serialNumber: "", notes: "", tagIds: [],
+        description: "", quantity: 1, manufacturer: "", modelNumber: "", serialNumber: "", notes: "", tagIds: [], ...EMPTY_PURCHASE,
         ...item,
         id: randomUUID(),
         attachments: (item.attachments ?? []).map((a) => ({ id: randomUUID(), ...a, bytes: 0 })),

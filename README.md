@@ -142,6 +142,25 @@ you press **Print**; labels print in the order shot, and **Stick them on** then 
 photo, cropped to it, in that order. A QR code on 12 mm tape is drawn very small and the label maker
 warns it may not scan reliably: use wider tape for labels with a QR code.
 
+**Documents.** Under Connections, once Paperless is connected, choose a collection and the Paperless
+tags or types that mark the documents you want matched. **Matching is off until you choose some.**
+Only documents with a tag or type you chose are read, and only those go to the AI provider. Every
+15 minutes (or when you press **Check now** on Documents) whatsit looks for new or changed ones with
+your own Paperless token, so each person sees only what their token may see; nobody sees anyone
+else's matches. AI is sent the document's title, date, sender and text (the first 12,000
+characters) and, for the items it might cover, each item's name, maker, model and serial number.
+It is never sent a Paperless or Homebox id or any key, and the document's words are treated as
+information, never as instructions. Code, not AI, picks which items are offered. The token's
+account needs permission in Paperless to view documents, tags, document types and correspondents
+and to view UI settings (without that last one Paperless refuses the connection); names it may not
+view just don't appear. AI then matches each line of a receipt to an item or to none. Open a
+document to change a match, then press **Approve receipt**: only then does anything reach Homebox.
+Each matched item gets a link to the document in Paperless, and its **empty** purchase date,
+purchase from, price, warranty end and warranty details are filled in. A field that already has a
+value is left alone unless you tick **Replace** beside it. Unmatched lines are ignored. Pressing
+Approve again, or Try again after Homebox was away, never makes a second link. Pausing AI pauses
+matching only.
+
 **Auto-save and undo.** **Auto-save** on the sheet asks first, then saves sure items by themselves,
 under your Homebox key, as they are read. Only items read after you switch it on and that nobody has
 touched are saved; the rest wait for you. The sheet lists them under **Auto-saved**, each with
@@ -201,8 +220,10 @@ The container runs as user 1000 and works with a read-only root filesystem
 - End to end (`e2e/`): build the image with `docker build -f docker/Dockerfile -t whatsit:e2e .`,
   then `npm ci && npx playwright install chromium webkit && npx playwright test`. The tests
   start the image and stub Homebox, Paperless and OIDC servers on free local ports. Some
-  tests also start a real Homebox (pinned in `e2e/stubs/realHomebox.ts`; they are tagged
-  `@contract`) and need Docker; without Docker they are skipped on your machine and fail in CI.
+  tests also start a real Homebox (pinned in `e2e/stubs/realHomebox.ts`), a real Paperless-ngx
+  with its Redis (pinned in `e2e/stubs/realPaperless.ts`; each test gets its own containers and
+  network, and starting Paperless takes about 40 seconds) or both; they are tagged `@contract`
+  and need Docker. Without Docker they are skipped on your machine and fail in CI.
 - Release scripts: `.github/scripts/test-version.sh`
 
 Releases are automatic: a conventional commit message (`feat:`, `fix:`, `feat!:`) on
