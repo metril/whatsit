@@ -13,6 +13,7 @@ import { Film } from "../components/Film.tsx";
 import { FindTabs } from "../components/FindTabs.tsx";
 import { Notice } from "../components/Notice.tsx";
 import { Problem } from "../components/Problem.tsx";
+import { spoken } from "../lib/spoken.ts";
 import { useChosenCollection } from "../lib/useChosenCollection.ts";
 import { useOnline } from "../lib/useOnline.ts";
 
@@ -29,7 +30,9 @@ export function Ask({ admin = false }: { admin?: boolean }) {
   const status = useAiStatus();
   const online = useOnline();
   const chat = useChat(chatId);
-  const chats = useChats(chosen?.id ?? null);
+  // An open chat belongs to its own collection, whatever was chosen last.
+  const active = (chatId && chat.data && list?.find((c) => c.id === chat.data.collection_id)) || chosen;
+  const chats = useChats(active?.id ?? null);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState<{ message: string; full?: boolean } | null>(null);
@@ -45,7 +48,7 @@ export function Ask({ admin = false }: { admin?: boolean }) {
   const pause = status.data?.paused ?? null;
   const held = !!pause && LASTING.has(pause.reason);
   const gone = chat.error instanceof ApiError && chat.error.status === 404;
-  const blocked = !online || held || !chosen || gone;
+  const blocked = !online || held || !active || gone;
   const trimmed = text.trim();
   const messages = chat.data?.messages ?? [];
 
@@ -70,7 +73,7 @@ export function Ask({ admin = false }: { admin?: boolean }) {
     try {
       let id = chatId;
       if (!id) {
-        const made = await api.startChat(chosen!.id);
+        const made = await api.startChat(active!.id);
         id = made.id;
         client.setQueryData<Chat>(["chat", id], made);
         void navigate(`/find/ask/${id}`, { replace: true });
@@ -85,7 +88,8 @@ export function Ask({ admin = false }: { admin?: boolean }) {
       void client.invalidateQueries({ queryKey: ["chats"] });
       request.current = null;
       setText("");
-      setSaid(answer.text);
+      setSaid(""); // cleared first so an identical answer is announced again
+      setTimeout(() => setSaid(spoken(answer)), 100);
       setFocusId(answer.id);
     } catch (e) {
       if (e instanceof ApiError && e.code === "ai_paused") void status.refetch();
@@ -140,8 +144,8 @@ export function Ask({ admin = false }: { admin?: boolean }) {
       {list && list.length > 1 && (
         <div className="field find-collection">
           <label htmlFor="ask-collection">Collection</label>
-          <select id="ask-collection" value={chosen?.id ?? ""} disabled={!!chatId || sending} onChange={(e) => choose(e.target.value)}>
-            {!chosen && <option value="">Choose a collection</option>}
+          <select id="ask-collection" value={active?.id ?? ""} disabled={!!chatId || sending} onChange={(e) => choose(e.target.value)}>
+            {!active && <option value="">Choose a collection</option>}
             {list.map((c) => (
               <option key={c.id} value={c.id}>{c.name}</option>
             ))}
@@ -171,7 +175,7 @@ export function Ask({ admin = false }: { admin?: boolean }) {
           </div>
         </aside>
 
-        <Film small frame="Ask" label={chosen?.name}>
+        <Film small frame="Ask" label={active?.name}>
           {gone ? (
             <div className="ask-empty">
               <p>This chat isn&apos;t here any more.</p>
@@ -187,7 +191,7 @@ export function Ask({ admin = false }: { admin?: boolean }) {
                   <ul className="ask-examples">
                     {EXAMPLES.map((x) => (
                       <li key={x}>
-                        <button type="button" className="btn" onClick={() => { setText(x); box.current?.focus(); }}>{x}</button>
+                        <Button unavailable={sending} onClick={() => { setText(x); box.current?.focus(); }}>{x}</Button>
                       </li>
                     ))}
                   </ul>

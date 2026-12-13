@@ -116,8 +116,29 @@ describe("the Ask tab", () => {
     expect(sends).toHaveLength(2);
     expect(sends[0].request_id).toBe(sends[1].request_id);
     expect(f.calls.filter((c) => c.path === "start")).toHaveLength(1);
-    expect(screen.getByRole("status", { name: "Latest answer" })).toHaveTextContent("It is on Shelf A.");
+    await waitFor(() => expect(screen.getByRole("status", { name: "Latest answer" })).toHaveTextContent("It is on Shelf A."));
     expect(box).toHaveValue("");
+  });
+
+  it("the live region never speaks cite markers", async () => {
+    const f = fakeChat();
+    const raw = answerMsg({ text: "The [i1] is on Shelf A. Also [i9].", parts: [{ text: "The " }, { item: "i1" }, { text: " is on Shelf A. Also " }, { item: "i9" }, { text: "." }], cited: [cited] });
+    f.replies = [raw];
+    const user = userEvent.setup();
+    renderApp("/find/ask");
+    await user.type(await screen.findByRole("textbox", { name: "Your question" }), "Where?{Enter}");
+    await waitFor(() => expect(screen.getByRole("status", { name: "Latest answer" })).toHaveTextContent("The Hot glue gun is on Shelf A. Also ."));
+    expect(screen.getByRole("status", { name: "Latest answer" }).textContent).not.toContain("[i");
+  });
+
+  it("the collection shown is the chat's own, and examples wait while sending", async () => {
+    const b = fakeBackend();
+    b.collections = [{ id: "c0000000-0000-4000-8000-000000000001", name: "Home" }, { id: "c0000000-0000-4000-8000-000000000002", name: "Shed" }];
+    const f = fakeChat();
+    f.chat.collection_id = "c0000000-0000-4000-8000-000000000002";
+    localStorage.setItem("whatsit.findCollection", "c0000000-0000-4000-8000-000000000001");
+    renderApp(`/find/ask/${CHAT}`);
+    expect(await screen.findByLabelText("Collection")).toHaveValue("c0000000-0000-4000-8000-000000000002");
   });
 
   it("failed send keeps the text", async () => {

@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { api, ApiError } from "../api/client.ts";
 import { useReceipts, useTidies } from "../api/query.ts";
@@ -115,7 +115,9 @@ export function Shell({ user }: { user: User }) {
           </div>
         )}
         <OutboxBar me={user.id} />
-        <Outlet />
+        <Suspense fallback={<div className="page"><div className="skeleton" role="status" aria-label="Loading"><div className="bar lg" /><div className="bar" /></div></div>}>
+          <Outlet />
+        </Suspense>
       </main>
       {warn && (
         <Dialog title="Sign out?" onClose={() => setWarn(false)}>

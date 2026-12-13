@@ -1,24 +1,27 @@
+import { lazy } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { ApiError } from "./api/client.ts";
 import { useMe } from "./api/query.ts";
 import { person } from "./capture/person.ts";
 import { Shell } from "./components/Shell.tsx";
 import { Loading, Unreachable } from "./components/Screens.tsx";
-import { Connections } from "./pages/Connections.tsx";
-import { Ask } from "./pages/Ask.tsx";
-import { Find } from "./pages/Find.tsx";
-import { Documents } from "./pages/Documents.tsx";
-import { Receipt } from "./pages/Receipt.tsx";
-import { Tidy } from "./pages/Tidy.tsx";
-import { TidyRun } from "./pages/TidyRun.tsx";
-import { Labels } from "./pages/Labels.tsx";
-import { Home } from "./pages/Home.tsx";
-import { Settings } from "./pages/Settings.tsx";
-import { Sheet } from "./pages/Sheet.tsx";
 import { Setup } from "./pages/Setup.tsx";
 import { Shoot } from "./pages/Shoot.tsx";
 import type { ShootWho } from "./pages/Shoot.tsx";
 import { SignIn } from "./pages/SignIn.tsx";
+
+// Pages load when first opened; the shoot screen and sign-in stay in the main file so they work offline.
+const Connections = lazy(() => import("./pages/Connections.tsx").then((m) => ({ default: m.Connections })));
+const Ask = lazy(() => import("./pages/Ask.tsx").then((m) => ({ default: m.Ask })));
+const Find = lazy(() => import("./pages/Find.tsx").then((m) => ({ default: m.Find })));
+const Documents = lazy(() => import("./pages/Documents.tsx").then((m) => ({ default: m.Documents })));
+const Receipt = lazy(() => import("./pages/Receipt.tsx").then((m) => ({ default: m.Receipt })));
+const Tidy = lazy(() => import("./pages/Tidy.tsx").then((m) => ({ default: m.Tidy })));
+const TidyRun = lazy(() => import("./pages/TidyRun.tsx").then((m) => ({ default: m.TidyRun })));
+const Labels = lazy(() => import("./pages/Labels.tsx").then((m) => ({ default: m.Labels })));
+const Home = lazy(() => import("./pages/Home.tsx").then((m) => ({ default: m.Home })));
+const Settings = lazy(() => import("./pages/Settings.tsx").then((m) => ({ default: m.Settings })));
+const Sheet = lazy(() => import("./pages/Sheet.tsx").then((m) => ({ default: m.Sheet })));
 
 export function App() {
   const me = useMe();

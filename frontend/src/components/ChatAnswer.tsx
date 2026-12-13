@@ -39,7 +39,7 @@ export function ChatAnswer({ message, chatId }: { message: ChatMessage; chatId: 
   const known = new Map(message.cited.map((c) => [c.id, c]));
   return (
     <li className="ask-msg ask-answer">
-      <h3 id={`ans-${message.id}`} tabIndex={-1} className="ask-head">Answer</h3>
+      <h2 id={`ans-${message.id}`} tabIndex={-1} className="ask-head">Answer</h2>
       <p className="ask-text">
         {message.parts.map((p, n) => {
           if (p.text) return <span key={n}>{p.text}</span>;
