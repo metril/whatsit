@@ -224,11 +224,11 @@ export function PromptEditor({ view, onBack }: { view: PromptView; onBack: () =>
           <div className="prompt-compare">
             <div>
               <p className="field-label">Yours</p>
-              <pre className="prompt-fixed">{view.text}</pre>
+              <pre className="prompt-fixed" tabIndex={0} aria-label="Your text">{view.text}</pre>
             </div>
             <div>
               <p className="field-label">New default</p>
-              <pre className="prompt-fixed">{view.default_text}</pre>
+              <pre className="prompt-fixed" tabIndex={0} aria-label="New default text">{view.default_text}</pre>
             </div>
           </div>
           <div className="dialog-actions">

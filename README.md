@@ -199,6 +199,19 @@ a suggestion you review like Tidy's, with nothing ticked and no **Tick all sure*
 writes, and **Undo** puts it back. It needs a connection and is held while AI is off or its monthly limit
 is reached.
 
+**Prompts and field rules.** Under Settings, admins can change the words that tell the AI what
+to do for each task (reading a photo, correcting a reading, labels, documents, Find, Tidy and
+Chat). Only admins can see or change them. What the AI must always follow is fixed: it is shown
+under each prompt, sent after your words, and nothing an admin writes can change it, the answer
+format, or the rule that nothing reaches Homebox without approval. Every save, reset and restore
+is kept in **History**. If an update improves a default you have changed, a notice offers to
+compare it, use it, or keep yours. **Try it** runs your draft and the current words on one
+example you give and shows them side by side. It saves nothing, and it spends: it calls the AI
+twice and counts toward the monthly limit. **Field rules** add a rule per built-in field, and
+name up to 10 of your own Homebox custom fields the AI may fill. Those show on each item's
+review, are added to Homebox as text only where the item has no field of that name, and never
+change the value of one it already has.
+
 **Auto-save and undo.** **Auto-save** on the sheet asks first, then saves sure items by themselves,
 under your Homebox key, as they are read. Only items read after you switch it on and that nobody has
 touched are saved; the rest wait for you. The sheet lists them under **Auto-saved**, each with
