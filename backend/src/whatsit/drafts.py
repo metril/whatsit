@@ -63,6 +63,7 @@ def draft_of(row: Any, homebox_url: str | None = None, *, correcting: bool = Fal
         quantity=int(value.get("quantity", 1)),
         tags=[Tag(**t) for t in value.get("tags", [])],
         new_tags=[str(n) for n in value.get("new_tags", [])],
+        custom={str(k): str(v) for k, v in (value.get("custom") or {}).items()},
         photo_id=row["photo_id"],
         box=box,
         checks=json.loads(row["checks"]),
@@ -309,18 +310,21 @@ async def edit(
     *,
     tags: list[Tag] | None = None,
     homebox_url: str | None = None,
+    custom: dict[str, str] | None = None,
 ) -> Draft:
     """The duplicate check writes `checks` and `duplicates` without a new revision, so a change
     that lost to it is made again from what it left, as long as the revision is still the one the
     person saw."""
     for _ in range(3):
         try:
-            return await _edit(db, draft, change, user, tags=tags, homebox_url=homebox_url)
+            return await _edit(
+                db, draft, change, user, tags=tags, homebox_url=homebox_url, custom=custom
+            )
         except ApiError as exc:
             row = await db.fetchone("SELECT revision FROM drafts WHERE id = ?", (draft.id,))
             if exc.code != "draft_changed" or row is None or row["revision"] != change.revision:
                 raise
-    return await _edit(db, draft, change, user, tags=tags, homebox_url=homebox_url)
+    return await _edit(db, draft, change, user, tags=tags, homebox_url=homebox_url, custom=custom)
 
 
 async def _edit(
@@ -331,8 +335,10 @@ async def _edit(
     *,
     tags: list[Tag] | None = None,
     homebox_url: str | None = None,
+    custom: dict[str, str] | None = None,
 ) -> Draft:
-    """`tags` are already checked against the collection. `ai_value` is never touched."""
+    """`tags` are already checked against the collection, `custom` against the configured names.
+    `ai_value` is never touched."""
     given = change.model_fields_set
     value = json.loads(draft.value)
     before = dict(value)
@@ -343,6 +349,8 @@ async def _edit(
         value["quantity"] = change.quantity
     if tags is not None:
         value["tags"] = [{"id": t.id, "name": t.name} for t in tags]
+    if custom is not None:
+        value["custom"] = {k: v for k, v in custom.items() if v}
     # Read now, and written back only if still so: the check may have written since `draft`.
     now = await db.fetchone(
         "SELECT checks, duplicates, dismissed FROM drafts WHERE id = ?", (draft.id,)

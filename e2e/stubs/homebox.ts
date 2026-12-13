@@ -60,6 +60,8 @@ export interface StubItem {
   /** Homebox gives every item made through its API the next number of its collection, like "000-001". */
   assetId?: string;
   attachments: { id: string; title: string; primary: boolean; bytes: number; type?: string; path?: string }[];
+  /** Custom fields, as Homebox keeps them: a PUT replaces the list, and a field without an id is given one. */
+  fields?: { id: string; name: string; type: string; textValue: string }[];
   /** How many PUTs it has had. */
   puts: number;
   /** An archived item stays out of ordinary searches, as in Homebox. */
@@ -238,6 +240,7 @@ export async function startHomebox(): Promise<HomeboxStub> {
       const defaults = { name: "", description: "", quantity: 1, parentId: "", manufacturer: "", modelNumber: "", serialNumber: "", notes: "", tagIds: [] as string[], ...EMPTY_PURCHASE };
       for (const [k, fallback] of Object.entries(defaults)) Object.assign(item, { [k]: (body as Record<string, unknown>)[k] ?? fallback });
       if (item.locationId !== undefined) item.locationId = body.locationId ?? "";
+      item.fields = ((body as { fields?: { id?: string; name: string; type?: string; textValue?: string }[] }).fields ?? []).map((f) => ({ id: f.id ?? randomUUID(), name: f.name, type: f.type ?? "text", textValue: f.textValue ?? "" }));
       item.puts += 1;
       return json(res, 200, shown(item));
     }
@@ -318,7 +321,7 @@ export async function startHomebox(): Promise<HomeboxStub> {
       entityType: { id: ITEM_TYPE, isLocation: false },
       tags: i.tagIds.map((id) => ({ id, name: tags.find((t) => t.id === id)?.name ?? "" })),
       attachments: i.attachments.map((a) => ({ id: a.id, title: a.title, primary: a.primary, type: a.type ?? "photo", mimeType: a.path ? "link/url" : "image/jpeg", ...(a.path ? { path: a.path } : {}) })),
-      fields: [],
+      fields: i.fields ?? [],
       archived: i.archived ?? false,
     };
   };

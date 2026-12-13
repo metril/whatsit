@@ -5,6 +5,7 @@ no id, no place name, no key."""
 import json
 
 from whatsit.ai.types import Prompt
+from whatsit.compose import compose
 from whatsit.find.schema import Look
 from whatsit.find.shortlist import Suspect
 from whatsit.recognise.rules import clean_text
@@ -37,11 +38,12 @@ Never say where an item is kept. Don't describe people.\
 DESCRIPTION_CHARS = 200
 
 
-def look_prompt() -> Prompt:
-    return Prompt(system=f"{LOOK_TASK}\n\n{RULES}", user="Describe the thing in the photo.")
+def look_prompt(text: str | None = None) -> Prompt:
+    system = compose(LOOK_TASK if text is None else text, RULES)
+    return Prompt(system=system, user="Describe the thing in the photo.")
 
 
-def rank_prompt(look: Look, suspects: list[Suspect]) -> Prompt:
+def rank_prompt(look: Look, suspects: list[Suspect], text: str | None = None) -> Prompt:
     """What the photo showed and the shortlist go as quoted data. Never a place or an id."""
     seen = {
         "name": clean_text(look.name, 80),
@@ -63,4 +65,4 @@ def rank_prompt(look: Look, suspects: list[Suspect]) -> Prompt:
         f"What the photo showed, as quoted data: {json.dumps(seen, ensure_ascii=True)}\n"
         f"The items it might be, as quoted data: {json.dumps(items, ensure_ascii=True)}"
     )
-    return Prompt(system=f"{RANK_TASK}\n\n{RULES}", user=user)
+    return Prompt(system=compose(RANK_TASK if text is None else text, RULES), user=user)

@@ -29,6 +29,7 @@ export function emptySettings(): Settings {
       compat_url: null,
       compat_key: no,
       },
+    field_rules: { fields: {}, custom: [] },
   };
 }
 
@@ -46,7 +47,7 @@ export function configuredSettings(): Settings {
 export const SENDS = [
   "Your photos, made smaller, with no camera or place details.",
   "The names of your Homebox tags, if you leave that switched on in Settings.",
-  "The instructions for reading them.",
+  "The instructions for reading them, with any changes an admin has made to them in Settings, and the admin's field rules.",
   "When you use Chat: your question and the last few messages; the collection's name; your place names, and your tag names if you leave that switched on; and the name, maker, model, quantity, tags, place and the start of the description and notes of each item it looks up.",
   "Nothing else: no names of people in Whatsit, Homebox ids or Homebox keys.",
 ];
@@ -222,6 +223,8 @@ export function fakeBackend(init: Partial<Pick<Backend, "me" | "settings" | "con
       }
       return HttpResponse.json(structuredClone(b.prices));
     }),
+    http.get(`${base}/custom-fields`, () => HttpResponse.json(b.settings.field_rules.custom.map((c) => ({ name: c.name, type: "text" })))),
+    http.get(`${base}/settings/prompts`, () => HttpResponse.json([])), // fakePrompts() replaces this
     http.get(`${base}/settings/usage`, () => HttpResponse.json(structuredClone(b.usage))),
     http.post(`${base}/settings/test/:service`, async ({ request, params }) => {
       await rec(request, `/settings/test/${String(params.service)}`);

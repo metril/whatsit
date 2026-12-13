@@ -1,6 +1,6 @@
 """What the AI is asked to return, and what the app keeps of it."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
@@ -24,6 +24,13 @@ def _all_required(schema: dict) -> None:
     schema["required"] = list(schema["properties"])
 
 
+class CustomValue(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str
+    value: str
+
+
 class Found(BaseModel):
     model_config = ConfigDict(extra="forbid", json_schema_extra=_all_required)
 
@@ -40,6 +47,7 @@ class Found(BaseModel):
     assortment: bool
     tags: list[str]
     new_tags: list[str] = Field(default_factory=list)
+    custom: list[CustomValue] = Field(default_factory=list)
     notes: str
     sure: bool
     photo: int
@@ -69,3 +77,4 @@ class Item:
     photo_id: str | None
     box: Box | None
     checks: list[str]
+    custom: dict[str, str] = field(default_factory=dict)  # Homebox custom field name -> value

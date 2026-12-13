@@ -7,8 +7,9 @@ import json
 from dataclasses import dataclass
 
 from whatsit.ai.types import Prompt
+from whatsit.compose import compose, rules_block
 from whatsit.recognise.rules import clean_text
-from whatsit.schemas import Place, Tag
+from whatsit.schemas import FieldRules, Place, Tag
 from whatsit.tidy.schema import MAX_PLACES
 
 TASK = """\
@@ -30,6 +31,8 @@ Tags and places must be one of the codes listed, written exactly. Never invent a
 A value that is the same as the record now is not a suggestion: use null. A wrong suggestion is worse than none.
 Don't describe people.\
 """
+
+TIDY_FIELDS = ("name", "description", "manufacturer", "model_number", "notes", "tags")
 
 TEXT_CHARS = {
     "name": 255,
@@ -62,7 +65,13 @@ def codes(tags: list[Tag]) -> dict[str, Tag]:
     return {f"t{n}": tag for n, tag in enumerate(tags, 1)}
 
 
-def tidy_prompt(item: dict, tags: list[Tag] | None, places: list[Flat] | None) -> Prompt:
+def tidy_prompt(
+    item: dict,
+    tags: list[Tag] | None,
+    places: list[Flat] | None,
+    text: str | None = None,
+    rules: FieldRules | None = None,
+) -> Prompt:
     """The text. `tags` None means no list is sent (so no new names either); `places` None means
     places were not asked for."""
     own = [
@@ -92,4 +101,7 @@ def tidy_prompt(item: dict, tags: list[Tag] | None, places: list[Flat] | None) -
     else:
         listed = {p.ref: " > ".join(p.path) for p in places}
         parts.append("Places, as JSON: " + json.dumps(listed, ensure_ascii=True))
-    return Prompt(system=f"{TASK}\n\n{RULES}", user="\n".join(parts))
+    head = TASK if text is None else text
+    if rules is not None and (block := rules_block(rules, TIDY_FIELDS)):
+        head = f"{head}\n\n{block}"
+    return Prompt(system=compose(head, RULES), user="\n".join(parts))

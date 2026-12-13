@@ -1,13 +1,14 @@
-"""The words sent to the AI for a label. RULES never change."""
+"""The words sent to the AI for a label. TASK is the editable default; RULES never change."""
 
 import json
 
 from whatsit.ai.types import Prompt
+from whatsit.compose import compose
 from whatsit.labels.schema import LabelFacts, LabelKind
 from whatsit.schemas import Tape
 
 TASK = """\
-You design one small label for a thing in a home inventory. Pick the kind and the short text that a person reads at a glance on {tape} mm tape.
+You design one small label for a thing in a home inventory. Pick the kind and the short text that a person reads at a glance.
 - kind: one of the kinds offered below.
 - name: what it is, short, under 60 characters.
 - line: one short extra line (size, model or use), or "".
@@ -15,6 +16,8 @@ You design one small label for a thing in a home inventory. Pick the kind and th
 - show_qr: true when the label should carry a QR code, if its kind has one.
 - bold: true for text labels that must stand out.\
 """
+
+TAPE = "The label is for {tape} mm tape."  # filled in code, in the fixed part only
 
 RULES = """\
 These rules always apply.
@@ -34,6 +37,7 @@ def label_prompt(
     tape: Tape,
     words: str | None,
     problem: str | None,
+    text: str | None = None,
 ) -> Prompt:
     """Facts go as quoted data. No id and no place name is sent."""
     thing = {
@@ -55,5 +59,6 @@ def label_prompt(
             "The last design was turned down. The label maker's words, as quoted data: "
             f"{json.dumps(_clip(problem))}"
         )
-    system = f"{TASK.format(tape=f'{tape.width_mm:g}')}\n\n{RULES}"
+    fixed = f"{TAPE.format(tape=f'{tape.width_mm:g}')}\n{RULES}"  # code's own text, not the admin's
+    system = compose(TASK if text is None else text, fixed)
     return Prompt(system=system, user="\n".join(parts))

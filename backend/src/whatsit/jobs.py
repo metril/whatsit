@@ -83,6 +83,7 @@ def value_of(item: Item) -> str:
             "tags": [{"id": t.id, "name": t.name} for t in item.tags],
             "new_tags": item.new_tags,
             "notes": item.notes,
+            **({"custom": item.custom} if item.custom else {}),
         }
     )
 

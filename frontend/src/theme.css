@@ -754,3 +754,29 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .ask-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .ask-bar .muted { margin-right: auto; }
 .ask-problem { display: grid; gap: 8px; justify-items: start; }
+
+/* Prompts and field rules */
+.plain { list-style: none; margin: 0; padding: 0; display: grid; }
+.prompt-list { border-top: 2px solid var(--film); }
+.prompt-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding-block: 12px; border-bottom: 1px solid var(--line); }
+.prompt-title { font-weight: 650; overflow-wrap: anywhere; }
+.prompt-state { color: var(--muted); font-size: .9375rem; display: inline-flex; align-items: center; gap: 8px; grid-column: 1; }
+.prompt-row > .btn { grid-column: 2; grid-row: 1 / span 2; }
+.prompt-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); display: inline-block; }
+.prompt-editor { display: grid; gap: 20px; }
+.prompt-editor h4, .prompt-editor h5 { margin: 0; font-size: 1.0625rem; font-weight: 650; }
+.prompt-editor h3:focus, .prompt-editor h5:focus, .section h3:focus { outline: 3px solid var(--ink); outline-offset: 4px; }
+.prompt-text, .prompt-fixed { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: .9375rem; line-height: 1.45; }
+.field textarea.prompt-text { resize: none; overflow: hidden; min-height: 8rem; }
+.prompt-fixed { margin: 0; padding: 12px 14px; background: var(--field); border: 1px solid var(--line); border-radius: var(--radius); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 20rem; overflow: auto; }
+.prompt-compare, .try-sides { display: grid; gap: 16px; }
+@media (min-width: 700px) { .prompt-compare, .try-sides { grid-template-columns: 1fr 1fr; align-items: start; } }
+.try-side { display: grid; gap: 10px; padding: 14px; border: 2px solid var(--film); border-radius: var(--radius); background: var(--panel); }
+.try-rows { margin: 0; display: grid; gap: 10px; }
+.try-row { display: grid; gap: 2px; padding-left: 10px; border-left: 3px solid transparent; }
+.try-row[data-changed] { border-left-color: var(--accent); }
+.try-row dt { font-weight: 650; font-size: .9375rem; }
+.try-row dd { margin: 0; overflow-wrap: anywhere; }
+.try-mark { color: var(--accent); font-weight: 700; font-size: .875rem; }
+.custom-rule { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-left: 4px solid var(--film); border-radius: var(--radius); }
+.custom-rule > .btn { justify-self: start; }

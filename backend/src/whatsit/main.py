@@ -22,6 +22,7 @@ from whatsit import (
     routes_drafts,
     routes_find,
     routes_labels,
+    routes_prompts,
     routes_scan,
     routes_sessions,
     routes_settings,
@@ -38,6 +39,7 @@ from whatsit.jobs import Jobs
 from whatsit.memberships import Memberships
 from whatsit.photos import PhotoStore
 from whatsit.pictures import PictureWorker
+from whatsit.prompts import PromptStore
 from whatsit.saving import Saver
 from whatsit.secretbox import SecretBox
 from whatsit.session import SessionMiddleware
@@ -143,6 +145,7 @@ def _include_routers(app: FastAPI, extra: Sequence[APIRouter]) -> None:
     """The one place feature routers are added; it must run before the catch-alls below."""
     app.include_router(auth.router)
     app.include_router(routes_settings.router)
+    app.include_router(routes_prompts.router)
     app.include_router(routes_connections.router)
     app.include_router(routes_collections.router)
     app.include_router(routes_sessions.router)
@@ -179,7 +182,9 @@ def create_app(
             app.state.photos = PhotoStore(db, data_dir / "photos")
             app.state.pictures = PictureWorker(db, app.state.photos)
             app.state.spending = Spending(db, app.state.settings)
-            app.state.ai = Ai(app.state.spending, app.state.settings)
+            prompts = await PromptStore.load(db)
+            app.state.prompts = prompts
+            app.state.ai = Ai(app.state.spending, app.state.settings, prompts=prompts)
             app.state.jobs = Jobs(app.state)
             app.state.checker = Checker(app.state)
             app.state.saver = Saver(app.state)
@@ -223,6 +228,7 @@ def create_app(
     app.state.oidc_tests = {}
     app.state.activation_lock = asyncio.Lock()
     app.state.finding = set()  # people with a find under way: one at a time
+    app.state.trying = set()  # admins with a try of a prompt under way: one at a time
     app.state.chatting = set()  # people with a chat question under way: one at a time
     app.add_middleware(SessionMiddleware)
     install_error_handlers(app)

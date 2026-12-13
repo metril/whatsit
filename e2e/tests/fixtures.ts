@@ -24,6 +24,8 @@ const docker = (...args: string[]) => run("docker", args, { maxBuffer: 16 * 1024
 
 // Which image is under test. Not an app setting: it only tells this harness what to run.
 const IMAGE = process.env.E2E_IMAGE ?? "whatsit:e2e";
+// E2E_SHOTS (read in prompts.spec.ts) is likewise test-only: a folder outside the repo where the
+// screenshots are copied too. They are always attached to the report as well.
 
 export interface Env {
   url: string;
@@ -38,6 +40,8 @@ export interface Env {
   logs: () => Promise<string>;
   setupCode: () => Promise<string>;
   restart: (afterStop?: () => void) => Promise<void>;
+  /** Runs one write on the app's database, for a state the screens can't make: a prompt saved under an older default. Restart the app after, as it reads prompts once. */
+  sql: (statement: string, ...args: string[]) => Promise<void>;
   /** The save steps of a draft as the app's database holds them, for a failure report. */
   saveSteps: (draftId: string) => Promise<string>;
   /** A QR code with this text as a JPEG, drawn inside the app's container with the library it reads codes with. */
@@ -166,6 +170,10 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox; realLa
           const match = /Setup code: (\S+)/.exec(await logs());
           if (!match) throw new Error("no setup code in the container log");
           return match[1];
+        },
+        sql: async (statement, ...args) => {
+          const code = "import sqlite3,sys;c=sqlite3.connect('/data/whatsit.db');c.execute(sys.argv[1],sys.argv[2:]);c.commit()";
+          await docker("exec", name, "python", "-I", "-c", code, statement, ...args);
         },
         saveSteps: async (draftId) => {
           const code = "import sqlite3,sys,json;c=sqlite3.connect('file:/data/whatsit.db?mode=ro',uri=True);print(json.dumps([dict(zip(['step','homebox_id','marker','outcome','attempts'],r)) for r in c.execute('select step,homebox_id,marker,outcome,attempts from save_steps where draft_id=? order by step',(sys.argv[1],))]))";

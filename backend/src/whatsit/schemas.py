@@ -89,6 +89,85 @@ class Tape(BaseModel):
     family: Literal["tze", "hse_2_1", "hse_3_1"] = "tze"
 
 
+BUILT_IN = (
+    "name", "description", "manufacturer", "model_number", "serial_number", "size", "quantity",
+    "notes", "tags",
+)  # fmt: skip
+BuiltIn = Literal[
+    "name", "description", "manufacturer", "model_number", "serial_number", "size", "quantity",
+    "notes", "tags",
+]  # fmt: skip
+MAX_CUSTOM = 10
+RULE_CHARS = 300
+
+
+def _one_line(value: str) -> str:
+    """Admin text for a prompt: no control or invisible characters, one space between words."""
+    kept = [
+        " " if ch.isspace() else ch
+        for ch in value
+        if unicodedata.category(ch) not in ("Cc", "Cf") or ch.isspace()
+    ]
+    return " ".join("".join(kept).split())
+
+
+def _rule_text(value: str) -> str:
+    from whatsit.compose import mentions_fence
+
+    _encodable(value)
+    text = _one_line(value)
+    if len(text) > RULE_CHARS:
+        raise ValueError(f"must be at most {RULE_CHARS} characters")
+    if mentions_fence(text):
+        raise ValueError("must not contain the fixed sentence of the prompt")
+    return text
+
+
+RuleText = Annotated[str, AfterValidator(_rule_text)]
+
+
+class CustomRule(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    name: str
+    rule: RuleText = ""
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        text = _rule_text(value)
+        if not text or len(text) > 100:
+            raise ValueError("must be 1 to 100 characters")
+        return text
+
+
+class CustomField(BaseModel):
+    name: str
+    type: Literal["text"] = "text"  # the only kind whatsit writes
+
+
+class FieldRules(BaseModel):
+    """What the admin says about each field, and the Homebox custom fields the AI may fill."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    fields: dict[BuiltIn, RuleText] = Field(default_factory=dict)
+    custom: list[CustomRule] = Field(default_factory=list, max_length=MAX_CUSTOM)
+
+    @field_validator("fields")
+    @classmethod
+    def _fields(cls, value: dict[str, str]) -> dict[str, str]:
+        return {k: v for k, v in value.items() if v}
+
+    @field_validator("custom")
+    @classmethod
+    def _custom(cls, value: list[CustomRule]) -> list[CustomRule]:
+        names = [r.name.casefold() for r in value]
+        if len(set(names)) != len(names):
+            raise ValueError("names must differ, ignoring capital letters")
+        return value
+
+
 class SettingsIn(BaseModel):
     """What the settings API may change. null clears; unknown keys are rejected."""
 
@@ -112,6 +191,7 @@ class SettingsIn(BaseModel):
     ollama_url: str | None = None
     compat_url: str | None = None
     compat_key: Secret = None
+    field_rules: FieldRules | None = None
 
     @field_validator(
         "public_url", "homebox_url", "paperless_url", "labelmaker_url", "ollama_url", "compat_url"
@@ -278,6 +358,7 @@ class Settings(BaseModel):
     label_tape: Tape
     photo_keep_days: int
     ai: AiOut
+    field_rules: FieldRules
 
 
 class Conn(BaseModel):
@@ -494,6 +575,7 @@ class Draft(BaseModel):
     tags: list[Tag]
     new_tags: list[str]
     notes: str
+    custom: dict[str, str]
     photo_id: str | None
     box: tuple[float, float, float, float] | None
     checks: list[Check]
@@ -599,6 +681,7 @@ class DraftEdit(BaseModel):
     size_action: Literal["confirm", "no_size"] | None = None
     new_tags: list[NewTag] = Field(default_factory=list, max_length=10)
     dup_action: Literal["different"] | None = None
+    custom: dict[Name255, Short255] | None = Field(default=None, max_length=MAX_CUSTOM)
 
 
 class CorrectIn(BaseModel):
@@ -867,3 +950,55 @@ class ChatSummary(BaseModel):
     title: str
     count: int
     touched_at: str
+
+
+PromptName = Literal[
+    "recognise", "correct", "label", "match", "find_look", "find_rank", "tidy", "chat"
+]
+TryInput = Literal["photo", "photo_words", "photo_collection", "document", "item", "question"]
+
+
+class PromptView(BaseModel):
+    name: PromptName
+    title: str
+    text: str  # what is sent now: the saved text, or the default
+    default_text: str
+    fixed: str  # always sent last; shown, never editable
+    edited: bool
+    version: int
+    default_improved: bool  # edited, and the built-in default has changed since
+    try_input: TryInput
+
+
+class PromptVersionOut(BaseModel):
+    id: int
+    text: str
+    note: Literal["edited", "restored", "reset", "kept"]
+    saved_by: str | None  # the display name and nothing else
+    saved_at: str
+
+
+class PromptIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    text: str
+    version: int
+
+
+class VersionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    version: int
+
+
+class TryRow(BaseModel):
+    label: str
+    value: str
+
+
+class TryRows(BaseModel):
+    rows: list[TryRow]
+    error: str | None  # why this side has no rows; the other side may still have them
+
+
+class TryOut(BaseModel):
+    current: TryRows
+    draft: TryRows

@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { api, ApiError } from "../api/client.ts";
-import { putDraft, useSessionTags } from "../api/query.ts";
+import { putDraft, useCustomFields, useSessionTags } from "../api/query.ts";
 import type { Box, Draft, DraftEdit, ItemHit, Photo } from "../api/types.ts";
 import { useDrafts as useTouched } from "../lib/drafts.ts";
 import { Button } from "./Button.tsx";
@@ -25,6 +25,7 @@ interface Touched extends Partial<Record<Text, string>> {
   new_tags?: string[];
   crop?: Box | null;
   photo_id?: string;
+  custom?: Record<string, string>;
 }
 const TEXT: Text[] = ["name", "description", "manufacturer", "model_number", "serial_number", "size", "notes"];
 const CROP_WAIT_MS = 350; // arrow keys come quickly: one change is sent when they stop
@@ -77,6 +78,7 @@ export function DraftEditor({
 }) {
   const client = useQueryClient();
   const tags = useSessionTags(sessionId, true);
+  const fields = useCustomFields();
   const { draft: touched, set, settle } = useTouched<Touched>();
   const latest = useRef({ touched, draft });
   const revision = useRef(draft.revision);
@@ -172,14 +174,21 @@ export function DraftEditor({
       if (all.new_tags && !same(all.new_tags, now.new_tags)) body.new_tags = all.new_tags;
       if ("crop" in all && !same(all.crop, now.crop)) body.crop = all.crop ?? null;
       if (all.photo_id && all.photo_id !== now.photo_id) body.photo_id = all.photo_id;
+      if (all.custom) {
+        const merged = Object.fromEntries(Object.entries({ ...now.custom, ...all.custom }).filter(([, v]) => v.trim() !== ""));
+        if (!same(merged, now.custom ?? {})) body.custom = merged;
+      }
       if (Object.keys(body).length === 0) {
         settle(all);
         return true;
       }
       try {
-        took(await api.editDraft(now.id, { revision: revision.current, ...body }));
+        const made = await api.editDraft(now.id, { revision: revision.current, ...body });
+        took(made);
         settle(all);
-        setNote(null);
+        // A field the admin has since removed is left out by the server: say so.
+        const left = body.custom && Object.keys(body.custom).some((k) => !(k in (made.custom ?? {})));
+        setNote(left ? "A custom field that was removed in Settings was left out." : null);
         setProblem(null);
         return true;
       } catch (e) {
@@ -324,6 +333,9 @@ export function DraftEditor({
     <Area label={label} value={value(k)} readOnly={locked} maxLength={max} onChange={(e) => set(k, e.target.value)} onBlur={after} />
   );
   const state = draft.state;
+  const configured = fields.data?.map((c) => c.name) ?? [];
+  const customNames = [...configured, ...Object.keys(draft.custom ?? {}).filter((k) => !configured.includes(k))];
+  const customHint = draft.target_id ? "Not saved when you add to an item that already exists." : "Added only if the item has no field of this name.";
   return (
     <article ref={root} className="draft-editor" data-state={state} data-stale={stale || undefined} aria-label={`Details: ${draft.name || "unnamed item"}`}>
       <div className="de-photo" role="group" aria-label="Photo and size">
@@ -361,6 +373,23 @@ export function DraftEditor({
         {text("serial_number", "Serial number", { maxLength: 255 })}
         {area("description", "Description", 1000)}
         {area("notes", "Notes", 1000)}
+        {customNames.length > 0 && (
+          <div className="stack-s" role="group" aria-label="Custom fields">
+            {customNames.map((n) => (
+              <Field
+                key={n}
+                label={n}
+                value={touched.custom?.[n] ?? draft.custom?.[n] ?? ""}
+                readOnly={locked}
+                maxLength={255}
+                autoComplete="off"
+                hint={customHint}
+                onChange={(e) => set("custom", { ...touched.custom, [n]: e.target.value })}
+                onBlur={after}
+              />
+            ))}
+          </div>
+        )}
         <TagPicker
           chosen={draft.tags}
           all={tags.data}

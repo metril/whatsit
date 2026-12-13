@@ -28,8 +28,14 @@ def clean_text(text: str, limit: int) -> str:
     return re.sub(r"\s+", " ", "".join(out)).strip()[:limit].strip()
 
 
-def clean_found(f: Found, known: dict[str, Tag] | None = None) -> Item | None:
-    """None when the item has no name. Picture and box are set by the caller."""
+CUSTOM_CHARS = 255
+
+
+def clean_found(
+    f: Found, known: dict[str, Tag] | None = None, custom: dict[str, str] | None = None
+) -> Item | None:
+    """None when the item has no name. Picture and box are set by the caller. `custom` maps the
+    codes that were asked for to Homebox field names; any other code is dropped."""
     text = {k: clean_text(getattr(f, k), n) for k, n in LIMITS.items()}
     if not text["name"]:
         return None
@@ -69,6 +75,12 @@ def clean_found(f: Found, known: dict[str, Tag] | None = None) -> Item | None:
                 new_tags.append(word)
     if new_tags:
         checks.append("new_tag")
+    filled: dict[str, str] = {}
+    for got in f.custom if custom else []:
+        field_name = custom.get(got.code.strip())
+        value = clean_text(got.value, CUSTOM_CHARS)
+        if field_name is not None and value and field_name not in filled:
+            filled[field_name] = value
     return Item(
         name=name,
         description=sizes.strip_sizes(text["description"], size, fastener),
@@ -83,6 +95,7 @@ def clean_found(f: Found, known: dict[str, Tag] | None = None) -> Item | None:
         photo_id=None,
         box=None,
         checks=checks,
+        custom=filled,
     )
 
 

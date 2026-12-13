@@ -50,6 +50,7 @@ async def test_settings_default_shape(admin):
                "anthropic_key": {"set": False}, "openai_key": {"set": False},
                "gemini_key": {"set": False}, "ollama_url": None, "compat_url": None,
                "compat_key": {"set": False}},
+        "field_rules": {"fields": {}, "custom": []},
     }  # fmt: skip
 
 

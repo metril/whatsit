@@ -26,6 +26,7 @@ from whatsit.ai.client import MAX_OUTPUT, MAX_OUTPUT_AFTER_CUT, Ai, bound
 from whatsit.ai.prices import lookup
 from whatsit.db import Database
 from whatsit.pictures import make_pictures
+from whatsit.prompts import PromptStore
 from whatsit.recognise import read_pairs
 from whatsit.recognise.prompt import build, label
 from whatsit.recognise.schema import Item, Recognised
@@ -197,13 +198,15 @@ def dollars(value: int | None) -> str:
     return "price unknown" if value is None else f"${value / 1e6:.4f}"
 
 
-def most_it_can_cost(provider: Provider, loaded: dict[str, Loaded], prices: dict) -> int | None:
+def most_it_can_cost(
+    provider: Provider, loaded: dict[str, Loaded], prices: dict, text: str | None = None
+) -> int | None:
     """The most one pass over the photos can cost: each group's input twice (one retry) and the
     output room of both calls. None when the model has no price."""
     rate = lookup(provider.name, provider.model, prices)
     if rate is None:
         return None
-    prompt, _ = build([])
+    prompt, _ = build([], text=text)  # the saved words: what the run really sends
     spec = Recognised.model_json_schema()
     total = 0
     for item in loaded.values():
@@ -448,9 +451,11 @@ async def run(
 async def _run_checked(db, store, groups, answers, photos, out, models, yes, ask, say) -> int:
     values = store.get()
     providers = choose_providers(values, models)
+    prompts = await PromptStore.load(db)
+    words = prompts.text("recognise")
     with tempfile.TemporaryDirectory() as work:
         loaded = await asyncio.to_thread(load_views, groups, Path(work))
-        costs = [await asyncio.to_thread(most_it_can_cost, p, loaded, values.ai_prices)
+        costs = [await asyncio.to_thread(most_it_can_cost, p, loaded, values.ai_prices, words)
                  for p in providers]  # fmt: skip
     say(f"{sum(len(g.files) for g in groups)} photos in {len(groups)} groups will be sent to:")
     for provider, cost in zip(providers, costs, strict=True):
@@ -466,8 +471,12 @@ async def _run_checked(db, store, groups, answers, photos, out, models, yes, ask
         raise SystemExit(f"Could not create {out}. {WRITABLE}") from None
     row = await db.fetchone("SELECT COALESCE(MAX(id), 0) AS m FROM ai_usage")
     spending = Spending(db, store)
+    prompts = await PromptStore.load(db)
     all_runs = await asyncio.gather(
-        *(run_model(Ai(spending, store, provider_for=lambda _v, p=p: p), loaded) for p in providers)
+        *(
+            run_model(Ai(spending, store, provider_for=lambda _v, p=p: p, prompts=prompts), loaded)
+            for p in providers
+        )
     )
     paid = await spent(db, row["m"])
     files = {g.name: len(g.files) for g in groups}

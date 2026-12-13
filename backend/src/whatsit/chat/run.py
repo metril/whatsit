@@ -103,6 +103,34 @@ def _clean(
     return Answer(text=text, cites=cites, proposal=proposal)
 
 
+async def _opening(state: Any, reads: Reads, question: str):
+    """What the first call needs: the provider, the question, the ledger, places, tags and the
+    free first search."""
+    provider = state.ai.provider()  # raises Paused when AI is off, before anything is read
+    question = clean_text(question, MAX_TEXT)
+    ledger = Ledger()
+    places, tags = reads.place_list(ledger), reads.tag_list(ledger)
+    seen: list[dict] = []
+    if len(question) >= SEARCH_MIN:
+        rows = await reads.seed(ledger, question)
+        seen.append(
+            {"read": "search", "for": question[:SEARCH_MAX], "items": reads.offer(ledger, rows)}
+        )
+    return provider, question, ledger, places, tags, seen
+
+
+async def first_step(
+    state: Any, user: User, reads: Reads, question: str, collection: str, text: str
+) -> Step:
+    """Only the first call of `ask`, with `text` as the editable words. Reads only; nothing kept."""
+    provider, question, ledger, places, tags, seen = await _opening(state, reads, question)
+    prompt = chat_prompt(question, [], ledger, places, tags, False, seen, collection, text)
+    got = await state.ai.generate(
+        "chat", [], prompt, Step, person_id=user.id, group_id=None, provider=provider
+    )
+    return got.value
+
+
 async def ask(
     state: Any,
     user: User,
@@ -113,19 +141,20 @@ async def ask(
 ) -> tuple[Answer, Ledger]:
     """Raises `Paused` (before any read or call), `AiError`; Homebox errors pass through."""
     ai = state.ai
-    provider = ai.provider()  # raises Paused when AI is off, before anything is read
-    question = clean_text(question, MAX_TEXT)
-    ledger = Ledger()
-    places, tags = reads.place_list(ledger), reads.tag_list(ledger)
-    seen: list[dict] = []
-    if len(question) >= SEARCH_MIN:
-        rows = await reads.seed(ledger, question)
-        seen.append(
-            {"read": "search", "for": question[:SEARCH_MAX], "items": reads.offer(ledger, rows)}
-        )
+    provider, question, ledger, places, tags, seen = await _opening(state, reads, question)
     for call in range(MAX_CALLS):
         last = call == MAX_CALLS - 1 or ledger.used >= MAX_READS
-        prompt = chat_prompt(question, history, ledger, places, tags, last, seen, collection)
+        prompt = chat_prompt(
+            question,
+            history,
+            ledger,
+            places,
+            tags,
+            last,
+            seen,
+            collection,
+            ai.instructions("chat"),
+        )
         got = await ai.generate(
             "chat", [], prompt, Answer if last else Step,
             person_id=user.id, group_id=None, provider=provider,

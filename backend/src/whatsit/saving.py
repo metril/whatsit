@@ -869,12 +869,32 @@ class Saver:
         }
         if job.place_id is None:
             raise _Failed(NO_PLACE)
+        if added := self._new_fields(job, current):
+            changes["fields"] = [*(current.get("fields") or []), *added]
         parent = current.get("parent")
         if not isinstance(parent, dict) or parent.get("id") != job.place_id:
             changes["parentId"] = job.place_id
             if current.get("locationId") is not None:
                 changes["locationId"] = job.place_id
         await client.update_item(item_id, current, changes)
+
+    @staticmethod
+    def _new_fields(job: Job, current: dict) -> list[dict[str, str]]:
+        """Custom fields the draft carries that the item lacks, by name. One the item has is left
+        as it is, whatever it holds."""
+        have = {
+            str(f.get("name", "")).strip().casefold()
+            for f in current.get("fields") or []
+            if isinstance(f, dict)
+        }
+        given = job.value.get("custom")
+        if not isinstance(given, dict):
+            return []
+        return [
+            {"name": str(n), "type": "text", "textValue": str(v)[:255]}
+            for n, v in given.items()
+            if v and str(n).strip().casefold() not in have
+        ][:10]
 
     async def _photo_steps(self, job: Job) -> tuple[list[tuple[str, str, str]], int]:
         """(step, photo id, "crop" or "full") in the order they are sent, and how many photos

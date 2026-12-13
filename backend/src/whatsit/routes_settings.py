@@ -11,6 +11,7 @@ from whatsit.errors import ApiError
 from whatsit.routes_labels import tapes_of
 from whatsit.schemas import (
     AiOut,
+    FieldRules,
     OidcOut,
     Price,
     PriceIn,
@@ -63,6 +64,7 @@ def present(v: SettingsValues) -> Settings:
             compat_url=v.compat_url,
             compat_key=_secret(v.compat_key),
         ),
+        field_rules=FieldRules.model_validate(v.field_rules),
     )
 
 

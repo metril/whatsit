@@ -6,6 +6,7 @@ from PIL import Image
 
 from whatsit.ai.client import Ai
 from whatsit.ai.types import AiError, Reply
+from whatsit.compose import compose
 from whatsit.db import Database
 from whatsit.recognise import SENDS, read
 from whatsit.recognise.prompt import NEW_TAGS, RULES, TASK
@@ -81,6 +82,7 @@ async def rig(tmp_path):
         return Ai(Spending(db, cfg), cfg, provider_for=lambda v: script), script
 
     make.db = db
+    make.cfg = cfg
     yield make
     await db.close()
 
@@ -147,7 +149,7 @@ async def test_prompt_sends_only_what_it_says(rig):
         "Photo 1, 400 x 300 pixels:",
         "Photo 2, 200 x 100 pixels:",
     ]
-    assert prompt.system == f"{TASK}\n\n{RULES}\n{NEW_TAGS}"
+    assert prompt.system == compose(TASK, f"{RULES}\n{NEW_TAGS}")
     assert len(images) == 2 and SENDS and all(isinstance(s, str) for s in SENDS)
 
 
