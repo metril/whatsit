@@ -25,6 +25,7 @@ MAX_FIND_BYTES = 20 * 1024 * 1024
 FIND_SECONDS = 90
 
 LIMIT = "This month's AI limit is reached, so Find is paused until it's raised or the month ends."
+NOT_READ = "The AI couldn't look at that photo."
 AI_OFF = "AI isn't set up, so Find can't look at photos."
 
 
@@ -53,7 +54,7 @@ async def find_route(cid: Annotated[UUID, Path()], request: Request, user: Curre
     state = request.app.state
     collection_id = str(cid)
     await state.memberships.require(user, collection_id)  # first: a stranger learns nothing
-    pause = state.jobs.gate()
+    pause = state.jobs.find_gate()
     if pause is not None:
         raise paused(pause.reason, pause.message)
     if user.id in state.finding:
@@ -64,17 +65,19 @@ async def find_route(cid: Annotated[UUID, Path()], request: Request, user: Curre
         client = await state.memberships.client(user, collection_id)
         try:
             async with asyncio.timeout(FIND_SECONDS):
-                return await find(state, user, client, data)
+                found = await find(state, user, client, data)
+            state.jobs.answered()
+            return found
         except TimeoutError:
             raise ApiError(504, "find_slow", "That took too long. Try again.") from None
         except Paused as stop:
-            raise paused(
-                stop.reason, state.jobs._message(stop.reason, state.settings.get())
-            ) from None
+            raise paused(stop.reason, state.jobs.message(stop.reason)) from None
         except NotAPhoto:
             raise ApiError(422, "not_a_photo", "That isn't a photo whatsit can open.") from None
-        except AiError:
-            raise ApiError(502, "ai_failed", "The AI couldn't look at that photo.") from None
+        except AiError as exc:
+            reached = "AI couldn't be reached. Try again in a moment."
+            text = reached if exc.kind in ("connection", "rate_limit") else NOT_READ
+            raise ApiError(502, "ai_failed", text) from None
         except HomeboxError as exc:
             raise await state.memberships.translate(user, collection_id, exc) from None
     finally:

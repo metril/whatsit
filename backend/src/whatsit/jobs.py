@@ -269,11 +269,28 @@ class Jobs:
         try:
             self._state.ai.provider()
         except Paused:
-            return Pause("ai_off", self._message("ai_off", values))
+            return Pause("ai_off", self.message("ai_off", values))
         g = self._gate
-        return None if g is None else Pause(g.reason, self._message(g.reason, values))  # type: ignore[arg-type]
+        return None if g is None else Pause(g.reason, self.message(g.reason, values))  # type: ignore[arg-type]
 
-    def _message(self, reason: str, values) -> str:
+    def find_gate(self) -> Pause | None:
+        """What stops Find: only a pause that will still hold. Others get one try."""
+        pause = self.gate()
+        if pause is None or pause.reason in ("unreachable", "no_credit"):
+            return None
+        if pause.reason == "busy":
+            g = self._gate
+            if g is not None and g.until is not None and self._clock() >= g.until:
+                return None
+        return pause
+
+    def answered(self) -> None:
+        """A call outside the queue got through: trouble reaching or paying the service is over."""
+        if self._gate is not None:
+            self._contact(rejected=False)
+
+    def message(self, reason: str, values=None) -> str:
+        values = values or self._state.settings.get()
         service = NAMES.get(values.ai_provider or "", "The AI service")
         service = service[0].upper() + service[1:]
         compat = values.ai_provider == "openai_compat"

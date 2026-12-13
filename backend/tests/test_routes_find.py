@@ -2,8 +2,10 @@
 
 import asyncio
 import logging
+from datetime import timedelta
 from pathlib import Path
 
+import pytest
 from conftest import new_client
 from fake_ai import SECRET, FindFake, look_reply
 from fake_homebox import new_id
@@ -148,7 +150,8 @@ async def test_slow_ai_504(hb, monkeypatch):
 
     monkeypatch.setattr(routes, "FIND_SECONDS", 0.2)
     await ready(hb, FindFake(look=[HANG]))
-    r = await hb.client.post(url(hb.collection), content=jpeg())
+    async with asyncio.timeout(10):  # fails, not hangs, when the limit is gone
+        r = await hb.client.post(url(hb.collection), content=jpeg())
     assert r.status_code == 504 and r.json()["error"]["code"] == "find_slow"
     assert r.json()["error"]["message"] == "That took too long. Try again."
     assert not hb.app.state.finding
@@ -202,3 +205,68 @@ async def test_shooting_unaffected_while_finding(hb):
     assert r.status_code == 201
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
+
+
+def close(hb, reason, *, until=None):
+    jobs = hb.app.state.jobs
+    jobs._close(reason, until, jobs._fp())
+    return jobs
+
+
+@pytest.mark.parametrize("reason", ["bad_key", "unsupported", "no_price"])
+async def test_lasting_pauses_block_find(hb, reason):
+    provider, _ = await ready(hb)
+    jobs = close(hb, reason)
+    r = await hb.client.post(url(hb.collection), content=jpeg())
+    assert r.status_code == 409 and r.json()["error"]["code"] == "ai_paused"
+    assert r.json()["error"]["message"] == jobs.message(reason)
+    assert provider.sent == []
+
+
+async def test_busy_blocks_until_its_retry_time(hb):
+    provider, _ = await ready(hb)
+    soon = hb.app.state.jobs.now() + timedelta(minutes=5)
+    close(hb, "busy", until=soon)
+    r = await hb.client.post(url(hb.collection), content=jpeg())
+    assert r.status_code == 409 and provider.sent == []
+    close(hb, "busy", until=hb.app.state.jobs.now() - timedelta(seconds=1))
+    assert (await hb.client.post(url(hb.collection), content=jpeg())).status_code == 200
+
+
+@pytest.mark.parametrize("reason", ["unreachable", "no_credit"])
+async def test_transient_pause_is_tried_once_and_reopens_on_success(hb, reason):
+    provider, _ = await ready(hb)
+    jobs = close(hb, reason)
+    assert jobs.gate() is not None
+    r = await hb.client.post(url(hb.collection), content=jpeg())
+    assert r.status_code == 200 and provider.sent
+    assert jobs.gate() is None
+
+
+@pytest.mark.parametrize("reason", ["unreachable", "no_credit"])
+async def test_transient_pause_failing_gives_plain_502_and_leaves_the_gate(hb, reason):
+    await ready(hb, FindFake(look=[AiError("connection", message=SECRET)]))
+    jobs = close(hb, reason)
+    r = await hb.client.post(url(hb.collection), content=jpeg())
+    assert r.status_code == 502 and r.json()["error"]["code"] == "ai_failed"
+    assert r.json()["error"]["message"] == "AI couldn't be reached. Try again in a moment."
+    assert SECRET not in r.text
+    assert jobs.gate() is not None and jobs.gate().reason == reason
+    assert not hb.app.state.finding
+
+
+async def test_busy_check_comes_before_the_body_is_read(hb):
+    provider, _ = await ready(hb, FindFake(look=[HANG]))
+    first = asyncio.create_task(hb.client.post(url(hb.collection), content=jpeg()))
+    await provider.until(1)
+    read = []
+
+    async def body():
+        read.append(1)
+        yield jpeg()
+
+    r = await hb.client.post(url(hb.collection), content=body())
+    assert r.status_code == 409 and r.json()["error"]["code"] == "finding"
+    assert read == []
+    first.cancel()
+    await asyncio.gather(first, return_exceptions=True)
