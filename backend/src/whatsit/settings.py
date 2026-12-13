@@ -157,6 +157,10 @@ class SettingsStore:
                         (),
                     )
                 )
+                if service == "paperless":
+                    # What people chose to follow was found with tokens for the old server.
+                    statements.append(("DELETE FROM document_choices", ()))
+                    statements.append(("DELETE FROM receipts WHERE state != 'saved'", ()))
                 if service == "homebox":
                     # Nobody's key was made for the new server, so nobody's access carries over.
                     statements.append(("UPDATE users SET homebox_rejected_at = NULL", ()))

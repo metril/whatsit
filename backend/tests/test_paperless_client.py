@@ -1,0 +1,129 @@
+import httpx
+import pytest
+import respx
+from fake_paperless import PL, WRONG_HOST, FakePaperless
+
+from whatsit import paperless_client
+from whatsit.paperless_client import Paperless, PaperlessError, PaperlessRefused
+
+TOKEN = "pl-secret-token-1"
+
+
+@pytest.fixture
+def fake():
+    with respx.mock(assert_all_called=False) as mock:
+        f = FakePaperless(mock)
+        f.user(TOKEN)
+        yield f
+
+
+def client(token=TOKEN):
+    return Paperless(PL, token)
+
+
+async def test_token_header_and_version(fake):
+    fake.tag_names = {1: "receipt"}
+    assert [t.model_dump() for t in await client().tags()] == [{"id": 1, "name": "receipt"}]
+    request = fake.requests[0]
+    assert request.headers["authorization"] == f"Token {TOKEN}"
+    assert request.headers["accept"] == "application/json; version=10"
+    assert request.url.host == "paperless.example.com"
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_refused_is_401_and_403_only(fake, status):
+    fake.forced = httpx.Response(status, json={"detail": "no"})
+    with pytest.raises(PaperlessRefused):
+        await client().tags()
+    for other in (400, 404, 429, 500, 503):
+        fake.forced = httpx.Response(other, json={"detail": "x"})
+        with pytest.raises(PaperlessError) as caught:
+            await client().tags()
+        assert not isinstance(caught.value, PaperlessRefused)
+
+
+async def test_errors_never_hold_the_token(fake):
+    failures = [
+        httpx.Response(401, text=f"bad {TOKEN}"),
+        httpx.Response(500, text=f"boom {TOKEN}"),
+        httpx.Response(200, text=f"<html>{TOKEN}</html>"),
+        httpx.Response(200, json={"results": "no"}),
+        httpx.ConnectError(f"cannot reach {TOKEN}"),
+        httpx.ReadTimeout(f"slow {TOKEN}"),
+    ]
+    for forced in failures:
+        fake.forced = forced
+        for call in (client().tags, client().types, lambda: client().document(1)):
+            with pytest.raises(PaperlessError) as caught:
+                await call()
+            assert TOKEN not in str(caught.value)
+            assert TOKEN not in repr(caught.value)
+            assert caught.value.__cause__ is None
+
+
+async def test_changed_is_union_of_tags_and_types(fake):
+    fake.doc(1, "2026-03-01T10:00:00+00:00", tags=[5])
+    fake.doc(2, "2026-03-01T09:00:00+00:00", document_type=7)
+    fake.doc(3, "2026-03-01T11:00:00+00:00", tags=[5], document_type=7)  # in both: once
+    fake.doc(4, "2026-03-01T12:00:00+00:00", tags=[9])  # neither
+    fake.doc(5, "2026-02-01T12:00:00+00:00", tags=[5])  # before the cursor
+    found = await client().changed("2026-02-15T00:00:00+00:00", [5], [7])
+    assert [d.id for d in found] == [2, 1, 3]  # modified ascending
+    assert all(d.content == "" for d in found)  # the list leaves content out
+    asked = [r.url.params for r in fake.requests if r.url.path == "/api/documents/"]
+    assert {p.get("tags__id__in") for p in asked} == {"5", None}
+    assert {p.get("document_type__id__in") for p in asked} == {"7", None}
+    assert all(p["modified__gt"] == "2026-02-15T00:00:00+00:00" for p in asked)
+    assert all(p["ordering"] == "modified,id" for p in asked)
+    assert await client().changed("2026-02-15T00:00:00+00:00", [], []) == []
+
+
+async def test_changed_follows_pages_and_stops_at_limit(fake, monkeypatch):
+    for i in range(1, 251):
+        fake.doc(i, f"2026-03-01T10:{i // 60:02d}:{i % 60:02d}+00:00", tags=[5])
+    found = await client().changed("2026-01-01T00:00:00+00:00", [5], [])
+    assert [d.id for d in found] == list(range(1, 251))
+    pages = [r.url.params["page"] for r in fake.requests]
+    assert pages == ["1", "2", "3"]
+    # Paperless's own `next` points somewhere else: it is never asked.
+    assert all(r.url.host == "paperless.example.com" for r in fake.requests)
+    assert WRONG_HOST not in str(fake.requests)
+    monkeypatch.setattr(paperless_client, "MAX_DOCS", 120)
+    found = await client().changed("2026-01-01T00:00:00+00:00", [5], [])
+    assert [d.id for d in found] == list(range(1, 121))  # the oldest first; the rest next round
+
+
+async def test_changed_compares_times_not_text(fake):
+    fake.doc(1, "2026-03-01T10:00:00+02:00", tags=[5])  # 08:00 UTC
+    fake.doc(2, "2026-03-01T09:00:00+00:00", tags=[5])
+    found = await client().changed("2026-01-01T00:00:00+00:00", [5], [])
+    assert [d.id for d in found] == [1, 2]
+
+
+async def test_correspondent_named(fake):
+    fake.correspondent_names = {3: "Example Shop", 4: "Other"}
+    fake.doc(1, "2026-03-01T10:00:00+00:00", tags=[5], correspondent=3)
+    fake.doc(2, "2026-03-01T11:00:00+00:00", tags=[5], correspondent=99)  # not visible
+    fake.doc(3, "2026-03-01T12:00:00+00:00", tags=[5])
+    found = await client().changed("2026-01-01T00:00:00+00:00", [5], [])
+    assert [d.correspondent for d in found] == ["Example Shop", None, None]
+    one = await client().document(1)
+    assert (one.title, one.content, one.correspondent, one.created) == (
+        "Document 1",
+        "text of 1",
+        "Example Shop",
+        "2026-01-05",
+    )
+
+
+async def test_thumb_only_images_and_small(fake):
+    fake.doc(1, "2026-03-01T10:00:00+00:00")
+    body, kind = await client().thumb(1)
+    assert kind == "image/webp" and body == fake.thumb_body
+    fake.thumb_type = "text/html"
+    with pytest.raises(PaperlessError):
+        await client().thumb(1)
+    fake.thumb_type = "image/png"
+    fake.thumb_body = b"x" * 2_000_001
+    with pytest.raises(PaperlessError):
+        await client().thumb(1)
