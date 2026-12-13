@@ -3,6 +3,8 @@
 import re
 import unicodedata
 
+NEW_TAG_LENGTH = 50  # a tag name an AI makes up: cut (chat) or refused (tidy) past this
+
 
 def clean_text(text: str, limit: int) -> str:
     """No control or invisible formatting characters, one space between words, cut to `limit`."""

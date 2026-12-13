@@ -679,3 +679,26 @@ async def test_chat_proposal_cannot_resend_a_reached_row(hb, monkeypatch):
     r = await approve(hb, tid, iid, rev=await revision(hb, iid), rid="r3", fields=["name"])
     assert r.status_code == 409 and r.json()["error"]["code"] == "reached"
     assert len(hb.fake.puts) == puts and (await row(hb, iid))["before"] == before
+
+
+async def test_save_failing_after_chat_deleted_dismisses(hb, monkeypatch):
+    from whatsit.chat.store import new_chat
+    from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
+
+    item = put(hb, "IMG_1")
+    tid, iid = await make(hb, item, fields={"name": NAME})
+    db = hb.app.state.db
+    chat = await new_chat(db, hb.user, hb.collection)
+    await db.execute("UPDATE tidies SET origin = 'chat', chat_id = ? WHERE id = ?", (chat, tid))
+
+    async def deleted_midway(self, item_id, current, changes):
+        r = await hb.client.delete(f"/api/v1/chats/{chat}")  # while the save is under way
+        assert r.status_code == 204
+        raise HomeboxUnavailable("down")
+
+    monkeypatch.setattr(HomeboxClient, "update_item", deleted_midway)
+    r = await approve(hb, tid, iid, fields=["name"])
+    assert r.status_code == 503
+    got = await row(hb, iid)
+    assert got["state"] == "dismissed" and not hb.fake.puts
+    assert (await db.fetchone("SELECT chat_id FROM tidies WHERE id = ?", (tid,)))["chat_id"] is None

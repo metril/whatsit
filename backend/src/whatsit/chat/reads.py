@@ -152,7 +152,7 @@ class Reads:
             if place is None:
                 return {"refused": "unknown place ref"}
             rows, total = await self._client.items_in(_inside(place), None, page=1, size=PLACE_ROWS)
-            return {"total": total, "items": self.offer(ledger, rows)}
+            return {"total": total, "items": self.offer(ledger, self._live(rows))}
         old = ledger.items.get(read.arg)
         if old is None:
             return {"refused": "unknown item ref"}

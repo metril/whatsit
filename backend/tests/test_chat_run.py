@@ -374,3 +374,12 @@ def test_nested_markers_leave_no_ref_in_history():
 def test_tidy_line_says_tags_only_if_switched_on():
     (line,) = [s for s in SENDS if s.startswith("When you tidy items:")]
     assert "notes, and tag names if you leave that switched on;" in line
+
+
+async def test_chat_new_tag_cut_at_50(rig):
+    from whatsit.recognise.rules import NEW_TAG_LENGTH
+
+    rig.item("Glue")
+    p = chat_proposal(chat_change("i1", new_tags=["x" * 80]))
+    got = await proposed(rig, "tag these as electrical", p)
+    assert NEW_TAG_LENGTH == 50 and got.items[0].new_tags == ["x" * 50]

@@ -15,7 +15,7 @@ from fastapi import APIRouter, Path, Request, Response
 
 from whatsit.ai.types import AiError
 from whatsit.auth import CurrentUser
-from whatsit.chat.propose import Prepared, prepare
+from whatsit.chat.propose import Prepared, opened_elsewhere, prepare
 from whatsit.chat.reads import Reads
 from whatsit.chat.run import ask, parts, spoken
 from whatsit.chat.schema import HISTORY, MAX_MESSAGES
@@ -251,7 +251,13 @@ async def _store(state, user, chat, text, request_id, reply, pieces, cited, made
                 return done
             if not attempt:
                 raise  # an item was opened elsewhere meanwhile: retried without the tidy
-            made = Prepared(None, [], made.skipped)
+            left = await opened_elsewhere(state, user, chat["collection_id"], made)
+            skipped = [*made.skipped, *left]
+            if left:
+                note = _skip_note(left)
+                reply = f"{reply} {note}"
+                pieces = [*pieces, Part(text=f" {note}")]
+            made = Prepared(None, [], skipped)
     row = await state.db.fetchone("SELECT * FROM chat_messages WHERE id = ?", (answer_id,))
     if row is None:
         raise NOT_FOUND  # the chat was deleted: nothing, tidy included, was stored

@@ -153,6 +153,15 @@ async def test_new_tags_capped_at_2(hb):
     ]
 
 
+async def test_tidy_new_tag_up_to_50_accepted(hb):
+    hb.fake.tags[hb.collection] = [{"id": new_id(), "name": "tools"}]
+    item = put(hb, "Cordless drill", description="")
+    await world(hb, item, tidy=[tidy_reply(new_tags=["x" * 50, "y" * 51], tags_sure=True)])
+    await drain(hb)
+    got = result(await row(hb, item))["tags"]
+    assert [t["name"] for t in got] == ["x" * 50]
+
+
 async def test_no_tags_sent_when_setting_off(hb):
     hb.fake.tags[hb.collection] = [{"id": new_id(), "name": "tools"}]
     item = put(hb, "Cordless drill", description="")

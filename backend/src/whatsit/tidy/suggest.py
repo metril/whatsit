@@ -35,7 +35,7 @@ from whatsit.tidy.schema import (
     MAX_ATTEMPTS,
     MAX_NEW_TAGS,
     MAX_TAG_CODES,
-    NEW_TAG_CHARS,
+    NEW_TAG_LENGTH,
     REASON_CHARS,
     UNREAD,
     TidyResult,
@@ -135,8 +135,8 @@ def _tags(result: TidyResult, item: dict, tags: list[Tag] | None) -> tuple[list[
             take(tag)
     new: list[str] = []
     for raw in result.new_tags:
-        name = clean_text(raw, NEW_TAG_CHARS + 1)
-        if not name or len(name) > NEW_TAG_CHARS:
+        name = clean_text(raw, NEW_TAG_LENGTH + 1)
+        if not name or len(name) > NEW_TAG_LENGTH:
             continue
         if (tag := by_name.get(name.casefold())) is not None:
             take(tag)  # it exists: a tag, not a new one

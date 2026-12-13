@@ -78,13 +78,17 @@ def _same(a: Any, b: Any) -> bool:
     return (a or "") == (b or "") if isinstance(a, str | None) else a == b
 
 
-async def _release(db: Any, iid: str) -> None:
+async def _release(db: Any, iid: str, *, maybe_done: bool = False) -> None:
     """A refused or failed save puts the item back so it can be looked at again. The revision moves
-    on, never back: a client holding the number from during the save must reload."""
+    on, never back: a client holding the number from during the save must reload. A chat tidy
+    whose chat was deleted meanwhile is put aside instead, unless the save may have reached
+    Homebox: that stays ready, so it can still be marked as saved."""
     await db.execute(
-        "UPDATE tidy_items SET state = 'ready', revision = revision + 1 "
+        "UPDATE tidy_items SET revision = revision + 1, state = CASE WHEN ? = 0 AND EXISTS ("
+        "SELECT 1 FROM tidies t WHERE t.id = tidy_items.tidy_id AND t.origin = 'chat' "
+        "AND t.chat_id IS NULL) THEN 'dismissed' ELSE 'ready' END "
         "WHERE id = ? AND state = 'saving'",
-        (iid,),
+        (int(maybe_done), iid),
     )
 
 
@@ -150,8 +154,8 @@ async def approve(
         raise STALE if now["revision"] != body.revision else NOT_CHANGEABLE
     try:
         recovered = await _write(state, user, tidy, row, body, only_fills)
-    except BaseException:
-        await _release(db, iid)
+    except BaseException as exc:
+        await _release(db, iid, maybe_done=bool(getattr(exc, "maybe_done", False)))
         raise
     await _touch(db, tid)
     shown = await item_view(state, user, tid, iid, fresh=False)
@@ -236,7 +240,9 @@ async def _write(state: Any, user: User, tidy: Any, row: Any, body: ApproveIn, o
                 after_item = None  # undo will then ask for "anyway"
         after = json.dumps(snapshot(after_item)) if after_item is not None else None
     except HomeboxError as exc:
-        raise await state.memberships.translate(user, cid, exc) from None
+        failed = await state.memberships.translate(user, cid, exc)
+        failed.maybe_done = bool(getattr(exc, "maybe_done", False))  # read by `approve`
+        raise failed from None
     await db.execute(
         "UPDATE tidy_items SET state = 'saved', applied = ?, before = ?, after = ?, saved_at = ?, "
         "problem = NULL WHERE id = ?",

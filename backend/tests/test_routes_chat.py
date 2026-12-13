@@ -396,3 +396,38 @@ async def test_follow_up_history_says_names_not_refs(hb):
     user = provider.prompts[-1][1]
     line = next(ln for ln in user.splitlines() if ln.startswith("Earlier messages"))
     assert "[i" not in line and "It is Drill" in line
+
+
+async def test_collision_on_store_names_the_item(hb, monkeypatch):
+    import whatsit.routes_chat as routes
+
+    await ready(
+        hb,
+        FindFake(
+            chat=looks(chat_reply("Ok.", proposal=chat_proposal(chat_change("i1", name="D 2"))))
+        ),
+    )
+    drill = put(hb, "Drill")
+    chat_id = await start(hb.client, hb.collection)
+    real = routes.prepare
+
+    async def prepared_then_opened_elsewhere(*args, **kw):
+        got = await real(*args, **kw)
+        await hb.app.state.db.execute(  # another tidy opens the item before the answer is stored
+            "INSERT INTO tidies (id, user_id, collection_id, photos, places, created_at, "
+            "touched_at) VALUES ('other', ?, ?, 0, 0, 'x', 'x')",
+            (hb.user.id, hb.collection),
+        )
+        await hb.app.state.db.execute(
+            "INSERT INTO tidy_items (id, tidy_id, user_id, collection_id, item_id, name, "
+            "position, state) VALUES ('oi', 'other', ?, ?, ?, 'Drill', 0, 'ready')",
+            (hb.user.id, hb.collection, drill),
+        )
+        return got
+
+    monkeypatch.setattr(routes, "prepare", prepared_then_opened_elsewhere)
+    r = await hb.client.post(say(chat_id), json=body("rename the drill"))
+    assert r.status_code == 200, r.text
+    assert "Drill" in r.json()["text"] and "another tidy" in r.json()["text"]
+    stored = await rows(hb, "chat_messages")
+    assert json.loads(stored[-1]["skipped"]) == ["Drill"] and stored[-1]["tidy_id"] is None

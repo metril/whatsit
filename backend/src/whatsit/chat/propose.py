@@ -7,7 +7,7 @@ checked against what this message read, and tidy's own clean-up drops what was n
 import json
 import sqlite3
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from whatsit.chat.schema import MAX_CHANGES, Change, Ledger, ProposalOut
@@ -51,6 +51,25 @@ class Prepared:
     tid: str | None
     statements: list[tuple[str, tuple]]
     skipped: list[str]
+    names: dict[str, str] = field(default_factory=dict)  # item id -> name, for what was prepared
+
+
+async def _open_ids(state: Any, user: User, cid: str) -> set[str]:
+    marks = ",".join("?" * len(OPEN_STATES))
+    return {
+        r["item_id"]
+        for r in await state.db.fetchall(
+            f"SELECT item_id FROM tidy_items WHERE user_id = ? AND collection_id = ? "
+            f"AND state IN ({marks})",
+            (user.id, cid, *OPEN_STATES),
+        )
+    }
+
+
+async def opened_elsewhere(state: Any, user: User, cid: str, made: Prepared) -> list[str]:
+    """Names of the prepared items that another open tidy took before the tidy was stored."""
+    taken = await _open_ids(state, user, cid) if made.names else set()
+    return [name for item_id, name in made.names.items() if item_id in taken]
 
 
 async def prepare(
@@ -61,15 +80,7 @@ async def prepare(
     reason = clean_text(out.reason, REASON_CHARS)
     flats = [Flat(ref, p.id, [p.name]) for ref, p in ledger.places.items()]
     tags = list(ledger.tags.values()) or None
-    marks = ",".join("?" * len(OPEN_STATES))
-    open_ids = {
-        r["item_id"]
-        for r in await state.db.fetchall(
-            f"SELECT item_id FROM tidy_items WHERE user_id = ? AND collection_id = ? "
-            f"AND state IN ({marks})",
-            (user.id, cid, *OPEN_STATES),
-        )
-    }
+    open_ids = await _open_ids(state, user, cid)
     client = await state.memberships.client(user, cid)
     rows: list[tuple[str, str, str, dict, dict]] = []
     skipped: list[str] = []
@@ -126,7 +137,7 @@ async def prepare(
             for i, (rid, item_id, name, res, seen) in enumerate(rows)
         ),
     ]
-    return Prepared(tid, statements, skipped)
+    return Prepared(tid, statements, skipped, {r[1]: r[2] for r in rows})
 
 
 async def propose(
@@ -140,7 +151,10 @@ async def propose(
     try:
         await state.db.execute_atomic(got.statements)
     except sqlite3.IntegrityError:  # an item was opened elsewhere meanwhile: nothing is stored
-        return None, got.skipped
+        return None, [
+            *got.skipped,
+            *await opened_elsewhere(state, user, chat["collection_id"], got),
+        ]
     if await state.db.fetchone("SELECT 1 FROM tidies WHERE id = ?", (got.tid,)) is None:
         return None, got.skipped
     shown = await tidy_view(state, user, got.tid)

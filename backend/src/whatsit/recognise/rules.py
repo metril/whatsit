@@ -4,14 +4,13 @@ from whatsit.ai.types import AiError
 from whatsit.recognise import sizes
 from whatsit.recognise.schema import Found, Item
 from whatsit.schemas import Tag
-from whatsit.text import clean_text  # noqa: F401  (re-exported: others import it from here)
+from whatsit.text import NEW_TAG_LENGTH, clean_text  # noqa: F401  (re-exported for others)
 
 MAX_ITEMS = 30
 LIMITS = {"name": 255, "manufacturer": 255, "model_number": 255, "serial_number": 255,
           "description": 1000, "notes": 1000, "size": 60}  # fmt: skip
 MAX_QUANTITY = 100_000
 MAX_NEW_TAGS = 2
-NEW_TAG_LENGTH = 50
 
 
 CUSTOM_CHARS = 255

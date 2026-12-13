@@ -25,7 +25,7 @@ from whatsit.chat.schema import (
     Step,
 )
 from whatsit.find.shortlist import place_path, place_paths
-from whatsit.recognise.rules import LIMITS, clean_text
+from whatsit.recognise.rules import LIMITS, NEW_TAG_LENGTH, clean_text
 from whatsit.schemas import Cited, Part, Place, User
 
 MARK = re.compile(r"\[(i\d+)\]")
@@ -63,7 +63,7 @@ def _change(c: Change, ledger: Ledger) -> Change | None:
     said = c.model_dump()
     text = {f: (clean_text(said[f], LIMITS[f]) or None) if said[f] is not None else None
             for f in TEXT_FIELDS}  # fmt: skip
-    new = [n for n in (clean_text(t, 40) for t in c.new_tags) if n][:NEW_TAGS]
+    new = [n for n in (clean_text(t, NEW_TAG_LENGTH) for t in c.new_tags) if n][:NEW_TAGS]
     return Change(
         ref=c.ref, **text,
         tags=list(dict.fromkeys(t for t in c.tags if t in ledger.tags)),

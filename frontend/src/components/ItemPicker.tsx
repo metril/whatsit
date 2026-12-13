@@ -91,7 +91,7 @@ export function ItemPicker({
 
   return (
     <div className="item-picker" role="group" aria-label="Add to an item in Homebox" onKeyDown={onKey}>
-      <Field ref={input} label="Search Homebox" type="search" value={query} autoComplete="off" maxLength={100} onChange={(e) => setQuery(e.target.value)} />
+      <Field ref={input} label="Search Homebox" hint="Matches names and descriptions, not notes." type="search" value={query} autoComplete="off" maxLength={100} onChange={(e) => setQuery(e.target.value)} />
       {quantity !== undefined && (
         <div className="check">
           <input id={boxId} type="checkbox" checked={add} onChange={(e) => setAdd(e.target.checked)} />
