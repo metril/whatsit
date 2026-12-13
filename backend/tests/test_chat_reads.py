@@ -325,3 +325,12 @@ async def test_cleanup_chat_delete_nulls_tidy_chat_id(hb):
     await Cleaner(hb.app.state, clock=lambda: now).sweep()
     row = await db.fetchone("SELECT chat_id FROM tidies WHERE id = 't'")
     assert row is not None and row["chat_id"] is None
+
+
+async def test_item_read_of_an_item_archived_since_is_gone(hb):
+    a = put(hb, "Glue")
+    reads, led = await reads_of(hb), ledger()
+    await reads.run(led, search("Glue"))
+    hb.fake.items[hb.collection][a]["archived"] = True
+    out = await reads.run(led, Read(tool="item", arg="i1"))
+    assert "gone" in out and "item" not in out

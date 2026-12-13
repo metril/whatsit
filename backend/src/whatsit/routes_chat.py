@@ -135,7 +135,8 @@ async def delete_route(chat_id: ChatId, request: Request, user: CurrentUser) -> 
             (
                 "UPDATE tidy_items SET state = 'dismissed', revision = revision + 1 "
                 "WHERE tidy_id IN (SELECT id FROM tidies WHERE chat_id = ?) "
-                "AND state IN ('queued', 'ready', 'none', 'failed')",
+                "AND state IN ('queued', 'ready', 'none', 'failed') "
+                "AND (before IS NULL OR json_extract(before, '$.intended') IS NULL)",
                 (cid,),
             ),
             ("UPDATE tidies SET chat_id = NULL, touched_at = ? WHERE chat_id = ?", (now, cid)),

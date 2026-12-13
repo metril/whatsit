@@ -344,5 +344,9 @@ async def test_0013_keeps_tidy_items(tmp_path):
     assert got == {"t1": "live", "t2": None, "t3": None}
     await db.execute("DELETE FROM chats WHERE id = 'live'")
     assert (await db.fetchone("SELECT chat_id FROM tidies WHERE id = 't1'"))["chat_id"] is None
-    assert await db.fetchone("PRAGMA foreign_keys") is not None
+    assert (await db.fetchone("PRAGMA foreign_keys"))[0] == 1
+    assert await db.fetchall("PRAGMA foreign_key_check") == []
+    fks = await db.fetchall("PRAGMA foreign_key_list(tidies)")
+    assert any(f["from"] == "chat_id" and f["table"] == "chats" and f["on_delete"] == "SET NULL"
+               for f in fks)  # fmt: skip
     await db.close()

@@ -160,6 +160,8 @@ class Reads:
             fresh = await self._client.item(old["id"])
         except HomeboxNotFound:
             return {"gone": "no longer in Homebox"}
+        if fresh.get("archived"):
+            return {"gone": "no longer in Homebox"}
         ledger.items[read.arg] = {**fresh, "id": old["id"]}
         ledger.shown.add(read.arg)
         return {"item": row_for_ai(ledger.items[read.arg], self._paths, self._names)}

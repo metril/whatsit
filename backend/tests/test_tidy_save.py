@@ -702,3 +702,75 @@ async def test_save_failing_after_chat_deleted_dismisses(hb, monkeypatch):
     got = await row(hb, iid)
     assert got["state"] == "dismissed" and not hb.fake.puts
     assert (await db.fetchone("SELECT chat_id FROM tidies WHERE id = ?", (tid,)))["chat_id"] is None
+
+
+async def _chat_tidy(hb, tid):
+    from whatsit.chat.store import new_chat
+
+    chat = await new_chat(hb.app.state.db, hb.user, hb.collection)
+    await hb.app.state.db.execute(
+        "UPDATE tidies SET origin = 'chat', chat_id = ? WHERE id = ?", (chat, tid)
+    )
+    return chat
+
+
+async def test_lost_reply_after_chat_deleted_stays_ready(hb, monkeypatch):
+    from whatsit.homebox_client import HomeboxClient, HomeboxUnavailable
+
+    item = put(hb, "IMG_1")
+    tid, iid = await make(hb, item, fields={"name": NAME})
+    chat = await _chat_tidy(hb, tid)
+    broken = {"on": False}
+
+    async def after():  # the write landed; the chat is deleted; the read-back then fails
+        assert (await hb.client.delete(f"/api/v1/chats/{chat}")).status_code == 204
+        broken["on"] = True
+
+    real = HomeboxClient.item
+
+    async def item_read(self, item_id):
+        if broken["on"]:
+            raise HomeboxUnavailable("down")
+        return await real(self, item_id)
+
+    monkeypatch.setattr(HomeboxClient, "item", item_read)
+    hb.fake.after_write, hb.fake.lose_answer = after, True
+    r = await approve(hb, tid, iid, fields=["name"])
+    hb.fake.after_write, hb.fake.lose_answer, broken["on"] = None, False, False
+    assert r.status_code == 503 and len(hb.fake.puts) == 1
+    assert (await row(hb, iid))["state"] == "ready"
+    shown = (await hb.client.get(item_url(tid, iid))).json()
+    assert shown["reached"]
+    c = await confirm(hb, tid, iid)
+    assert c.status_code == 200 and c.json()["state"] == "saved"
+
+
+async def test_cancelled_save_after_chat_deleted_stays_ready(hb, monkeypatch):
+    from whatsit.homebox_client import HomeboxClient
+    from whatsit.schemas import ApproveIn
+
+    item = put(hb, "IMG_1")
+    tid, iid = await make(hb, item, fields={"name": NAME})
+    chat = await _chat_tidy(hb, tid)
+
+    async def cancelled(self, item_id, current, changes):
+        assert (await hb.client.delete(f"/api/v1/chats/{chat}")).status_code == 204
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(HomeboxClient, "update_item", cancelled)
+    from whatsit.tidy.save import approve as approve_direct
+
+    with pytest.raises(asyncio.CancelledError):
+        await approve_direct(
+            hb.app.state, hb.user, tid, iid,
+            ApproveIn(revision=1, request_id="r1", fields=["name"]),
+        )  # fmt: skip
+    assert (await row(hb, iid))["state"] == "ready"
+
+
+async def test_chat_delete_leaves_a_reached_row_ready(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    chat = await _chat_tidy(hb, tid)
+    assert (await hb.client.delete(f"/api/v1/chats/{chat}")).status_code == 204
+    assert (await row(hb, iid))["state"] == "ready"
+    assert (await hb.client.get(item_url(tid, iid))).json()["reached"]

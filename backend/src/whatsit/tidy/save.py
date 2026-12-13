@@ -155,7 +155,11 @@ async def approve(
     try:
         recovered = await _write(state, user, tidy, row, body, only_fills)
     except BaseException as exc:
-        await _release(db, iid, maybe_done=bool(getattr(exc, "maybe_done", False)))
+        maybe = getattr(exc, "maybe_done", None)
+        if maybe is None:  # a cancel or crash: if the PUT was already meant, it may have gone out
+            fresh = await db.fetchone("SELECT before FROM tidy_items WHERE id = ?", (iid,))
+            maybe = not isinstance(exc, ApiError) and intended_of(fresh) is not None
+        await _release(db, iid, maybe_done=bool(maybe))
         raise
     await _touch(db, tid)
     shown = await item_view(state, user, tid, iid, fresh=False)
