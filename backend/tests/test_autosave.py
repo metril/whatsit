@@ -137,6 +137,74 @@ async def test_switch_off_stops_pending_auto_saves(world, stage):
     assert w.fake.posts == [] and w.items() == []
 
 
+async def test_switch_off_during_recheck_creates_nothing(world, monkeypatch):
+    w = world
+    (did,) = await w.seed()
+    await arm(w, did)
+    assert await consider(w.state, did)
+    real = w.state.checker.check
+
+    async def switching_off(draft_id):
+        made = await real(draft_id)
+        await w.db.execute("UPDATE sessions SET auto_save_by = NULL, auto_save_at = NULL")
+        return made
+
+    monkeypatch.setattr(w.state.checker, "check", switching_off)
+    await w.state.saver.drain()
+    row = await w.draft(did)
+    assert (row["state"], row["approved_by"], row["approved_how"]) == ("ready", None, None)
+    assert w.fake.posts == [] and w.items() == []
+    assert await w.steps(did) == {}
+
+
+@pytest.mark.parametrize("stage", ["approved", "saving"])
+async def test_off_then_on_again_releases_nothing_approved_before(world, stage):
+    w = world
+    (did,) = await w.seed()
+    await arm(w, did)
+    assert await consider(w.state, did)
+    if stage == "approved":
+        await w.db.execute("UPDATE drafts SET state = 'approved' WHERE id = ?", (did,))
+    await w.db.execute("UPDATE sessions SET auto_save_by = NULL, auto_save_at = NULL")
+    await w.db.execute(
+        "UPDATE sessions SET auto_save_by = ?, auto_save_at = ?",
+        (w.people["Alex"], "2026-12-12T10:05:00.000000Z"),
+    )
+    if stage == "approved":
+        await w.state.saver.save_session(SESSION)
+    await w.state.saver.drain()
+    row = await w.draft(did)
+    assert (row["state"], row["approved_by"], row["approved_how"]) == ("ready", None, None)
+    assert w.fake.posts == [] and w.items() == []
+
+
+async def test_set_auto_save_off_clears_and_on_stamps_fresh(hb):
+    sid, _, _, _ = await seed(hb)
+    url = f"/api/v1/sessions/{sid}/auto-save"
+    first = (await hb.client.put(url, json={"on": True})).json()["auto_save"]["at"]
+    await hb.client.put(url, json={"on": False})
+    again = (await hb.client.put(url, json={"on": True})).json()["auto_save"]["at"]
+    assert again > first
+
+
+async def test_started_create_never_sent_checks_switch_on_retry(world):
+    w = world
+    (did,) = await w.seed()
+    await arm(w, did)
+    assert await consider(w.state, did)
+    await w.db.execute(  # died after recording the create, before sending it
+        "INSERT INTO save_steps (draft_id, step, marker, outcome, started_at) "
+        "VALUES (?, 'create', 'whatsit:abc', 'started', '2026-12-12T10:00:02.000000Z')",
+        (did,),
+    )
+    await w.db.execute("UPDATE sessions SET auto_save_by = NULL, auto_save_at = NULL")
+    w.clock.advance(60)
+    await w.state.saver.drain()
+    row = await w.draft(did)
+    assert (row["state"], row["approved_by"]) == ("ready", None)
+    assert w.fake.posts == [] and w.items() == []
+
+
 async def test_auto_save_uses_only_switchers_key(world, monkeypatch):
     w = world
     (did,) = await w.seed()

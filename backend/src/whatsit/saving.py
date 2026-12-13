@@ -575,27 +575,44 @@ class Saver:
         await self._done(did, "quantity")
 
     async def _still_switched_on(self, did: str, job: Job) -> None:
-        """Auto-save approved this draft: the switch must still be on, by the same person."""
+        """Auto-save approved this draft: the switch must still be on, by the same person, and
+        the draft read since it went on."""
+        if not await self._gate_open(did):
+            await self._release(did)
+
+    async def _gate_open(self, did: str) -> bool:
         row = await self._db.fetchone(
-            "SELECT auto_save_by FROM sessions WHERE id = ?", (job.session_id,)
+            "SELECT 1 FROM drafts d JOIN sessions s ON s.id = d.session_id WHERE d.id = ? "
+            "AND s.auto_save_by = d.approved_by AND d.created_at >= s.auto_save_at",
+            (did,),
         )
-        if row is not None and row["auto_save_by"] == job.approved_by:
-            return
-        await self._db.execute_atomic(
-            [
+        return row is not None
+
+    async def _release(self, did: str, *, unsent: bool = False) -> None:
+        """Back to `ready`, approval cleared. `unsent`: a `create` step that was never sent goes."""
+        statements = [
+            (
+                "UPDATE drafts SET state = 'ready', problem = NULL, approved_by = NULL, "
+                "approved_at = NULL, approved_how = NULL, revision = revision + 1, "
+                "touched_at = ? WHERE id = ? AND state = 'saving'",
+                (utcnow(), did),
+            ),
+            (
+                "DELETE FROM save_steps WHERE draft_id = ? AND step IN ('trouble', 'bug', "
+                "'wait') AND (SELECT state FROM drafts WHERE id = ?) = 'ready'",
+                (did, did),
+            ),
+        ]
+        if unsent:
+            statements.append(
                 (
-                    "UPDATE drafts SET state = 'ready', problem = NULL, approved_by = NULL, "
-                    "approved_at = NULL, approved_how = NULL, revision = revision + 1, "
-                    "touched_at = ? WHERE id = ? AND state = 'saving'",
-                    (utcnow(), did),
-                ),
-                (
-                    "DELETE FROM save_steps WHERE draft_id = ? AND step IN ('trouble', 'bug', "
-                    "'wait') AND (SELECT state FROM drafts WHERE id = ?) = 'ready'",
+                    "DELETE FROM save_steps WHERE draft_id = ? AND step = 'create' "
+                    "AND outcome = 'started' AND homebox_id IS NULL "
+                    "AND (SELECT state FROM drafts WHERE id = ?) = 'ready'",
                     (did, did),
-                ),
-            ]
-        )
+                )
+            )
+        await self._db.execute_atomic(statements)
         raise _Gone
 
     async def _still_sure(self, did: str) -> None:
@@ -707,6 +724,8 @@ class Saver:
             if found is not None:
                 await self._made(did, found)
                 return found
+            if job.approved_how == AUTO and not await self._gate_open(did):
+                await self._release(did, unsent=True)  # not there, and nobody wants it now
             # Not there: one saver takes the second try (the row must still be as it was read).
             took = await self._db.fetchone(
                 "UPDATE save_steps SET started_at = ? WHERE draft_id = ? AND step = 'create' "
@@ -721,13 +740,23 @@ class Saver:
         known = {t.id for t in await client.tags()}  # all that can fail comes before the record
         marker = row["marker"] if row is not None else MARKER.format(secrets.token_hex(8))
         if row is None:
+            gate = (
+                " AND EXISTS (SELECT 1 FROM drafts d JOIN sessions s ON s.id = d.session_id "
+                "WHERE d.id = ? AND s.auto_save_by = d.approved_by "
+                "AND d.created_at >= s.auto_save_at)"
+                if job.approved_how == AUTO
+                else ""
+            )
             fresh = await self._db.fetchone(
                 "INSERT INTO save_steps (draft_id, step, marker, outcome, started_at) "
-                "VALUES (?, 'create', ?, 'started', ?) ON CONFLICT DO NOTHING RETURNING marker",
-                (did, marker, _stamp(self._clock())),
+                f"SELECT ?, 'create', ?, 'started', ? WHERE true{gate} "
+                "ON CONFLICT DO NOTHING RETURNING marker",
+                (did, marker, _stamp(self._clock()), *((did,) if gate else ())),
             )
-            if fresh is None:  # someone else got there first: they are making it
-                raise _Later(self._clock() + ADOPT_AFTER_S)
+            if fresh is None:
+                if gate and not await self._gate_open(did):
+                    await self._release(did)  # switched off meanwhile: nothing is made
+                raise _Later(self._clock() + ADOPT_AFTER_S)  # someone else is making it
         item = NewItem(
             name=item_name(str(job.value.get("name", "")), str(job.value.get("size", ""))),
             description=self._description(job, marker),
