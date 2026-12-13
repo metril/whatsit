@@ -72,6 +72,7 @@ def draft_of(row: Any, homebox_url: str | None = None) -> Draft:
             target_id=row["target_id"],
         ),
         target_id=row["target_id"],
+        target_name=row["target_name"],
         add_quantity=bool(row["add_quantity"]),
     )
 
@@ -487,11 +488,14 @@ async def set_target(
 ) -> Draft:
     """Aim the draft at an item already in Homebox (its photos are added to it), or back at a new
     one. The item is read once to see that it is there. Its duplicate warning is answered."""
+    target_name = None
     if item_id is not None:
         if client is None:
             raise ValueError("a client is needed to look at the item")
         try:
-            await client.item(item_id)
+            found = await client.item(item_id)
+            name = found.get("name")
+            target_name = name.strip()[:200] or None if isinstance(name, str) else None
         except HomeboxNotFound:
             raise ApiError(404, "target_gone", TARGET_GONE) from None
     begun = await db.fetchall(
@@ -515,6 +519,7 @@ async def set_target(
         checks = [c for c in json.loads(now["checks"]) if c != "duplicate"]
         sets = {
             "target_id": item_id,
+            "target_name": target_name,
             "add_quantity": int(bool(add_quantity and item_id)),
             "checks": json.dumps(checks),
             "duplicates": "[]",

@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from whatsit.ai.types import Box
 from whatsit.schemas import Tag
@@ -19,8 +19,13 @@ Source = Annotated[
 ]
 
 
+def _all_required(schema: dict) -> None:
+    """The provider wants every field asked for, though an answer without `new_tags` is kept."""
+    schema["required"] = list(schema["properties"])
+
+
 class Found(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra=_all_required)
 
     name: str
     description: str
@@ -34,7 +39,7 @@ class Found(BaseModel):
     quantity: int
     assortment: bool
     tags: list[str]
-    new_tags: list[str]
+    new_tags: list[str] = Field(default_factory=list)
     notes: str
     sure: bool
     photo: int

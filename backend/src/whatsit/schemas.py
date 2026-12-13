@@ -488,6 +488,7 @@ class Draft(BaseModel):
     note: str | None
     sure: bool
     target_id: str | None
+    target_name: str | None
     add_quantity: bool
 
 

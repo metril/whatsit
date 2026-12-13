@@ -260,6 +260,7 @@ async def test_target_route_aims_clears_duplicate_and_needs_no_place(hb):
     assert r.status_code == 200, r.text
     body = r.json()
     assert (body["target_id"], body["add_quantity"], body["sure"]) == (item_id, True, False)
+    assert body["target_name"] == "Hammer"
     assert body["checks"] == [] and body["duplicates"] == [] and body["revision"] == 2
     r = await act(hb, did, "approve", 2)
     assert r.status_code == 200 and r.json()["state"] == "approved"  # no place needed
@@ -274,6 +275,7 @@ async def test_target_route_clears_with_null(hb):
     r = await hb.client.post(url, json={"revision": 2, "item_id": None, "add_quantity": True})
     assert r.status_code == 200
     assert (r.json()["target_id"], r.json()["add_quantity"]) == (None, False)
+    assert r.json()["target_name"] is None
 
 
 async def test_items_search_is_member_only(hb):

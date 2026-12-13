@@ -290,3 +290,10 @@ async def test_empty_collection_may_propose_new_tags(rig):
     ai, _ = rig([found(new_tags=["Brand new"])])
     [item] = await read(ai, [("p1", jpeg())], None, person_id=None, group_id=None)
     assert item.new_tags == []  # no list was sent
+
+
+def test_an_answer_without_new_tags_is_accepted():
+    answer = found()
+    del answer["new_tags"]
+    [one] = Recognised.model_validate({"items": [answer]}).items
+    assert one.new_tags == []
