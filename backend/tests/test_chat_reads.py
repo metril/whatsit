@@ -5,6 +5,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from conftest import age_memberships
 from fake_homebox import new_id
 from shoot import second_person
 
@@ -140,12 +141,58 @@ async def test_reads_use_only_the_chat_collection_client(hb):
     await reads.run(led, search("glue"))
     await reads.run(led, Read(tool="item", arg="i1"))
     assert hb.fake.calls and {c[3] for c in hb.fake.calls} == {hb.collection}
-    allowed = {"search_items", "items_in", "item", "places", "tags"}
-    for path in (Path(__file__).parents[1] / "src/whatsit/chat").glob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Attribute):
-                if node.value.attr == "_client":
-                    assert node.attr in allowed, (path.name, node.attr)
+
+
+READ_ONLY = {"search_items", "item", "places", "items_in"}
+WRITERS = (
+    {n for n in dir(HomeboxClient) if not n.startswith("_")} - READ_ONLY
+    | {"request", "put", "post", "delete", "patch"}
+)  # fmt: skip
+NO_IMPORT = (
+    "httpx", "aiohttp", "requests", "urllib", "whatsit.saving", "whatsit.undo",
+    "whatsit.tidy.save", "whatsit.documents.save", "whatsit.labels", "whatsit.paperless_client",
+)  # fmt: skip
+
+
+def breaks_read_only(source: str) -> list[str]:
+    """Imports of anything that can write, and calls of a write method on any object or alias."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            mods = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            mods = [node.module or ""] + [f"{node.module}.{a.name}" for a in node.names]
+        else:
+            mods = []
+        found += [
+            f"import {m}" for m in mods if any(m == n or m.startswith(n + ".") for n in NO_IMPORT)
+        ]
+        if isinstance(node, ast.Call):
+            f = node.func
+            name = (
+                f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
+            )
+            if name in WRITERS:
+                found.append(f"call {name}")
+    return found
+
+
+def test_chat_package_can_only_read():
+    assert "update_item" in WRITERS and "search_items" not in WRITERS
+    files = list((Path(__file__).parents[1] / "src/whatsit/chat").glob("*.py"))
+    assert len(files) >= 4
+    for path in files:
+        assert breaks_read_only(path.read_text()) == [], path.name
+
+
+def test_read_only_rule_bites():
+    assert breaks_read_only("c = self._client\nawait c.update_item(a, b, d)") == [
+        "call update_item"
+    ]
+    assert breaks_read_only("import httpx") == ["import httpx"]
+    assert breaks_read_only("from whatsit.tidy.save import approve") != []
+    assert breaks_read_only("await thing.request('PUT', u)") == ["call request"]
+    assert breaks_read_only("await client.search_items('x')") == []
 
 
 async def test_no_tags_sent_when_setting_off(hb):
@@ -186,3 +233,41 @@ async def test_own_chat_404_for_other_person(hb):
         with pytest.raises(ApiError) as e:
             await own_chat(db, who, cid)
         assert e.value.status == 404
+
+
+async def test_second_seed_counts_and_search_leaves_archived_out(hb):
+    put(hb, "Glue")
+    put(hb, "Glue old", archived=True)
+    reads, led = await reads_of(hb), ledger()
+    before = hb.fake.reads
+    first = await reads.seed(led, "Glue")
+    assert [r["name"] for r in first] == ["Glue"] and led.used == 0
+    await reads.seed(led, "Glue")
+    assert led.used == 1
+    out = await reads.run(led, search("Glue"))
+    assert [r["name"] for r in out["items"]] == ["Glue"]
+    for _ in range(MAX_READS):
+        await reads.run(led, search("Glue"))
+    assert led.used == MAX_READS
+    assert hb.fake.reads - before == 1 + MAX_READS  # seed, second seed ... capped by the counter
+    assert await reads.seed(led, "Glue") == []
+
+
+async def test_deleted_item_read_is_gone_not_an_error(hb):
+    item = put(hb, "Glue")
+    reads, led = await reads_of(hb), ledger()
+    await reads.run(led, search("Glue"))
+    del hb.fake.items[hb.collection][item]
+    out = await reads.run(led, Read(tool="item", arg="i1"))
+    assert out == {"gone": "no longer in Homebox"}
+
+
+async def test_own_chat_checks_membership(hb):
+    db = hb.app.state.db
+    chat = await new_chat(db, hb.user, hb.collection)
+    await own_chat(db, hb.user, chat, hb.app.state.memberships)
+    hb.fake.keys[hb.key] = []
+    await age_memberships(hb.app, 99999)
+    with pytest.raises(ApiError) as e:
+        await own_chat(db, hb.user, chat, hb.app.state.memberships)
+    assert e.value.status == 404

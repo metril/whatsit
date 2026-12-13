@@ -20,9 +20,12 @@ async def new_chat(db: Any, user: User, collection_id: str) -> str:
     return chat_id
 
 
-async def own_chat(db: Any, user: User, chat_id: str) -> Any:
-    """The row, or 404 for someone else's (an admin's too) and a missing one."""
+async def own_chat(db: Any, user: User, chat_id: str, memberships: Any = None) -> Any:
+    """The row, or 404 for someone else's (an admin's too) and a missing one. With `memberships`,
+    the person must still be a member of the chat's collection."""
     row = await db.fetchone("SELECT * FROM chats WHERE id = ? AND user_id = ?", (chat_id, user.id))
     if row is None:
         raise NOT_FOUND
+    if memberships is not None:
+        await memberships.require(user, row["collection_id"])
     return row

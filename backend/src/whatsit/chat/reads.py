@@ -19,7 +19,7 @@ from whatsit.chat.schema import (
     Read,
 )
 from whatsit.find.shortlist import place_path
-from whatsit.homebox_client import HomeboxClient
+from whatsit.homebox_client import HomeboxClient, HomeboxNotFound
 from whatsit.recognise.rules import clean_text
 from whatsit.schemas import Place, Tag
 
@@ -95,9 +95,19 @@ class Reads:
         return [{"ref": r, "name": _text(t.name)} for r, t in ledger.tags.items()]
 
     # reads
-    async def seed(self, text: str) -> list[dict]:
-        """The first look, before the AI is asked: not counted. Raw rows; `offer` makes refs."""
-        return await self._client.search_items(text[:SEARCH_MAX], MAX_ROWS)
+    async def seed(self, ledger: Ledger, text: str) -> list[dict]:
+        """The first look, before the AI is asked: free once per message. A second one counts
+        like any read. Raw rows without archived items; `offer` makes refs."""
+        if ledger.seeded:
+            if ledger.used >= MAX_READS:
+                return []
+            ledger.used += 1
+        ledger.seeded = True
+        return self._live(await self._client.search_items(text[:SEARCH_MAX], MAX_ROWS))
+
+    @staticmethod
+    def _live(rows: list[dict]) -> list[dict]:
+        return [r for r in rows if not r.get("archived")]
 
     def offer(self, ledger: Ledger, rows: list[dict]) -> list[dict]:
         """Give each row a ref (the same item keeps its ref) and the row the AI may see."""
@@ -121,7 +131,11 @@ class Reads:
             q = " ".join(read.arg.split())
             if not SEARCH_MIN <= len(q) <= SEARCH_MAX:
                 return {"refused": "search text must be 2 to 60 characters"}
-            return {"items": self.offer(ledger, await self._client.search_items(q, MAX_ROWS))}
+            return {
+                "items": self.offer(
+                    ledger, self._live(await self._client.search_items(q, MAX_ROWS))
+                )
+            }
         if read.tool == "place":
             place = ledger.places.get(read.arg)
             if place is None:
@@ -131,7 +145,10 @@ class Reads:
         old = ledger.items.get(read.arg)
         if old is None:
             return {"refused": "unknown item ref"}
-        fresh = await self._client.item(old["id"])
+        try:
+            fresh = await self._client.item(old["id"])
+        except HomeboxNotFound:
+            return {"gone": "no longer in Homebox"}
         (shown,) = self.offer(ledger, [{**fresh, "id": old["id"]}])
         shown.pop("ref")
         return {"item": shown}
