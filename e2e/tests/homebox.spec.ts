@@ -404,7 +404,7 @@ test("new tag and photos on an existing item @contract", async ({ page, env, rea
 // whatever their bytes and whichever item they are for (one at a time they are always kept).
 // whatsit sends its photos one at a time and sends again any the item does not list (see
 // saving.py); this test keeps the cause on record. When Homebox stops losing them it XPASSes
-// and fails, which is the cue to remove `test.fail`. Upstream issue: not yet filed.
+// and fails, which is the cue to remove `test.fail`. The cause is in Homebox 0.27.1 itself.
 test("identical photos on two items at once are both kept @contract", async ({ realHomebox: hb }, testInfo) => {
   test.fail();
   test.setTimeout(180_000);

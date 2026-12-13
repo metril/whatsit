@@ -27,6 +27,7 @@ from whatsit.users import get_user
 
 log = logging.getLogger(__name__)
 
+LINK_NOT_KEPT = "Homebox didn't keep the link. Try again."
 ITEM_GONE = "This item is no longer in Homebox."
 NO_ACCESS = "You no longer have access to this collection. Reconnect Homebox and try again."
 WAITING = "Homebox couldn't be reached. Trying again by itself."
@@ -52,6 +53,10 @@ def fill(current: dict, proposed: dict[DocField, str], replace: set[DocField]) -
             continue
         changes[HOMEBOX[field]] = float(value) if field == "purchase_price" else value
     return changes
+
+
+class _NotKept(Exception):
+    """Homebox answered the link and does not list it."""
 
 
 def has_link(item: dict, url: str) -> bool:
@@ -163,10 +168,14 @@ async def save_receipt(state: Any, receipt_id: str) -> None:
                 if line["linked_at"] is None:
                     if not has_link(current, url):
                         await client.attach_link(item_id, title, url, kind)
+                        if not has_link(await client.item(item_id), url):
+                            raise _NotKept
                     await db.execute(
                         "UPDATE receipt_lines SET linked_at = ? WHERE id = ?",
                         (utcnow(), line["id"]),
                     )
+            except _NotKept:
+                problem = LINK_NOT_KEPT
             except HomeboxNotFound:
                 problem = ITEM_GONE
             except HomeboxUnavailable:

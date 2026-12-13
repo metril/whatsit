@@ -350,3 +350,51 @@ async def test_0013_keeps_tidy_items(tmp_path):
     assert any(f["from"] == "chat_id" and f["table"] == "chats" and f["on_delete"] == "SET NULL"
                for f in fks)  # fmt: skip
     await db.close()
+
+
+async def test_0015_keeps_save_steps(tmp_path):
+    """Upgrading from 0014: existing save_steps rows survive, and `skipped` is allowed."""
+    from pathlib import Path
+
+    import whatsit
+
+    real = Path(whatsit.__file__).parent / "migrations"
+    mig = tmp_path / "m"
+    mig.mkdir()
+    for p in real.glob("*.sql"):
+        if int(p.name[:4]) <= 14:
+            (mig / p.name).write_text(p.read_text())
+    db = await Database.open(tmp_path / "t.db", mig)
+    await db.execute(
+        "INSERT INTO users (id, issuer, subject, name, created_at) VALUES (1, 'i', 's', 'a', 'x')"
+    )
+    await db.execute(
+        "INSERT INTO sessions (id, collection_id, collection_name, created_by, created_at) "
+        "VALUES ('s1', 'c', 'n', 1, 'x')"
+    )
+    await db.execute(
+        "INSERT INTO photo_groups (id, session_id, place_path, created_at) "
+        "VALUES ('g1', 's1', '[]', 'x')"
+    )
+    await db.execute(
+        "INSERT INTO drafts (id, session_id, group_id, position, value, created_at) "
+        "VALUES ('d1', 's1', 'g1', 0, '{}', 'x')"
+    )
+    await db.execute(
+        "INSERT INTO save_steps (draft_id, step, homebox_id, marker, outcome, attempts, "
+        "started_at, finished_at) VALUES ('d1', 'create', 'hb', 'm', 'done', 2, 's', 'f'), "
+        "('d1', 'photo:p', NULL, NULL, 'started', 0, NULL, NULL)"
+    )
+    await db.close()
+    for p in real.glob("*.sql"):
+        (mig / p.name).write_text(p.read_text())
+    db = await Database.open(tmp_path / "t.db", mig)
+    rows = await db.fetchall("SELECT * FROM save_steps ORDER BY step")
+    assert [
+        (r["step"], r["homebox_id"], r["marker"], r["outcome"], r["attempts"]) for r in rows
+    ] == [
+        ("create", "hb", "m", "done", 2),
+        ("photo:p", None, None, "started", 0),
+    ]
+    await db.execute("UPDATE save_steps SET outcome = 'skipped' WHERE step = 'photo:p'")
+    await db.close()

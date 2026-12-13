@@ -204,8 +204,6 @@ class Saver:
         self._wake = asyncio.Event()
         self._loop: asyncio.Task[None] | None = None
         self._running: dict[str, asyncio.Task[None]] = {}
-        # 0.27.1 answers 201 and keeps nothing for about half of the uploads that overlap
-        self._upload = asyncio.Lock()
         self._later: dict[str, float] = {}  # draft -> not before
         self._blocked: set[str] = set()  # drafts waiting for a key or an address
 
@@ -232,7 +230,8 @@ class Saver:
         """Claim every approved and every failed draft of the session. A claimed draft is
         `saving`; its photo must still be there. Returns how many were claimed."""
         await self._db.execute(  # counts of an earlier run of trouble must not carry over
-            "DELETE FROM save_steps WHERE step IN ('trouble', 'bug', 'wait') AND draft_id IN "
+            "DELETE FROM save_steps WHERE step IN ('trouble', 'bug', 'wait', 'photo-check') "
+            "AND draft_id IN "
             "(SELECT id FROM drafts WHERE session_id = ? AND state IN ('approved', 'save_failed'))",
             (session_id,),
         )
@@ -964,8 +963,7 @@ class Saver:
             primary = False  # the item already has its main picture
         for shrinks in range(MAX_SHRINKS + 1):
             try:
-                async with self._upload:
-                    await client.attach_photo(item_id, name, data, primary=primary)
+                await client.attach_photo(item_id, name, data, primary=primary)
                 return True
             except UploadTooLarge:
                 if shrinks == MAX_SHRINKS:
@@ -988,6 +986,10 @@ class Saver:
                     lost.append((step, name))
         if not lost:
             return
+        for step, _ in lost:  # a failed draft keeps nothing marked sent that Homebox lost
+            await self._db.execute(
+                "DELETE FROM save_steps WHERE draft_id = ? AND step = ?", (did, step)
+            )
         row = await self._db.fetchone(
             "SELECT attempts FROM save_steps WHERE draft_id = ? AND step = 'photo-check'", (did,)
         )
@@ -999,10 +1001,6 @@ class Saver:
             len(lost),
             ", ".join(n for _, n in lost),
         )
-        for step, _ in lost:
-            await self._db.execute(
-                "DELETE FROM save_steps WHERE draft_id = ? AND step = ?", (did, step)
-            )
         await self._db.execute(
             "INSERT INTO save_steps (draft_id, step, outcome, attempts, started_at) "
             "VALUES (?, 'photo-check', 'started', 1, ?) ON CONFLICT (draft_id, step) DO UPDATE "

@@ -381,6 +381,26 @@ async def test_photo_never_kept_fails_visibly(world):
     assert row["state"] == "save_failed"
     assert row["problem"] == PHOTO_NOT_KEPT.format(n=2)
     assert row["saved_at"] is None
+    assert len(w.fake.uploads) == 6  # 2 photos, each sent 3 times
+
+
+async def test_photo_not_kept_then_retry_saves(world):
+    w = world
+    (did,) = await w.seed(box=BOX)
+    w.fake.drop_all_attachments = True
+    saver = w.saver()
+    await save(w, saver)
+    for _ in range(4):
+        w.clock.advance(6)
+        await saver.drain()
+    assert (await w.draft(did))["state"] == "save_failed"
+    w.fake.drop_all_attachments = False
+    before = len(w.fake.uploads)
+    await save(w, saver)
+    assert (await w.draft(did))["state"] == "saved"
+    (item,) = w.items()
+    assert sorted(a["title"] for a in item["attachments"]) == ["p1-0-crop.jpg", "p1-0.jpg"]
+    assert len(w.fake.uploads) == before + 2
 
 
 async def test_skipped_crop_not_rechecked(world):

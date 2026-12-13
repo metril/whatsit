@@ -123,6 +123,20 @@ async def test_link_attached_once_even_on_retry(world):  # noqa: F811
     assert len(world.hb.items[world.cid][drill]["attachments"]) == 1
 
 
+async def test_link_answered_but_not_kept_is_not_marked_done(world):  # noqa: F811
+    drill = world.item("Drill", attachments=[])
+    rid, _ = await world.receipt(world.alex, lines=[("Drill", drill, 5)])
+    world.hb.drop_next_link = True
+    r = await approve(world, rid)
+    assert r.status_code == 200 and r.json()["state"] != "saved"
+    (line,) = await lines(world, rid)
+    assert line["linked_at"] is None and line["problem"]
+    r = await world.alex_client.post(f"/api/v1/documents/{rid}/retry")
+    assert r.json()["state"] == "saved"
+    assert len(world.hb.links) == 2
+    assert len(world.hb.items[world.cid][drill]["attachments"]) == 1
+
+
 async def test_existing_link_not_duplicated(world):  # noqa: F811
     by_path = world.item("A", attachments=[{"path": link_url(world), "title": "x"}])
     rid, _ = await world.receipt(world.alex, lines=[("A", by_path, 1)])
