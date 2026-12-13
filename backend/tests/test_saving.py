@@ -13,13 +13,20 @@ from save_kit import KEYS, SESSION, Killed, noisy, open_world
 
 import whatsit
 from whatsit import drafts
-from whatsit.homebox_client import HomeboxClient, HomeboxNotFound, HomeboxUnavailable
+from whatsit.errors import ApiError
+from whatsit.homebox_client import (
+    HomeboxClient,
+    HomeboxNotFound,
+    HomeboxUnauthorized,
+    HomeboxUnavailable,
+)
 from whatsit.saving import (
     AT_ONCE,
     BUG,
     GAVE_UP,
     ITEM_GONE,
     NO_ACCESS,
+    NO_SERVER,
     PHOTO_GONE,
     PHOTO_WAIT_S,
     RECONNECT,
@@ -1068,3 +1075,38 @@ async def test_unusable_key_during_not_found_says_reconnect(world, monkeypatch):
     await save(w)
     row = await w.draft(did)
     assert row["state"] == "saving" and row["problem"] == RECONNECT.format(name="Alex")
+
+
+@pytest.mark.parametrize("unset", [False, True])
+async def test_unusable_key_when_checking_the_item_says_reconnect_or_no_server(
+    world, monkeypatch, unset
+):
+    w = world
+    (did,) = await w.seed()
+
+    async def gone(self, *a, **kw):
+        raise HomeboxNotFound("gone")
+
+    monkeypatch.setattr(HomeboxClient, "update_item", gone)  # after the item is made
+    real = w.state.memberships.client
+    seen = [0]
+
+    async def client(user, cid):
+        seen[0] += 1
+        if seen[0] > 2:  # the check of the item: the key stopped working
+            if unset:
+                raise ApiError(409, "server_not_configured", "x")
+            raise HomeboxUnauthorized("401")
+        return await real(user, cid)
+
+    async def read(self, *a, **kw):
+        raise HomeboxUnauthorized("401")
+
+    if unset:
+        monkeypatch.setattr(w.state.memberships, "client", client)
+    else:
+        monkeypatch.setattr(HomeboxClient, "item", read)
+    await save(w)
+    row = await w.draft(did)
+    want = NO_SERVER if unset else RECONNECT
+    assert row["state"] == "saving" and row["problem"] == want.format(name="Alex")

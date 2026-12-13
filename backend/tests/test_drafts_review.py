@@ -541,3 +541,14 @@ async def test_moving_group_also_clears_failed_saves(hb):
     )
     row = await draft_row(hb, did)
     assert row["state"] == "ready" and row["approved_by"] is None and row["problem"] is None
+
+
+async def test_moving_group_clears_how_it_was_approved(hb):
+    sid, gid, _, did = await seed(hb)
+    assert (await act(hb, did, "approve")).status_code == 200
+    await hb.app.state.db.execute("UPDATE drafts SET approved_how = 'sure' WHERE id = ?", (did,))
+    await hb.client.patch(
+        f"/api/v1/sessions/{sid}/groups/{gid}", json={"place_id": new_id(), "place_path": ["Box"]}
+    )
+    row = await draft_row(hb, did)
+    assert row["state"] == "ready" and row["approved_how"] is None

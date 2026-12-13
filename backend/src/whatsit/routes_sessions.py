@@ -212,7 +212,7 @@ async def patch_group(
         statements.append(
             (  # an approval, or a failed save, was for the old place
                 "UPDATE drafts SET state = 'ready', approved_by = NULL, approved_at = NULL, "
-                "problem = NULL, revision = revision + 1, touched_at = ? "
+                "approved_how = NULL, problem = NULL, revision = revision + 1, touched_at = ? "
                 "WHERE group_id = ? AND state IN ('approved', 'save_failed')",
                 (utcnow(), group.id),
             )

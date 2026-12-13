@@ -7,13 +7,14 @@ import pytest
 import respx
 from conftest import connect_other
 from fake_homebox import new_id
-from save_kit import open_world
+from save_kit import KEYS, open_world
 from shoot import shoot_one
 from test_drafts_review import act, draft_row, seed
 from test_saving import BOX, dies, kill_at, save
 
 from whatsit.errors import ApiError
-from whatsit.saving import NOT_SURE, TARGET_GONE
+from whatsit.homebox_client import HomeboxClient, HomeboxNotFound
+from whatsit.saving import NOT_SURE, QUANTITY_MOVED, TARGET_GONE
 
 
 @pytest.fixture
@@ -106,7 +107,7 @@ async def test_quantity_not_written_before_the_kill_is_written_once(world, monke
 
 async def test_quantity_changed_elsewhere_is_not_added(world, monkeypatch):
     w = world
-    (did,) = await w.seed()
+    (did,) = await w.seed(photos=2)
     item = stock(w)
     await aim(w, did, item["id"], add=True)
     undo = kill_at(monkeypatch, w, "update_item", "before")
@@ -115,9 +116,31 @@ async def test_quantity_changed_elsewhere_is_not_added(world, monkeypatch):
     item["quantity"] = 9  # someone else counted
     await w.saver().drain()
     row = await w.draft(did)
-    assert row["state"] == "save_failed"
-    assert row["problem"] == "Its quantity changed in Homebox; not added."
+    assert row["state"] == "saved" and row["note"] == QUANTITY_MOVED
+    assert len(item["attachments"]) == 2
     assert item["quantity"] == 9 and w.fake.puts == []
+    assert (await w.steps(did))["quantity"] == "done"
+
+
+async def test_a_404_after_a_done_step_keeps_the_steps(world, monkeypatch):
+    w = world
+    (did,) = await w.seed()
+    item = stock(w)
+    await aim(w, did, item["id"], add=True)
+
+    async def refuse(self, *a, **kw):
+        raise HomeboxNotFound("nope")  # a key or permission 404, the item is still there
+
+    real = HomeboxClient.attach_photo
+    monkeypatch.setattr(HomeboxClient, "attach_photo", refuse)
+    await save(w)
+    row = await w.draft(did)
+    assert row["state"] == "save_failed" and row["problem"] == TARGET_GONE
+    assert (await w.steps(did))["quantity"] == "done" and item["quantity"] == 5
+    monkeypatch.setattr(HomeboxClient, "attach_photo", real)
+    await save(w)
+    assert (await w.draft(did))["state"] == "saved"
+    assert item["quantity"] == 5 and len(w.fake.puts) == 1 and len(item["attachments"]) == 1
 
 
 async def test_deleted_target_fails_clearly(world):
@@ -361,3 +384,18 @@ async def test_add_quantity_alone_may_change_before_any_quantity_step(world):
     made = await retarget(w, did, item["id"], add=True)
     assert made.add_quantity is True and made.target_id == item["id"]
     assert "target" in await w.steps(did)
+
+
+async def test_forbidden_save_clears_how_it_was_approved(world):
+    w = world
+    (did,) = await w.seed()
+    await w.db.execute("UPDATE drafts SET approved_how = 'sure' WHERE id = ?", (did,))
+
+    async def lose_access():
+        w.fake.keys[KEYS["Alex"]] = []
+
+    w.fake.after_write = lose_access
+    await save(w)
+    row = await w.draft(did)
+    assert row["state"] == "save_failed" and row["approved_by"] is None
+    assert row["approved_how"] is None

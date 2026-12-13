@@ -290,8 +290,27 @@ class Saver:
         """A 404 after the item was made is also what a deleted place answers. Steps are thrown
         away only when the item itself is confirmed gone; else a retry would make a second one."""
         aimed = await self._db.fetchone("SELECT target_id FROM drafts WHERE id = ?", (did,))
-        if aimed is not None and aimed["target_id"] is not None:  # no place, no create: the item
-            await self._fail(did, TARGET_GONE, forget=True)
+        target = aimed["target_id"] if aimed is not None else None
+        if target is not None:  # no place, no create: the item. Only a gone item forgets steps
+            try:
+                job = await self._load(did)
+            except _Gone:
+                self._forget(did)
+                return
+            except _Failed as failed:
+                await self._fail(did, failed.message, forget=failed.forget)
+                return
+            try:
+                await (await self._client(job)).item(target)
+            except HomeboxNotFound:
+                await self._fail(did, TARGET_GONE, forget=True)
+                return
+            except (ApiError, HomeboxUnauthorized) as exc:
+                await self._no_key(did, exc if isinstance(exc, ApiError) else None)
+                return
+            except Exception:  # not confirmed gone: the steps done stay
+                pass
+            await self._fail(did, TARGET_GONE)
             return
         row = await self._db.fetchone(
             "SELECT homebox_id FROM save_steps WHERE draft_id = ? AND step = 'create' "
@@ -361,7 +380,7 @@ class Saver:
     async def _fail(
         self, did: str, message: str, *, forget: bool = False, unapprove: bool = False
     ) -> None:
-        gone = ", approved_by = NULL, approved_at = NULL" if unapprove else ""
+        gone = ", approved_by = NULL, approved_at = NULL, approved_how = NULL" if unapprove else ""
         statements: list[tuple[str, tuple[Any, ...]]] = [
             (
                 "UPDATE drafts SET state = 'save_failed', problem = ?, revision = revision + 1, "
@@ -509,7 +528,8 @@ class Saver:
         have = current.get("quantity")
         if row is None:
             if not isinstance(have, int):
-                raise _Failed(QUANTITY_MOVED)
+                await self._moved(did)
+                return
             marker = f"{have}->{have + int(job.value.get('quantity', 1))}"
             await self._db.execute(
                 "INSERT INTO save_steps (draft_id, step, marker, outcome, started_at) "
@@ -522,8 +542,19 @@ class Saver:
             await self._done(did, "quantity")
             return
         if have != old:
-            raise _Failed(QUANTITY_MOVED)
+            await self._moved(did)
+            return
         await client.update_item(item_id, current, {"quantity": new})
+        await self._done(did, "quantity")
+
+    async def _moved(self, did: str) -> None:
+        """The quantity is not what it was: nothing is written, the photos go on, and the draft
+        says so when it is saved."""
+        await self._db.execute(
+            "INSERT INTO save_steps (draft_id, step, outcome, finished_at) "
+            "VALUES (?, 'quantity-moved', 'done', ?) ON CONFLICT DO NOTHING",
+            (did, utcnow()),
+        )
         await self._done(did, "quantity")
 
     async def _still_sure(self, did: str) -> None:
@@ -808,6 +839,8 @@ class Saver:
         if left_out:
             text = STILL_PREPARING if left_out == 1 else STILL_PREPARING_MANY
             note = text.format(n=left_out)
+        if "quantity-moved" in await self._steps(did):
+            note = f"{QUANTITY_MOVED} {note}" if note else QUANTITY_MOVED
         now = utcnow()
         # Only while the group is still where the item was put: one statement decides. An item
         # that was there already has no place to keep.
