@@ -75,9 +75,11 @@ def clean(
         if field in ("manufacturer", "model_number") and not photo_sent:
             if " ".join(value.split()).casefold() not in " ".join(text.split()):
                 continue
-        fields[field] = dict(  # keywords: the bulk-approval check looks for the word "sure"
-            value=value, reason=clean_text(said.reason, REASON_CHARS), sure=said.sure
-        )
+        fields[field] = {
+            "value": value,
+            "reason": clean_text(said.reason, REASON_CHARS),
+            "sure": said.sure,
+        }
     picked, new = _tags(result, item, tags)
     place = None
     if places is not None and result.place is not None:
@@ -91,8 +93,10 @@ def clean(
             place = {"id": flat.id, "reason": clean_text(result.place_reason, REASON_CHARS)}
     return {
         "fields": fields,
-        "tags": [dict(id=t.id, name=t.name, new=False, sure=result.tags_sure) for t in picked]
-        + [dict(id=None, name=n, new=True, sure=result.tags_sure) for n in new],
+        "tags": [
+            {"id": t.id, "name": t.name, "new": False, "sure": result.tags_sure} for t in picked
+        ]
+        + [{"id": None, "name": n, "new": True, "sure": result.tags_sure} for n in new],
         "place": place,
     }
 
@@ -107,7 +111,7 @@ def _tags(result: TidyResult, item: dict, tags: list[Tag] | None) -> tuple[list[
         if isinstance(t, dict) and isinstance(t.get("id"), str)
     }
     known = codes(tags)
-    by_name = {t.name.casefold(): t for t in tags}
+    by_name = {" ".join(t.name.split()).casefold(): t for t in tags}
     picked: list[Tag] = []
 
     def take(tag: Tag) -> None:
@@ -203,7 +207,10 @@ class Tidier:
     async def _try(self, tidy_item_id: str) -> str:
         try:
             return await self.suggest(tidy_item_id)
-        except BaseException:  # cancelled, or a bug: the item is tried again later
+        except Exception:  # a bug, perhaps after a paid call: it counts, so it can't go on for ever
+            await self._release(tidy_item_id, attempt=True)
+            raise
+        except BaseException:  # cancelled: the item is tried again later
             await self._release(tidy_item_id)
             raise
 

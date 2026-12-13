@@ -227,6 +227,39 @@ async def test_failed_after_three_attempts(hb):
     assert len(provider.sent) == 3
 
 
+async def test_spending_limit_pauses_and_stays_queued(hb):
+    item = put(hb, "IMG_1")
+    provider, _ = await world(hb, item, monthly_limit_usd=0.000001)
+    await drain(hb)
+    r = await row(hb, item)
+    assert provider.sent == [] and r["state"] == "queued" and r["attempts"] == 0
+    pause = hb.app.state.jobs.gate()
+    assert pause is not None and pause.reason == "limit"
+
+
+async def test_invalid_reply_fails_at_once(hb):
+    item = put(hb, "IMG_1")
+    provider, _ = await world(hb, item)
+    provider.call = _failing(provider, AiError("invalid_response"))
+    await drain(hb)
+    r = await row(hb, item)
+    assert r["state"] == "failed" and len(provider.sent) == 2  # generate retries once
+
+
+async def test_a_bug_after_the_call_counts_an_attempt(hb, monkeypatch):
+    item = put(hb, "IMG_1")
+    provider, _ = await world(hb, item)
+
+    def boom(*args):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr("whatsit.tidy.suggest.clean", boom)
+    for _ in range(3):  # one try a round: the person waits for the next
+        await drain(hb)
+    r = await row(hb, item)
+    assert r["state"] == "failed" and r["attempts"] == 3 and len(provider.sent) == 3
+
+
 async def test_a_wait_counts_no_attempt(hb):
     item = put(hb, "IMG_1")
     provider, _ = await world(hb, item)

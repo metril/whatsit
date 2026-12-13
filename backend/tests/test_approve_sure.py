@@ -130,7 +130,10 @@ def test_bulk_approval_goes_through_is_sure():
     """Every write of `approved_how` = 'sure' sits in `approve_sure`, which asks `is_sure`."""
     found: list[tuple[Path, str]] = []
     for path in SRC.rglob("*.py"):
-        tree = ast.parse(path.read_text())
+        source = path.read_text()
+        if "approved_how" not in source:  # only draft approval is guarded; tidy has its own "sure"
+            continue
+        tree = ast.parse(source)
         for fn in ast.walk(tree):
             if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
@@ -143,6 +146,12 @@ def test_bulk_approval_goes_through_is_sure():
                     for k, v in zip(node.keys, node.values, strict=True)
                 )
                 hit = hit or (isinstance(node, ast.Constant) and node.value == "sure")
+                hit = hit or (
+                    isinstance(node, ast.keyword)
+                    and node.arg == "approved_how"
+                    and isinstance(node.value, ast.Constant)
+                    and node.value.value == "sure"
+                )
                 if hit:
                     found.append((path, fn.name))
     assert found and {f for _, f in found} == {"approve_sure"}, found
