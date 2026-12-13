@@ -70,6 +70,10 @@ export function fakeUploads(me: number | null = 1) {
     stored: [] as string[],
     /** Photo id to the photo it replaces, for uploads that carried `replaces`. */
     replaced: new Map<string, string>(),
+    /** Every photo request's query string, failed or not. */
+    queries: [] as string[],
+    /** A photo upload that names a photo to replace answers 422 bad_replaces. */
+    badReplaces: false,
     sessions: new Set<string>(),
     calls: [] as string[],
   };
@@ -104,6 +108,7 @@ export function fakeUploads(me: number | null = 1) {
       return bad ?? HttpResponse.json({});
     }),
     http.put("/api/v1/sessions/:sid/photos/:pid", async ({ request, params }) => {
+      s.queries.push(new URL(request.url).search);
       if (s.delayPhoto) await new Promise((r) => setTimeout(r, s.delayPhoto));
       if (s.hangAll || s.hang.has(String(params.pid))) {
         s.calls.push("photo");
@@ -111,6 +116,7 @@ export function fakeUploads(me: number | null = 1) {
       }
       const bad = await guard(request, "photo");
       if (bad) return bad;
+      if (s.badReplaces && new URL(request.url).searchParams.get("replaces")) return err(422, "bad_replaces");
       const mine = s.failFor.get(String(params.pid));
       if (mine) return err(mine.status, mine.code);
       if (s.failPhoto) return err(s.failPhoto.status, s.failPhoto.code);

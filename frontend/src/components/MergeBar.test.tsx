@@ -34,4 +34,9 @@ describe("the merge bar", () => {
     await user.click(screen.getByRole("button", { name: "Merge 2" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Someone changed one of these.");
   });
+
+  it("the message sits in a live region that was there first", () => {
+    const { container } = render(<MergeBar picks={[pick("A"), pick("B")]} onMerge={vi.fn()} onDone={() => {}} />);
+    expect(container.querySelector("[role=status]")).toHaveTextContent("Keeping A, the first you chose.");
+  });
 });

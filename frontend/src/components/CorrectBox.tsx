@@ -21,6 +21,12 @@ export function CorrectBox({ draft, onSend }: { draft: Draft; onSend: (words: st
   useEffect(() => {
     if (open) area.current?.focus();
   }, [open]);
+  const was = useRef(draft.correcting);
+  useEffect(() => {
+    // The "Correcting…" line goes when the result arrives: focus that was on it moves to the button.
+    if (was.current && !draft.correcting && (document.activeElement === document.body || document.activeElement === null)) opener.current?.focus();
+    was.current = draft.correcting;
+  }, [draft.correcting]);
   useEffect(() => {
     // After closing, focus goes to what is there now: the button, or the "Correcting…" line.
     if (open || !back.current) return;
@@ -61,8 +67,8 @@ export function CorrectBox({ draft, onSend }: { draft: Draft; onSend: (words: st
     <div className="correct-box">
       <div className="field">
         <label htmlFor={id}>What's wrong?</label>
-        <textarea ref={area} id={id} rows={3} maxLength={CORRECT_MAX} value={words} onChange={(e) => setWords(e.target.value)} />
-        <p className="muted">{words.length} of {CORRECT_MAX}</p>
+        <textarea ref={area} id={id} aria-describedby={`${id}-n`} rows={3} maxLength={CORRECT_MAX} value={words} onChange={(e) => setWords(e.target.value)} />
+        <p id={`${id}-n`} className="muted">{words.length} of {CORRECT_MAX}</p>
       </div>
       {problem && <p className="field-error" role="alert">{problem}</p>}
       <div className="row">

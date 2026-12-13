@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "./Button.tsx";
 
 export interface Pick {
@@ -14,6 +14,10 @@ export function MergeBar({ picks, onMerge, onDone }: { picks: Pick[]; onMerge: (
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [first] = picks;
+  const text = picks.length < 2 ? "Choose two or more items." : `Keeping ${first.name || "an unnamed item"}, the first you chose.`;
+  // The live region is there empty first, so that the first message is read out.
+  const [said, setSaid] = useState("");
+  useEffect(() => setSaid(text), [text]);
   async function press() {
     setBusy(true);
     setProblem(null);
@@ -29,7 +33,7 @@ export function MergeBar({ picks, onMerge, onDone }: { picks: Pick[]; onMerge: (
       <div className="save-line">
         <Button variant="primary" busy={busy} unavailable={picks.length < 2} onClick={() => void press()}>Merge {picks.length}</Button>
         <Button onClick={onDone}>Done</Button>
-        <p aria-live="polite">{picks.length < 2 ? "Choose two or more items." : `Keeping ${first.name || "an unnamed item"}, the first you chose.`}</p>
+        <p role="status">{said}</p>
       </div>
       {problem && <p className="field-error" role="alert">{problem}</p>}
     </div>

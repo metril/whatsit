@@ -145,8 +145,21 @@ describe("outbox", () => {
     await o.keep(x);
     expect(await sendShot(x)).toMatchObject({ ok: false, kind: "retry" });
     expect(s.replaced.size).toBe(0); // nothing asked the server to drop the old one yet
+    expect(s.queries[0]).toContain(`replaces=${x.replaces}`); // the failed try named it too: the server drops it only on success
     expect(await o.take(x.id)).toBeDefined(); // the new photo is still on the phone
     expect(await sendShot(x)).toEqual({ ok: true });
     expect(s.replaced.get(x.id)).toBe(x.replaces);
+  });
+
+  it("a refused replaces is sent again as a new photo of the same item", async () => {
+    const s = fakeUploads(1);
+    s.badReplaces = true;
+    const x = shot({ replaces: "00000000-0000-4000-8000-0000000000aa" });
+    expect(await sendShot(x)).toEqual({ ok: true });
+    expect(s.stored).toEqual([x.id]);
+    expect(s.replaced.size).toBe(0);
+    expect(s.queries).toHaveLength(2);
+    expect(s.queries[1]).not.toContain("replaces");
+    expect(s.queries[1]).toContain(`group=${x.groupId}`);
   });
 });

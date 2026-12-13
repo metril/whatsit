@@ -245,11 +245,14 @@ function Session({ who, sessionId, onExposed }: { who: ShootWho; sessionId: stri
     addFrame({ key: shot.id, url, item: g.item, safety: "saving", groupId: g.id });
     setCount((n) => n + 1);
     if (prefs.collectionId !== c.collectionId) remember({ collectionId: c.collectionId, placeId: c.placeId, placePath: c.placePath });
-    settle(await outbox.keep(shot), shot, blob);
+    const kept = await outbox.keep(shot);
+    if (shot.replaces) navigate(pathname, { replace: true }); // used: a reload must not arm it again
+    settle(kept, shot, blob);
   }
 
   /** The item a photo goes into, decided at the tap: a new one, or the one in progress. */
   function itemFor(kind: "new" | "same"): Group | null {
+    if (retake.current && group.current) return group.current; // a retake: the shutter and "Same item" both shoot into that item
     if (kind === "same" && group.current) return group.current;
     if (kind === "same") return null;
     group.current = { id: newId(), item: ++items.current, n: 0 };

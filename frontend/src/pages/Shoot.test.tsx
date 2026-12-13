@@ -98,6 +98,26 @@ describe.each(["live", "phone"] as const)("with the %s camera", (mode) => {
     expect(screen.queryByText(/Retaking a photo/)).not.toBeInTheDocument();
   });
 
+  it("the shutter shoots a retake into the item, and the address is cleaned", async () => {
+    hung();
+    const user = userEvent.setup();
+    const GID = "9a000000-0000-4000-8000-000000000001";
+    const OLD = "00000000-0000-4000-8000-0000000000aa";
+    renderApp(`/shoot/5e550000-0000-4000-8000-000000000001?group=${GID}&replaces=${OLD}`);
+    await screen.findByText(/Retaking a photo/);
+    await waitFor(() => expect(isOff(shutter())).toBe(false));
+    await press(user);
+    await total(1);
+    const [row] = await kept();
+    expect(row.groupId).toBe(GID);
+    expect(row.replaces).toBe(OLD);
+    expect(screen.queryByText(/Retaking a photo/)).not.toBeInTheDocument();
+    await waitFor(() => expect(where().search).toBe("")); // a reload can't arm it again
+    await press(user);
+    await total(2);
+    expect((await kept())[1].replaces).toBeUndefined();
+  });
+
   it("each shutter tap is a new item; same item adds to it", async () => {
     hung();
     const user = userEvent.setup();

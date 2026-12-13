@@ -262,7 +262,7 @@ export function Sheet({ user }: { user: User }) {
   function endSelecting() {
     setSelecting(false);
     setChosen([]);
-    setTimeout(() => selectButton.current?.focus()); // the button was away while choosing
+    setTimeout(() => (selectButton.current ?? list.current?.querySelector<HTMLElement>("[data-frame]"))?.focus());
   }
   async function merge(picks: Draft[]) {
     const [keep, ...others] = picks;
@@ -342,7 +342,7 @@ export function Sheet({ user }: { user: User }) {
         <div className="row">
           <Link className="btn btn-primary" to={`/shoot/${session.id}`} onClick={addPhotos}>Add photos</Link>
           <Button busy={busy} onClick={() => void finish(!session.finished)}>{session.finished ? "Reopen" : "Finish"}</Button>
-          {groups.length > 1 && !selecting && <Button ref={selectButton} onClick={() => setSelecting(true)}>Select</Button>}
+          {(groups.length > 1 || selecting) && <Button ref={selectButton} onClick={() => (selecting ? endSelecting() : setSelecting(true))}>{selecting ? "Stop selecting" : "Select"}</Button>}
         </div>
       </div>
 
@@ -356,6 +356,7 @@ export function Sheet({ user }: { user: User }) {
         unreadGroups={unread.length}
         onReadAll={() => void ask(() => api.recogniseSession(sessionId))}
       />
+      {selecting && <p className="muted">Only items that are not yet approved can be merged.</p>}
       {q.isError && <Trouble error={q.error} hasData onRetry={() => void q.refetch()} />}
       {note && <Notice tone="error">{note}</Notice>}
       {lost.length > 0 && (

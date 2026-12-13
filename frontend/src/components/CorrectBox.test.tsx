@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { draft } from "../test/drafts.ts";
@@ -36,6 +36,21 @@ describe("the correct box", () => {
     render(<CorrectBox draft={draft("g", "Nuts")} onSend={vi.fn()} />);
     await user.click(screen.getByRole("button", { name: "Tell AI what's wrong" }));
     await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "Tell AI what's wrong" })).toHaveFocus();
+  });
+
+  it("focus goes back to the button when the correction is done", async () => {
+    const user = userEvent.setup();
+    const sent = vi.fn(async () => {
+      // The server's answer puts the item into correcting before the call returns.
+      rerender(<CorrectBox draft={draft("g", "Nuts", { correcting: true })} onSend={sent} />);
+    });
+    const { rerender } = render(<CorrectBox draft={draft("g", "Nuts")} onSend={sent} />);
+    await user.click(screen.getByRole("button", { name: "Tell AI what's wrong" }));
+    await user.type(screen.getByRole("textbox", { name: "What's wrong?" }), "Wing nuts");
+    await user.click(screen.getByRole("button", { name: "Send correction" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveFocus());
+    rerender(<CorrectBox draft={draft("g", "Wing nuts")} onSend={sent} />);
     expect(screen.getByRole("button", { name: "Tell AI what's wrong" })).toHaveFocus();
   });
 });

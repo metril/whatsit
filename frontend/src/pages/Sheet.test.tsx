@@ -812,6 +812,8 @@ describe("sure drafts", () => {
     open();
     await screen.findByRole("list", { name: /order they were shot/ });
     await user.click(screen.getByRole("button", { name: "Select" }));
+    expect(screen.getByRole("button", { name: "Stop selecting" })).toHaveFocus(); // focus doesn't fall to the page
+    expect(screen.getByText("Only items that are not yet approved can be merged.")).toBeInTheDocument();
     await user.click(screen.getByRole("checkbox", { name: "Select item 2" }));
     await user.click(screen.getByRole("checkbox", { name: "Select item 1" }));
     expect(screen.getByText("Keeping Nuts, the first you chose.")).toBeInTheDocument();
