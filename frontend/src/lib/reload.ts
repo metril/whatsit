@@ -11,3 +11,12 @@ export function reloadOnce(go: () => void = () => location.reload()): boolean {
   go();
   return true;
 }
+
+/** A page loaded fine, so the next stale-file error may reload again. */
+export function clearReloadGuard() {
+  try {
+    sessionStorage.removeItem(FLAG);
+  } catch {
+    /* no storage: nothing to clear */
+  }
+}

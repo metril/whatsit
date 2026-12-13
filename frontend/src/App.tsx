@@ -1,7 +1,7 @@
-import { lazy } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { ApiError } from "./api/client.ts";
 import { useMe } from "./api/query.ts";
+import { lazyPage } from "./lib/lazyPage.ts";
 import { person } from "./capture/person.ts";
 import { Shell } from "./components/Shell.tsx";
 import { Loading, Unreachable } from "./components/Screens.tsx";
@@ -11,17 +11,17 @@ import type { ShootWho } from "./pages/Shoot.tsx";
 import { SignIn } from "./pages/SignIn.tsx";
 
 // Pages load when first opened; the shoot screen and sign-in stay in the main file so they work offline.
-const Connections = lazy(() => import("./pages/Connections.tsx").then((m) => ({ default: m.Connections })));
-const Ask = lazy(() => import("./pages/Ask.tsx").then((m) => ({ default: m.Ask })));
-const Find = lazy(() => import("./pages/Find.tsx").then((m) => ({ default: m.Find })));
-const Documents = lazy(() => import("./pages/Documents.tsx").then((m) => ({ default: m.Documents })));
-const Receipt = lazy(() => import("./pages/Receipt.tsx").then((m) => ({ default: m.Receipt })));
-const Tidy = lazy(() => import("./pages/Tidy.tsx").then((m) => ({ default: m.Tidy })));
-const TidyRun = lazy(() => import("./pages/TidyRun.tsx").then((m) => ({ default: m.TidyRun })));
-const Labels = lazy(() => import("./pages/Labels.tsx").then((m) => ({ default: m.Labels })));
-const Home = lazy(() => import("./pages/Home.tsx").then((m) => ({ default: m.Home })));
-const Settings = lazy(() => import("./pages/Settings.tsx").then((m) => ({ default: m.Settings })));
-const Sheet = lazy(() => import("./pages/Sheet.tsx").then((m) => ({ default: m.Sheet })));
+const Connections = lazyPage(() => import("./pages/Connections.tsx"), "Connections");
+const Ask = lazyPage(() => import("./pages/Ask.tsx"), "Ask");
+const Find = lazyPage(() => import("./pages/Find.tsx"), "Find");
+const Documents = lazyPage(() => import("./pages/Documents.tsx"), "Documents");
+const Receipt = lazyPage(() => import("./pages/Receipt.tsx"), "Receipt");
+const Tidy = lazyPage(() => import("./pages/Tidy.tsx"), "Tidy");
+const TidyRun = lazyPage(() => import("./pages/TidyRun.tsx"), "TidyRun");
+const Labels = lazyPage(() => import("./pages/Labels.tsx"), "Labels");
+const Home = lazyPage(() => import("./pages/Home.tsx"), "Home");
+const Settings = lazyPage(() => import("./pages/Settings.tsx"), "Settings");
+const Sheet = lazyPage(() => import("./pages/Sheet.tsx"), "Sheet");
 
 export function App() {
   const me = useMe();
