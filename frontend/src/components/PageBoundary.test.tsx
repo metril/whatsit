@@ -64,4 +64,15 @@ describe("PageBoundary", () => {
     await screen.findByText("Loaded");
     expect(reloadOnce(go)).toBe(true);
   });
+
+  it("a file that never arrived (the error was held back for a reload) does not clear the reload guard", async () => {
+    const go = vi.fn();
+    reloadOnce(go); // the reload that is under way
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const Gone = lazyPage(() => Promise.resolve(undefined as never), "Gone");
+    render(<MemoryRouter><PageBoundary><Suspense fallback={null}><Gone /></Suspense></PageBoundary></MemoryRouter>);
+    await screen.findByRole("heading", { name: "This page needs a fresh copy." });
+    expect(reloadOnce(go), "no second reload: the guard stays set").toBe(false);
+    quiet.mockRestore();
+  });
 });

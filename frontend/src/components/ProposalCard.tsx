@@ -63,7 +63,7 @@ function One({ tid, item, index, onDone }: { tid: string; item: TidyItem; index:
   return (
     <li className="tidy-card">
       <Film small frame={String(index + 1)} label={item.state} aria-labelledby={`${item.id}-h`}>
-        <h4 id={`${item.id}-h`}>{item.name}</h4>
+        <h3 id={`${item.id}-h`}>{item.name}</h3>
         {item.state === "ready" ? (
           <>
             {item.suggestions.filter((s) => PLAIN.has(s.field)).map((s) => (

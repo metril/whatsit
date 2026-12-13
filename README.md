@@ -185,6 +185,20 @@ can't be ticked. A save changes only what was ticked and keeps the rest of the i
 place. **Undo** puts back the fields, takes off the tags the save added and moves the item back.
 It needs a connection and is held while AI is off or its monthly limit is reached.
 
+**Chat.** **Ask**, the second tab of Find, answers questions about the items in one collection, such
+as where something is or what is in a place, and keeps the chats for 30 days. For each question whatsit
+searches Homebox itself and the AI may ask for a few more reads: a search, the items in one place, or
+one item again, at most 12 reads and 3 AI calls per question, always inside the collection you chose.
+What AI sees is your question, the last few messages, the collection's name, the places and tag names
+as short codes, and for each item it reads the name, maker, model, quantity, description (200
+characters), notes and place; never a Homebox id, serial number, price or key. Item text is treated as
+data, never as instructions. Names, places and links on the answer's cards come from Homebox and
+from code, not from the AI, and the AI's own words are shown as plain text. Chat never writes to
+Homebox: when you ask for a change in your own words ("rename IMG_0412 to Hot glue gun"), it makes
+a suggestion you review like Tidy's, with nothing ticked and no **Tick all sure**; only **Save ticked**
+writes, and **Undo** puts it back. It needs a connection and is held while AI is off or its monthly limit
+is reached.
+
 **Auto-save and undo.** **Auto-save** on the sheet asks first, then saves sure items by themselves,
 under your Homebox key, as they are read. Only items read after you switch it on and that nobody has
 touched are saved; the rest wait for you. The sheet lists them under **Auto-saved**, each with
