@@ -143,7 +143,7 @@ async def test_reads_use_only_the_chat_collection_client(hb):
     assert hb.fake.calls and {c[3] for c in hb.fake.calls} == {hb.collection}
 
 
-READ_ONLY = {"search_items", "item", "places", "items_in"}
+READ_ONLY = {"search_items", "item", "places", "items_in", "tags"}
 WRITERS = (
     {n for n in dir(HomeboxClient) if not n.startswith("_")} - READ_ONLY
     | {"request", "put", "post", "delete", "patch"}
@@ -155,7 +155,9 @@ NO_IMPORT = (
 
 
 def breaks_read_only(source: str) -> list[str]:
-    """Imports of anything that can write, and calls of a write method on any object or alias."""
+    """A guard, not a sandbox: it catches the ways code is likely to write by mistake or by
+    copy-paste. It flags imports of anything that can write, importlib, __import__, getattr, and
+    any write-method name used as an attribute or called, on any object or alias."""
     found = []
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
@@ -165,15 +167,18 @@ def breaks_read_only(source: str) -> list[str]:
         else:
             mods = []
         found += [
-            f"import {m}" for m in mods if any(m == n or m.startswith(n + ".") for n in NO_IMPORT)
+            f"import {m}"
+            for m in mods
+            if any(m == n or m.startswith(n + ".") for n in NO_IMPORT)
+            or m.split(".")[0] == "importlib"
         ]
-        if isinstance(node, ast.Call):
-            f = node.func
-            name = (
-                f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
-            )
-            if name in WRITERS:
-                found.append(f"call {name}")
+        if isinstance(node, ast.Attribute) and node.attr in WRITERS:
+            found.append(f"use {node.attr}")
+        if isinstance(node, ast.Name) and node.id in {"getattr", "__import__", "importlib"}:
+            found.append(f"name {node.id}")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in WRITERS:
+                found.append(f"call {node.func.id}")
     return found
 
 
@@ -186,12 +191,17 @@ def test_chat_package_can_only_read():
 
 
 def test_read_only_rule_bites():
-    assert breaks_read_only("c = self._client\nawait c.update_item(a, b, d)") == [
-        "call update_item"
-    ]
+    assert breaks_read_only("c = self._client\nawait c.update_item(a, b, d)") == ["use update_item"]
+    assert breaks_read_only("f = c.update_item") == ["use update_item"]
+    assert breaks_read_only("c.update_item") == ["use update_item"]
+    assert breaks_read_only("getattr(c, 'update_' + 'item')") == ["name getattr"]
+    assert breaks_read_only("__import__('httpx')") == ["name __import__"]
+    assert breaks_read_only("import importlib") == ["import importlib"]
+    assert breaks_read_only("from importlib import import_module") != []
+    assert breaks_read_only("update_item(a, b, c)") == ["call update_item"]
     assert breaks_read_only("import httpx") == ["import httpx"]
     assert breaks_read_only("from whatsit.tidy.save import approve") != []
-    assert breaks_read_only("await thing.request('PUT', u)") == ["call request"]
+    assert breaks_read_only("await thing.request('PUT', u)") == ["use request"]
     assert breaks_read_only("await client.search_items('x')") == []
 
 
@@ -227,11 +237,13 @@ async def test_chats_dropped_after_30_days(hb):
 async def test_own_chat_404_for_other_person(hb):
     db = hb.app.state.db
     chat = await new_chat(db, hb.user, hb.collection)
-    assert (await own_chat(db, hb.user, chat))["collection_id"] == hb.collection
+    assert (await own_chat(db, hb.user, chat, hb.app.state.memberships))[
+        "collection_id"
+    ] == hb.collection
     _, bea = await second_person(hb)
     for who, cid in ((bea, chat), (hb.user, "missing")):
         with pytest.raises(ApiError) as e:
-            await own_chat(db, who, cid)
+            await own_chat(db, who, cid, hb.app.state.memberships)
         assert e.value.status == 404
 
 
