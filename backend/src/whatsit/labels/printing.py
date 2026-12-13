@@ -7,6 +7,8 @@ send it twice, and a send that may have reached the label maker is never repeate
 """
 
 import json
+import sqlite3
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -30,6 +32,7 @@ VISIBLE = (
     f"{SAVED} AND NOT EXISTS (SELECT 1 FROM photos p WHERE p.id = d.photo_id "
     "AND p.deleted_at IS NOT NULL)"
 )
+STUCK_S = 120  # well past the label maker client's own send timeout
 SHEET = "g.created_at, d.group_id, d.position, d.created_at, d.id"
 
 
@@ -98,6 +101,28 @@ async def _fail(db: Database, print_id: str, problem: str) -> None:
     )
 
 
+async def _release(db: Database, session_id: str) -> None:
+    """A print whose batch was claimed but never sent or recorded (the sender died) is let go
+    after `STUCK_S`, as failed and maybe printed. Nothing is sent again."""
+    old = (datetime.now(UTC) - timedelta(seconds=STUCK_S)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    rows = await db.fetchall(
+        "SELECT id FROM prints WHERE session_id = ? AND state IN ('sending', 'printing') "
+        "AND next_chunk > 0 AND json_array_length(lm_jobs) < next_chunk AND claimed_at < ?",
+        (session_id, old),
+    )
+    for row in rows:
+        await _fail_stuck(db, row["id"], old)
+
+
+async def _fail_stuck(db: Database, print_id: str, old: str) -> None:
+    await db.execute(
+        "UPDATE prints SET state = 'failed', problem = ?, finished_at = ? WHERE id = ? "
+        "AND state IN ('sending', 'printing') AND next_chunk > 0 "
+        "AND json_array_length(lm_jobs) < next_chunk AND claimed_at < ?",
+        (MAYBE, utcnow(), print_id, old),
+    )
+
+
 async def print_labels(state, session_id: str, request_id: str, user: User) -> Print:
     """Start a print of the session's chosen labels. The same `request_id` is the same print."""
     db = state.db
@@ -121,16 +146,23 @@ async def _start(state, session_id: str, request_id: str, user: User) -> Any:
     if any(json.loads(r.definition or "{}").get("tape") != tape for r in chosen):
         raise STALE
     ordered = await print_order(db, chosen)
+    await _release(db, session_id)
     pid = str(uuid4())
     try:
         await db.execute(
-            "INSERT INTO prints (id, session_id, by_user, request_id, label_ids, state, "
-            "created_at) VALUES (?, ?, ?, ?, ?, 'sending', ?)",
-            (pid, session_id, user.id, request_id, json.dumps([r.id for r in ordered]), utcnow()),
+            "INSERT INTO prints (id, session_id, by_user, request_id, label_ids, definitions, "
+            "state, created_at) VALUES (?, ?, ?, ?, ?, ?, 'sending', ?)",
+            (
+                pid,
+                session_id,
+                user.id,
+                request_id,
+                json.dumps([r.id for r in ordered]),
+                json.dumps([json.loads(r.definition or "{}") for r in ordered]),
+                utcnow(),
+            ),
         )
-    except Exception as exc:  # the unique indexes: the same press again, or a print running
-        if "UNIQUE" not in str(exc):
-            raise
+    except sqlite3.IntegrityError:  # the unique indexes: the same press again, or a print running
         again = await db.fetchone(
             "SELECT id, session_id FROM prints WHERE request_id = ?", (request_id,)
         )
@@ -145,9 +177,9 @@ async def _start(state, session_id: str, request_id: str, user: User) -> Any:
 
 async def _claim(db: Database, print_id: str, chunk: int) -> bool:
     row = await db.fetchone(
-        "UPDATE prints SET next_chunk = ? WHERE id = ? AND next_chunk = ? "
+        "UPDATE prints SET next_chunk = ?, claimed_at = ? WHERE id = ? AND next_chunk = ? "
         "AND state IN ('sending', 'printing') RETURNING id",
-        (chunk + 1, print_id, chunk),
+        (chunk + 1, utcnow(), print_id, chunk),
     )
     return row is not None
 
@@ -155,8 +187,10 @@ async def _claim(db: Database, print_id: str, chunk: int) -> bool:
 async def _send(state, print_id: str, chunk: int) -> bool:
     """Send one claimed batch. False when it held nothing to print (everything in it is gone)."""
     db = state.db
-    row = await db.fetchone("SELECT label_ids FROM prints WHERE id = ?", (print_id,))
-    ids = json.loads(row["label_ids"])[chunk * MAX_LABELS : (chunk + 1) * MAX_LABELS]
+    row = await db.fetchone("SELECT label_ids, definitions FROM prints WHERE id = ?", (print_id,))
+    span = slice(chunk * MAX_LABELS, (chunk + 1) * MAX_LABELS)
+    ids = json.loads(row["label_ids"])[span]
+    stored = dict(zip(ids, json.loads(row["definitions"])[span], strict=True))
     rows = await _printable(db, ids)
     job = ""
     if rows:
@@ -165,7 +199,7 @@ async def _send(state, print_id: str, chunk: int) -> bool:
             await _fail(db, print_id, OFF)
             return True
         try:
-            job = await maker.print([json.loads(r.definition or "{}") for r in rows])
+            job = await maker.print([stored[r.id] for r in rows])
         except Rejected as exc:
             await _fail(db, print_id, exc.message)
             return True
@@ -174,7 +208,8 @@ async def _send(state, print_id: str, chunk: int) -> bool:
             return True
     await db.execute(
         "UPDATE prints SET lm_jobs = json_insert(lm_jobs, '$[#]', ?), "
-        "state = CASE WHEN state = 'sending' THEN 'printing' ELSE state END WHERE id = ?",
+        "state = CASE WHEN state = 'sending' THEN 'printing' ELSE state END "
+        "WHERE id = ? AND state IN ('sending', 'printing')",
         (job, print_id),
     )
     return bool(rows)
@@ -208,6 +243,9 @@ async def refresh(state, print_id: str) -> Print:
         jobs = json.loads(row["lm_jobs"])
         chunk = row["next_chunk"] - 1
         if chunk < 0 or len(jobs) <= chunk:
+            old = (datetime.now(UTC) - timedelta(seconds=STUCK_S)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            if chunk >= 0 and (row["claimed_at"] or "") < old:
+                await _fail_stuck(db, print_id, old)
             break  # being sent by whoever claimed it
         if jobs[chunk]:
             maker = _maker(state)

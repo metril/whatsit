@@ -2,8 +2,10 @@
 
 import ast
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from conftest import connect_other
 from label_kit import connect_labelmaker, ready_label, saved_item
 from pictures import jpeg
 from shoot import new_id, put_photo, start
@@ -264,19 +266,81 @@ async def test_records_who_pressed_print(hb):
     sid = await start(hb.client, hb.collection)
     lid = await name_label(hb, await saved_item(hb, sid, "A"), sid, "A")
     lm.states[:] = ["done"]
-    me = dict(await hb.app.state.db.fetchone("SELECT id, name FROM users ORDER BY id LIMIT 1"))
+    db = hb.app.state.db
+    me = dict(await db.fetchone("SELECT id, name FROM users ORDER BY id LIMIT 1"))
     r = await press(hb, sid)
     assert r.json()["by"] == me["name"]
-    await poll(hb, r.json()["id"])
-    row = await hb.app.state.db.fetchone(
-        "SELECT printed_by, printed_at FROM labels WHERE id = ?", (lid,)
-    )
-    assert row["printed_by"] == me["id"] and row["printed_at"]
+    hb.fake.keys["bea-key-0002"] = [{"id": hb.collection, "name": "Home"}]
+    other, user = await connect_other(hb, "bea-key-0002")
+    got = await other.get(f"/api/v1/prints/{r.json()['id']}")  # someone else polls
+    assert got.status_code == 200 and got.json()["state"] == "done", got.text
+    row = await db.fetchone("SELECT printed_by, printed_at FROM labels WHERE id = ?", (lid,))
+    assert row["printed_by"] == me["id"] != user.id and row["printed_at"]
     shown = (await hb.client.get(f"/api/v1/sessions/{sid}/labels")).json()["labels"][0]
     assert shown["printed"]["by"] == me["name"]
+    await other.aclose()
 
 
 async def test_label_maker_off_prints_nothing(hb):
     sid = await start(hb.client, hb.collection)
     r = await press(hb, sid)
     assert (r.status_code, r.json()["error"]["code"]) == (503, "labelmaker_off")
+
+
+async def _stuck(hb, sid, seconds_ago):
+    """A print whose first batch was claimed and never recorded: the sender died."""
+    lm = await connect_labelmaker(hb)
+    await name_label(hb, await saved_item(hb, sid, "A"), sid, "A")
+    lm.states[:] = ["done"]
+    prid = new_id()
+    db = hb.app.state.db
+    lid = (await db.fetchone("SELECT id FROM labels WHERE session_id = ?", (sid,)))["id"]
+    user = (await db.fetchone("SELECT id FROM users ORDER BY id LIMIT 1"))["id"]
+    then = (datetime.now(UTC) - timedelta(seconds=seconds_ago)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    await db.execute(
+        "INSERT INTO prints (id, session_id, by_user, request_id, label_ids, definitions, "
+        "lm_jobs, next_chunk, claimed_at, state, created_at) "
+        "VALUES (?, ?, ?, ?, ?, '[]', '[]', 1, ?, 'sending', ?)",
+        (prid, sid, user, new_id(), json.dumps([lid]), then, then),
+    )
+    return lm, prid
+
+
+async def test_old_claim_is_released_without_printing(hb):
+    sid = await start(hb.client, hb.collection)
+    lm, prid = await _stuck(hb, sid, 600)
+    r = await hb.client.get(f"/api/v1/prints/{prid}")
+    assert r.json()["state"] == "failed" and "may have printed" in r.json()["problem"]
+    assert r.json()["printed_ids"] == [] and lm.prints == []
+    assert (await press(hb, sid)).status_code == 202  # the session is free again
+    assert len(lm.prints) == 1
+
+
+async def test_press_releases_an_old_claim_when_nobody_polls(hb):
+    sid = await start(hb.client, hb.collection)
+    lm, prid = await _stuck(hb, sid, 600)
+    assert (await press(hb, sid)).status_code == 202
+    assert (await hb.client.get(f"/api/v1/prints/{prid}")).json()["state"] == "failed"
+    assert len(lm.prints) == 1  # only the new press printed
+
+
+async def test_fresh_claim_is_left_alone(hb):
+    sid = await start(hb.client, hb.collection)
+    lm, prid = await _stuck(hb, sid, 5)
+    r = await hb.client.get(f"/api/v1/prints/{prid}")
+    assert r.json()["state"] == "sending" and lm.prints == []
+    assert (await press(hb, sid)).status_code == 409
+
+
+async def test_later_chunk_sends_the_design_pressed(hb):
+    lm = await connect_labelmaker(hb)
+    sid = await start(hb.client, hb.collection)
+    ids = await many(hb, sid, 101)
+    lm.states[:] = ["done"]
+    r = await press(hb, sid)
+    await hb.app.state.db.execute(
+        "UPDATE labels SET definition = replace(definition, 'n100', 'changed') WHERE id = ?",
+        (ids[100],),
+    )
+    await poll(hb, r.json()["id"])
+    assert sent(lm)[1] == ["n100"]

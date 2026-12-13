@@ -28,6 +28,8 @@ CREATE TABLE prints (
     lm_jobs TEXT NOT NULL DEFAULT '[]',
     printed_ids TEXT NOT NULL DEFAULT '[]',
     next_chunk INTEGER NOT NULL DEFAULT 0,
+    claimed_at TEXT,
+    definitions TEXT NOT NULL DEFAULT '[]',
     state TEXT NOT NULL CHECK (state IN ('sending', 'printing', 'done', 'failed')),
     problem TEXT,
     created_at TEXT NOT NULL,
