@@ -28,6 +28,7 @@ from whatsit.tidy.view import (
 )
 
 NOTHING_TICKED = ApiError(422, "nothing_ticked", "Tick something to save first.")
+PLACE_STAYED = "Everything else is back. Move it back in Homebox."
 TAG_GONE = ApiError(409, "stale", "A tag was removed in Homebox. Reload and try again.")
 
 
@@ -254,12 +255,36 @@ async def undo(state: Any, user: User, tid: str, iid: str, revision: int, anyway
     if row["state"] != "saved" or not row["before"]:
         raise NOT_CHANGEABLE
     before = json.loads(row["before"])
-    if before["moved"] and not before["parent"]:
-        raise ApiError(
-            409, "cannot_undo_place",
-            "It had no place before, so whatsit can't put it back. Move it back in Homebox.",
-        )  # fmt: skip
     saved = json.loads(row["after"]) if row["after"] else None
+    client = await state.memberships.client(user, cid)
+    try:
+        try:
+            current = await client.item(row["item_id"])
+        except HomeboxNotFound:
+            await db.execute(
+                "UPDATE tidy_items SET state = 'gone', problem = ?, revision = revision + 1 "
+                "WHERE id = ? AND revision = ? AND state = 'saved'",
+                (GONE, iid, revision),
+            )
+            return await item_view(state, user, tid, iid, fresh=False)
+        seen = _differs(saved, snapshot(current)) if saved is not None else ["everything"]
+        if seen and not anyway:  # before claiming: a refusal leaves the revision as it was
+            raise ApiError(
+                409,
+                "item_changed",
+                "Changed in Homebox since saving: " + ", ".join(seen) + ".",
+                {"changes": seen},
+            )
+    except HomeboxError as exc:
+        raise await state.memberships.translate(user, cid, exc) from None
+    changes: dict[str, Any] = dict(before["fields"])
+    if before["added"]:
+        changes["tagIds"] = [t for t in _tag_ids(current) if t not in before["added"]]
+    stayed = before["moved"] and not before["parent"]  # had no place: Homebox can't be told none
+    if before["moved"] and not stayed:
+        changes["parentId"] = before["parent"]
+        if current.get("locationId") is not None:
+            changes["locationId"] = before["parent"]
     claimed = await db.fetchall(
         "UPDATE tidy_items SET revision = revision + 1 "
         "WHERE id = ? AND revision = ? AND state = 'saved' RETURNING id",
@@ -268,30 +293,7 @@ async def undo(state: Any, user: User, tid: str, iid: str, revision: int, anyway
     if not claimed:  # another press got there first
         raise STALE
     held = revision + 1
-    client = await state.memberships.client(user, cid)
     try:
-        try:
-            current = await client.item(row["item_id"])
-        except HomeboxNotFound:
-            await db.execute(
-                "UPDATE tidy_items SET state = 'gone', problem = ?, revision = revision + 1 "
-                "WHERE id = ? AND revision = ?", (GONE, iid, held))  # fmt: skip
-            return await item_view(state, user, tid, iid, fresh=False)
-        seen = _differs(saved, snapshot(current)) if saved is not None else ["everything"]
-        if seen and not anyway:
-            raise ApiError(
-                409,
-                "item_changed",
-                "Changed in Homebox since saving: " + ", ".join(seen) + ".",
-                {"changes": seen},
-            )
-        changes: dict[str, Any] = dict(before["fields"])
-        if before["added"]:
-            changes["tagIds"] = [t for t in _tag_ids(current) if t not in before["added"]]
-        if before["moved"]:
-            changes["parentId"] = before["parent"]
-            if current.get("locationId") is not None:
-                changes["locationId"] = before["parent"]
         await client.update_item(row["item_id"], current, changes)
     except BaseException as exc:
         await db.execute(  # let it be tried again: the revision moves on, never back
@@ -302,9 +304,9 @@ async def undo(state: Any, user: User, tid: str, iid: str, revision: int, anyway
             raise await state.memberships.translate(user, cid, exc) from None
         raise
     done = await db.fetchall(
-        "UPDATE tidy_items SET state = 'undone', undone_at = ?, revision = revision + 1 "
-        "WHERE id = ? AND revision = ? AND state = 'saved' RETURNING id",
-        (utcnow(), iid, held),
+        "UPDATE tidy_items SET state = 'undone', undone_at = ?, problem = ?, "
+        "revision = revision + 1 WHERE id = ? AND revision = ? AND state = 'saved' RETURNING id",
+        (utcnow(), PLACE_STAYED if stayed else None, iid, held),
     )
     if not done:
         raise STALE

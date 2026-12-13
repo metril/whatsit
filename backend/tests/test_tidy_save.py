@@ -503,13 +503,29 @@ async def test_double_undo_writes_once(hb):
     assert late.status_code == 409 and len(hb.fake.puts) == puts + 1
 
 
-async def test_undo_of_a_move_from_no_place_is_refused_plainly(hb):
+async def test_undo_of_a_move_from_no_place_puts_back_the_rest(hb):
     bench = hb.fake.place("Bench")
     hb.fake.trees[hb.collection] = [bench]
     item = put(hb, "Drill")  # no place yet
     tid, iid = await make(hb, item, fields={"name": NAME}, place={"id": bench["id"], "reason": ""})
     assert (await approve(hb, tid, iid, fields=["name"], place=True)).status_code == 200
-    puts = len(hb.fake.puts)
     r = await undo(hb, tid, iid)
-    assert r.status_code == 409 and "Move it back in Homebox" in r.json()["error"]["message"]
-    assert len(hb.fake.puts) == puts and (await row(hb, iid))["state"] == "saved"
+    assert r.status_code == 200 and r.json()["state"] == "undone"
+    assert r.json()["problem"] == "Everything else is back. Move it back in Homebox."
+    assert stored(hb, item)["name"] == "Drill"
+    assert stored(hb, item)["parent"]["id"] == bench["id"]  # the place is left alone
+    assert "parentId" not in hb.fake.puts[-1] or hb.fake.puts[-1]["parentId"] == bench["id"]
+    assert (await row(hb, iid))["problem"] == r.json()["problem"]
+
+
+async def test_undo_changed_then_anyway_with_the_same_revision(hb):
+    item, tid, iid = await saved_one(hb)
+    stored(hb, item)["quantity"] = 7
+    rev = await revision(hb, iid)
+    puts = len(hb.fake.puts)
+    r = await undo(hb, tid, iid, rev)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "item_changed"
+    assert await revision(hb, iid) == rev and len(hb.fake.puts) == puts  # nothing used up
+    r = await undo(hb, tid, iid, rev, anyway=True)
+    assert r.status_code == 200 and r.json()["state"] == "undone"
+    assert stored(hb, item)["name"] == "IMG_1" and stored(hb, item)["quantity"] == 7
