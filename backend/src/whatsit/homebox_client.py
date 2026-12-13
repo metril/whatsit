@@ -9,6 +9,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID
 
 from whatsit.schemas import Collection, Place, Tag, normal_name, uuid_text
@@ -415,6 +416,24 @@ class HomeboxClient:
         if not isinstance(data, dict):
             raise _odd()
         return data
+
+    async def barcode(self, code: str) -> list[dict]:
+        """What Homebox's product lookup knows about a barcode. 204 is "nothing", not trouble."""
+        data = await self.request(
+            "GET", "/v1/products/search-from-barcode", params={"productEAN": code}, timeout=5.0
+        )
+        if data is None:
+            return []
+        return [r for r in _rows(data) if isinstance(r, dict)]
+
+    async def by_asset(self, asset_id: str) -> dict | None:
+        """The item with an asset number (Homebox answers with a page of them), or None."""
+        data = await self.request("GET", f"/v1/assets/{quote(asset_id, safe='')}")
+        rows = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            raise _odd()
+        first = next((r for r in rows if isinstance(r, dict)), None)
+        return first
 
     async def update_item(self, item_id: str, current: dict, changes: dict) -> None:
         await self.request(

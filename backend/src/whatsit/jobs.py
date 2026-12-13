@@ -18,9 +18,10 @@ from uuid import uuid4
 
 from whatsit.ai import AiError, Pause
 from whatsit.ai.client import finish
+from whatsit.codes import Code
 from whatsit.db import utcnow
 from whatsit.errors import ApiError
-from whatsit.recognise import Item, read, tags_for
+from whatsit.recognise import Item, hints_for, read, tags_for
 from whatsit.recognise.correct import correct
 from whatsit.services.ai import NAMES
 from whatsit.sessions import find_group, find_photo, find_session, order_photos
@@ -717,6 +718,7 @@ class Jobs:
         )
         person = await get_user(db, job["person_id"]) if job["person_id"] is not None else None
         tags = await tags_for(state, person, session.collection_id) if person else None
+        hints = await self._hints(person, session.collection_id, sent)
         draft = None
         if job["kind"] == "correct":
             draft = await db.fetchone(
@@ -738,10 +740,16 @@ class Jobs:
                     job["words"],
                     person_id=person.id,
                     group_id=group.id,
+                    hints=hints,
                 )
             else:
                 items = await read(
-                    state.ai, pictures, tags, person_id=job["person_id"], group_id=group.id
+                    state.ai,
+                    pictures,
+                    tags,
+                    person_id=job["person_id"],
+                    group_id=group.id,
+                    hints=hints,
                 )
         except AiError as exc:
             await self._failed_call(job, exc, fp)
@@ -757,6 +765,21 @@ class Jobs:
         self._contact(rejected=False)
         if self._gate and self._gate.reason == "limit":
             self._gate = None  # a call settled: money may be free again
+
+    async def _hints(self, person: Any, collection_id: str, sent: list[Any]) -> list[str]:
+        """Product lookups for the barcodes on the photos sent, as sentences. Never raises."""
+        photos: list[tuple[int, list[Code]]] = []
+        for n, shot in enumerate(sent, 1):
+            row = await self._db.fetchone("SELECT codes FROM photos WHERE id = ?", (shot.id,))
+            try:
+                found = [Code(c["format"], c["text"]) for c in json.loads(row["codes"])]
+            except (TypeError, ValueError, KeyError):
+                found = []
+            if found:
+                photos.append((n, found))
+        if not photos:
+            return []
+        return await hints_for(self._state, person, collection_id, photos, now=self._clock())
 
     def _contact(self, *, rejected: bool) -> None:
         """The service answered, so trouble reaching it or paying it is over."""

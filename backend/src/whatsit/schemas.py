@@ -98,6 +98,7 @@ class SettingsIn(BaseModel):
     ai_model: Text | None = None
     monthly_limit_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     ai_send_tags: bool | None = None
+    barcode_lookup: bool | None = None
     photo_keep_days: int | None = Field(default=None, ge=1, le=365, strict=True)
     anthropic_key: Secret = None
     openai_key: Secret = None
@@ -207,6 +208,7 @@ class AiOut(BaseModel):
     model: str | None
     monthly_limit_usd: float | None
     ai_send_tags: bool
+    barcode_lookup: bool
     anthropic_key: SecretState
     openai_key: SecretState
     gemini_key: SecretState

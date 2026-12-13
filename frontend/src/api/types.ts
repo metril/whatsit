@@ -43,6 +43,7 @@ export interface Settings {
     model: string | null;
     monthly_limit_usd: number | null;
     ai_send_tags: boolean;
+    barcode_lookup: boolean;
     anthropic_key: Secret;
     openai_key: Secret;
     gemini_key: Secret;
@@ -63,6 +64,7 @@ export type SettingsIn = Partial<{
   ai_model: string | null;
   monthly_limit_usd: number | null;
   ai_send_tags: boolean | null;
+  barcode_lookup: boolean | null;
   anthropic_key: string | null;
   openai_key: string | null;
   gemini_key: string | null;

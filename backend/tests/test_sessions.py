@@ -277,6 +277,7 @@ CASES = {
         json={"revision": 1, "item_id": None, "add_quantity": False}
     ),
     ("GET", "/api/v1/sessions/{sid}/items"): lambda i: dict(params={"q": "x"}),
+    ("POST", "/api/v1/collections/{cid}/scan"): lambda i: dict(content=jpeg()),
 }
 IDS = ("{sid}", "{gid}", "{pid}", "{cid}", "{did}")
 

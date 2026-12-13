@@ -50,6 +50,9 @@ class FakeHomebox:
         self.tags: dict[str, list[dict]] = {}  # collection id -> [{"id", "name"}]
         self.items: dict[str, dict[str, dict]] = {}  # collection id -> id -> item (GET shape)
         self.puts: list[dict] = []
+        self.products: dict[str, list[dict]] = {}  # barcode -> what the product lookup finds
+        self.barcode_queries: list[str] = []
+        self.barcode_down = False  # the product lookup answers 503
         self.uploads: list[dict] = []
         self.state_file = state_file  # when set, rewritten after every write (see load_state)
         self.after_write: Callable[[], Awaitable[None]] | None = None  # runs once a write is kept
@@ -153,6 +156,17 @@ class FakeHomebox:
             return await self._after_write(httpx.Response(201, json=made))
         if path == "/v1/tags":
             return httpx.Response(200, json=self.tags.get(tenant, []))
+        if path == "/v1/products/search-from-barcode":
+            code = request.url.params.get("productEAN", "")
+            self.barcode_queries.append(code)
+            if self.barcode_down:
+                return httpx.Response(503, text="down")
+            found = self.products.get(code)
+            return httpx.Response(200, json=found) if found else httpx.Response(204)
+        if path.startswith("/v1/assets/"):  # like Homebox: a page of the items with that asset id
+            asset = path.removeprefix("/v1/assets/")
+            rows = [r for r in self.items.get(tenant, {}).values() if r.get("assetId") == asset]
+            return httpx.Response(200, json={"items": rows, "total": len(rows), "page": 1})
         if path == "/v1/entities/tree":
             return httpx.Response(200, json=self.trees[tenant])
         if path == "/v1/entity-types":
@@ -165,7 +179,9 @@ class FakeHomebox:
             if item is None and len(rest) == 1 and request.method == "GET":
                 place = self.find(tenant, rest[0])  # a place is an entity too
                 if place is not None:
-                    return httpx.Response(200, json={"id": place["id"], "name": place["name"]})
+                    body = {"id": place["id"], "name": place["name"]}
+                    body["entityType"] = {"isLocation": True}
+                    return httpx.Response(200, json=body)
             if item is None:
                 return httpx.Response(404, json={"error": "nope"})
             if len(rest) == 1 and request.method == "GET":

@@ -5,13 +5,14 @@ from dataclasses import replace
 
 from whatsit.ai import AiError, prepare, to_unit
 from whatsit.ai.client import Ai
+from whatsit.recognise.lookup import hints_for
 from whatsit.recognise.prompt import SENDS, build, label
 from whatsit.recognise.rules import clean_found, too_many
 from whatsit.recognise.schema import Found, Item, Recognised
 from whatsit.recognise.tags import tags_for
 from whatsit.schemas import Tag
 
-__all__ = ["SENDS", "Item", "read", "read_pairs", "tags_for"]
+__all__ = ["SENDS", "Item", "hints_for", "read", "read_pairs", "tags_for"]
 
 
 async def read(
@@ -21,9 +22,10 @@ async def read(
     *,
     person_id: int | None,
     group_id: str | None,
+    hints: list[str] | None = None,
 ) -> list[Item]:
     """`photos` are (photo id, view JPEG). Raises AiError or Paused; an empty list is "nothing"."""
-    pairs = await read_pairs(ai, photos, tags, person_id=person_id, group_id=group_id)
+    pairs = await read_pairs(ai, photos, tags, person_id=person_id, group_id=group_id, hints=hints)
     return [item for _, item in pairs]
 
 
@@ -36,13 +38,15 @@ async def read_pairs(
     group_id: str | None,
     task: str = "recognise",
     correction: tuple[dict, str] | None = None,
+    hints: list[str] | None = None,
 ) -> list[tuple[Found, Item]]:
     """`read`, with what the AI said before our rules beside what is kept. The photo check uses
-    it, with its own `task` name in the usage table. `correction`: see `prompt.build`."""
+    it, with its own `task` name in the usage table. `correction`, `hints`: see
+    `prompt.build`."""
     provider = ai.provider()
     images = [await asyncio.to_thread(prepare, view, provider) for _, view in photos]
     images = [label(n, i) for n, i in enumerate(images, 1)]
-    prompt, codes = build(tags, correction)
+    prompt, codes = build(tags, correction, hints)
     got = await ai.generate(
         task,
         images,
