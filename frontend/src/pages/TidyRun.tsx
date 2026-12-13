@@ -201,6 +201,7 @@ function Card({
         <p className="state">
           {WAITING[item.state] ?? (item.state === "undone" ? "Undone." : item.state === "dismissed" ? "Set aside for now." : item.state === "none" ? "Nothing to suggest." : item.state === "failed" ? "Couldn't be looked at." : item.state === "gone" ? "No longer in Homebox." : "")}
         </p>
+        {item.superseded && <p className="state" role="status">This item was tidied and saved again since. Look at the newer save.</p>}
         {item.reached && <div className="row"><Button variant="primary" busy={busy} unavailable={off} onClick={() => void mark()}>Mark as saved</Button></div>}
         {again && !chat && !item.reached && <div className="row"><Button busy={busy} unavailable={off} onClick={() => void act(() => api.tidyAgain(tid, item.id, item.revision))}>Suggest again</Button></div>}
       </>

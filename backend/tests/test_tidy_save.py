@@ -791,8 +791,48 @@ async def test_confirm_refuses_when_a_newer_save_exists(hb, monkeypatch):
         assert r.status_code == 409 and r.json()["error"]["code"] == "newer_save", state
         assert "saved again" in r.json()["error"]["message"]
         assert (await row(hb, iid))["state"] == state
-        await hb.app.state.db.execute("DELETE FROM tidy_items WHERE id != ?", (iid,))
+        shown = (await hb.client.get(item_url(tid, iid))).json()
+        assert shown["superseded"] and not shown["reached"], state
         await hb.app.state.db.execute("DELETE FROM tidy_items")
+
+
+async def test_newer_save_by_another_member_also_blocks(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    await newer_save(hb, iid)
+    await hb.app.state.db.execute(
+        "UPDATE tidy_items SET user_id = user_id + 100 WHERE state = 'saved'"
+    )
+    await hb.app.state.db.execute("UPDATE tidy_items SET state = 'dismissed' WHERE id = ?", (iid,))
+    r = await confirm(hb, tid, iid)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "newer_save"
+
+
+async def test_older_set_aside_record_yields_to_a_newer_one(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    db = hb.app.state.db
+    await db.execute("UPDATE tidy_items SET state = 'dismissed' WHERE id = ?", (iid,))
+    old = await row(hb, iid)
+    await db.execute(
+        "INSERT INTO tidy_items (id, tidy_id, user_id, collection_id, item_id, name, position, "
+        "state, before) VALUES (?, ?, ?, ?, ?, 'n', 9, 'dismissed', ?)",
+        (new_id(), tid, old["user_id"], old["collection_id"], old["item_id"], old["before"]),
+    )
+    r = await confirm(hb, tid, iid)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "newer_save"
+
+
+async def test_the_newest_set_aside_row_is_still_confirmable(hb, monkeypatch):
+    item, tid, iid = await reached_row(hb, monkeypatch)
+    db = hb.app.state.db
+    await db.execute("UPDATE tidy_items SET state = 'dismissed' WHERE id = ?", (iid,))
+    old = await row(hb, iid)
+    await db.execute(  # an older save of the same item: rowid below this row's
+        "INSERT INTO tidy_items (rowid, id, tidy_id, user_id, collection_id, item_id, name, "
+        "position, state, saved_at) VALUES (-1, ?, ?, ?, ?, ?, 'n', 9, 'saved', '2000-01-01')",
+        (new_id(), tid, old["user_id"], old["collection_id"], old["item_id"]),
+    )
+    r = await confirm(hb, tid, iid)
+    assert r.status_code == 200 and r.json()["state"] == "saved"
 
 
 async def test_dismiss_without_a_record_needs_no_homebox(hb, monkeypatch):

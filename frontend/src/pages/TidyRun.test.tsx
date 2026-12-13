@@ -75,6 +75,14 @@ describe("the tidy run", () => {
     expect(screen.queryByRole("button", { name: "Suggest again" })).not.toBeInTheDocument();
   });
 
+  it("a superseded row points to the newer save and offers no Mark as saved", async () => {
+    fakeTidy([tidyItem(1, { state: "dismissed", superseded: true })]);
+    open();
+    await screen.findByRole("heading", { name: "Thing 1" });
+    expect(screen.getByText(/saved again since/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Mark as saved" })).not.toBeInTheDocument();
+  });
+
   it("a set-aside row that may be in Homebox offers no Suggest again", async () => {
     fakeTidy([tidyItem(1, { state: "dismissed", reached: true })]);
     open();
