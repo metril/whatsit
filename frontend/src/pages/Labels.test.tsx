@@ -23,6 +23,7 @@ describe("the labels page", () => {
     await screen.findByText("Item 1");
     await settle();
     expect(f.calls.filter((c) => c.path === "make")).toHaveLength(1);
+    expect(f.calls.filter((c) => c.path === "print")).toHaveLength(0);
   });
 
   it("adjust sends words and shows designing", async () => {
@@ -86,6 +87,8 @@ describe("the labels page", () => {
     const press = screen.getByRole("button", { name: "Print 2 labels" });
     await user.click(press);
     const dialog = await screen.findByRole("dialog", { name: "Print these again?" });
+    expect(dialog).toHaveTextContent("1 of these was printed already");
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
     expect(f.calls.filter((c) => c.path === "print")).toHaveLength(0);
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.getByRole("button", { name: "Print 2 labels" })).toHaveFocus();
@@ -120,6 +123,37 @@ describe("the labels page", () => {
     f.out.labels[0].state = "ready";
     await waitFor(() => expect(screen.queryByText("Designing…")).not.toBeInTheDocument());
     await waitFor(() => expect(screen.getByText("Labels are ready.")).toBeInTheDocument());
+    expect(f.calls.filter((c) => c.path === "print")).toHaveLength(0);
+  });
+
+  it("polling survives one failed poll", async () => {
+    labelPoll.ms = 20;
+    const f = fakeLabels([label(1, { state: "designing" })]);
+    open();
+    await screen.findByText("Designing…");
+    f.readFails = 1;
+    f.out.labels[0].state = "ready";
+    await waitFor(() => expect(screen.queryByText("Designing…")).not.toBeInTheDocument(), { timeout: 3000 });
+    expect(f.readFails).toBe(0);
+  });
+
+  it("a failed label on the old tape does not block printing", async () => {
+    fakeLabels([label(1), label(2, { state: "failed", stale: true })]);
+    open();
+    const press = await screen.findByRole("button", { name: "Print 1 label" });
+    expect(isOff(press)).toBe(false);
+    expect(screen.queryByRole("button", { name: "Fit to the new tape" })).not.toBeInTheDocument();
+  });
+
+  it("a print that may have printed asks first, and says how many", async () => {
+    const f = fakeLabels([label(1), label(2)], { prints: [print({ state: "failed", label_ids: ["l1", "l2"], printed_ids: [], problem: "The label maker may have printed some of these. Check before printing again." })] });
+    open();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Print 2 labels" }));
+    const dialog = await screen.findByRole("dialog", { name: "Print these again?" });
+    expect(dialog).toHaveTextContent("Check the label maker first");
+    expect(dialog).toHaveTextContent("2 of these");
+    expect(f.calls.filter((c) => c.path === "print")).toHaveLength(0);
   });
 
   it("a failed label can be tried again", async () => {

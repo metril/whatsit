@@ -35,7 +35,7 @@ export function LabelCard({
   return (
     <li className="label-card" data-state={label.state}>
       <label className="label-pick">
-        <input type="checkbox" checked={label.picked} aria-label={`Print the label for ${label.name}`} onChange={() => void run(() => onPick(!label.picked))} disabled={busy} />
+        <input type="checkbox" checked={label.picked} aria-label={`Print the label for ${label.name}`} aria-disabled={busy || undefined} onChange={() => !busy && void run(() => onPick(!label.picked))} />
         <span className="label-name">{label.name}</span>
       </label>
       {hasPicture && (

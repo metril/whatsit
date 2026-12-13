@@ -37,6 +37,8 @@ export function fakeLabels(labels: Label[] = [], init: Partial<LabelsOut> = {}) 
     tapes: [{ width_mm: 12, family: "tze" }, { width_mm: 24, family: "tze" }] as Tape[],
     /** What a print status read answers with, when it should differ from the list. */
     status: null as Print | null,
+    /** The next list reads answer 503 this many times. */
+    readFails: 0,
     makeError: null as null | { status: number; code: string; message: string },
   };
   const note = async (request: Request, path: string) => {
@@ -48,6 +50,10 @@ export function fakeLabels(labels: Label[] = [], init: Partial<LabelsOut> = {}) 
   server.use(
     http.get(`${base}/sessions/:sid/labels`, async ({ request }) => {
       await note(request, "list");
+      if (s.readFails > 0) {
+        s.readFails--;
+        return HttpResponse.json({ error: { code: "server_error", message: "no" } }, { status: 503 });
+      }
       return HttpResponse.json(structuredClone(s.out));
     }),
     http.post(`${base}/sessions/:sid/labels`, async ({ request }) => {

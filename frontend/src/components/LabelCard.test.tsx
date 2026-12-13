@@ -34,4 +34,18 @@ describe("a label card", () => {
     render(<LabelCard label={label(1, { printed: { by: "Ada", at: "2026-12-12T10:00:00Z" } })} {...fns()} />);
     expect(screen.getByText("Printed by Ada")).toBeInTheDocument();
   });
+
+  it("the tick keeps focus while a pick is in flight", async () => {
+    let done = () => {};
+    const onPick = vi.fn(() => new Promise<void>((r) => (done = r)));
+    const user = userEvent.setup();
+    render(<LabelCard label={label(1)} {...fns()} onPick={onPick} />);
+    const tick = screen.getByRole("checkbox", { name: /Item 1/ });
+    await user.click(tick);
+    expect(tick).toHaveFocus();
+    expect(tick).toHaveAttribute("aria-disabled", "true");
+    await user.click(tick);
+    expect(onPick).toHaveBeenCalledTimes(1);
+    done();
+  });
 });

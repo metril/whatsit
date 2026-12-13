@@ -108,7 +108,8 @@ export function useLabels(sessionId: string) {
       }
       return out;
     },
-    refetchInterval: (q) => (q.state.error ? false : labelsBusy(q.state.data) ? labelPoll.ms : false),
+    // One failed poll does not stop the work: it is tried again, a little later each time.
+    refetchInterval: (q) => (!q.state.data || !labelsBusy(q.state.data) ? false : labelPoll.ms * 2 ** Math.min(q.state.fetchFailureCount + q.state.errorUpdateCount, 4)),
     refetchIntervalInBackground: false,
   });
 }
