@@ -84,6 +84,11 @@ to which shoot, and `/photos` holds the photos themselves. `/data` must be on a 
 filesystem that supports hard links (a Docker volume or a local disk). Network shares such as
 NFS or SMB are not supported.
 
+whatsit leaves a small `.whatsit-photos` file in the photos folder and remembers its id. If photos exist
+and the folder it finds is not that one (for example `/photos` was not mounted after a restart),
+it refuses to start and says so, rather than carry on with an empty folder. Mount it again and
+restart.
+
 `/cache` can be wiped at any time, and may lose its latest writes in a crash: whatsit makes any
 missing or damaged picture again from its original, the next time it is needed. The pictures are
 re-encoded, with no location or camera data. Only they are ever sent to a browser, to AI or to

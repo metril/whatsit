@@ -124,7 +124,6 @@ NOTE = "Photos are kept in /data. Mount a volume at /photos to keep them apart."
 class Dirs(NamedTuple):
     photos: Path
     cache: Path
-    migrate: bool  # move an older install's `<data>/photos` into them
     note: str | None  # for Settings: why photos are not on their own mount
 
 
@@ -137,13 +136,77 @@ def resolve_dirs(
     """ "auto" uses /photos and /cache only when something is mounted there, so a forgotten mount
     never sends photos to a volume that is not kept. Otherwise they stay under /data."""
     note = None
-    migrate = True
     if photos == "auto":
-        migrate = ismount(Path("/photos"))
-        photos = Path("/photos") if migrate else data_dir / "photos"
-        if not migrate:
+        mounted = ismount(Path("/photos"))
+        photos = Path("/photos") if mounted else data_dir / "photos"
+        if not mounted:
             note = NOTE
             log.warning("%s Photos stay in %s.", NOTE, photos)
     if cache == "auto":
         cache = Path("/cache") if ismount(Path("/cache")) else data_dir / "cache"
-    return Dirs(Path(photos), Path(cache), migrate, note)
+    return Dirs(Path(photos), Path(cache), note)
+
+
+MARKER = ".whatsit-photos"
+MISMATCH = (
+    "The photos folder isn't the one whatsit used. "
+    "Mount it at /photos again (or at /data/photos) and restart."
+)
+_SAMPLE = 200
+
+
+class WrongPhotosFolder(RuntimeError):
+    pass
+
+
+def _marker(root: Path) -> str | None:
+    try:
+        return (root / MARKER).read_text().strip() or None
+    except OSError:
+        return None
+
+
+def _write_marker(root: Path, ident: str) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    _fsync_dir(root.parent)
+    tmp = root / f"{MARKER}.{secrets.token_hex(4)}.part"
+    try:
+        with open(tmp, "w") as f:
+            f.write(ident + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, root / MARKER)
+    finally:
+        tmp.unlink(missing_ok=True)
+    _fsync_dir(root)
+
+
+def _holds(root: Path, live: list[tuple[str, str]]) -> bool:
+    """Does the folder hold the originals of (a sample of) the photos the database keeps?"""
+    sample = live[:_SAMPLE]
+    found = sum((root / sid / f"{pid}.orig").exists() for sid, pid in sample)
+    return found > 0 and found * 2 >= len(sample)
+
+
+def check_identity(root: Path, old: Path, known: str | None, live: list[tuple[str, str]]) -> str:
+    """The photos folder carries the id the database recorded, or this is a start where nothing
+    is lost by writing one (no live photos), or an older install whose folder holds the
+    originals. Anything else is the wrong folder: raises before a single file is touched.
+    Returns the id, written into the folder."""
+    mine = _marker(root)
+    if known is not None and mine == known:
+        return known
+    before = _marker(old) if not _same(old, root) else None
+    if known is None:
+        if mine is None and live and not _holds(root, live):
+            raise WrongPhotosFolder(MISMATCH)
+        ident = mine or secrets.token_hex(16)
+    else:
+        if live and before != known:
+            raise WrongPhotosFolder(MISMATCH)
+        ident = known
+    _write_marker(root, ident)
+    if before == ident:  # the folder it moved from no longer vouches for anything
+        (old / MARKER).unlink(missing_ok=True)
+        _fsync_dir(old)
+    return ident

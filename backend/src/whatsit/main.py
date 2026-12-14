@@ -46,7 +46,13 @@ from whatsit.secretbox import SecretBox
 from whatsit.session import SessionMiddleware
 from whatsit.settings import SettingsStore
 from whatsit.spending import Spending
-from whatsit.storage import migrate_layout, resolve_dirs
+from whatsit.storage import (
+    MISMATCH,
+    WrongPhotosFolder,
+    check_identity,
+    migrate_layout,
+    resolve_dirs,
+)
 from whatsit.tidy.suggest import Tidier
 
 log = logging.getLogger(__name__)
@@ -187,10 +193,19 @@ def create_app(
             dirs = resolve_dirs(data_dir, photos_dir, cache_dir)
             app.state.photos_dir, app.state.cache_dir = dirs.photos, dirs.cache
             app.state.storage_note = dirs.note
-            if dirs.migrate:
-                await asyncio.to_thread(
-                    migrate_layout, data_dir / "photos", dirs.photos, dirs.cache
+            old = data_dir / "photos"
+            live = await db.fetchall("SELECT session_id, id FROM photos WHERE purged_at IS NULL")
+            wanted = [(r["session_id"], r["id"]) for r in live]
+            await asyncio.to_thread(migrate_layout, old, dirs.photos, dirs.cache)
+            try:  # before anything is swept: the wrong folder changes nothing
+                ident = await asyncio.to_thread(
+                    check_identity, dirs.photos, old, app.state.settings.get().photos_id, wanted
                 )
+            except WrongPhotosFolder:
+                log.error(MISMATCH)
+                raise
+            if ident != app.state.settings.get().photos_id:
+                await app.state.settings.update_internal({"photos_id": ident})
             app.state.photos = PhotoStore(db, dirs.photos, dirs.cache)
             app.state.pictures = PictureWorker(db, app.state.photos)
             app.state.spending = Spending(db, app.state.settings)

@@ -70,7 +70,7 @@ def files(app, suffix=""):
         p
         for root in (app.state.photos.root, app.state.photos.cache)
         for p in root.rglob("*")
-        if p.is_file() and p.name.endswith(suffix)
+        if p.is_file() and p.name.endswith(suffix) and p.name != ".whatsit-photos"
     )
 
 

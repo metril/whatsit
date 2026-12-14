@@ -1,3 +1,4 @@
+import asyncio
 import errno
 import os
 from pathlib import Path
@@ -183,11 +184,10 @@ def test_the_cache_may_not_be_the_old_folder(tmp_path):
 def test_auto_uses_the_mounts_only_when_they_are_mounted(tmp_path):
     data = tmp_path / "data"
     mounted = storage.resolve_dirs(data, "auto", "auto", ismount=lambda p: True)
-    assert (mounted.photos, mounted.cache, mounted.migrate) == (
-        Path("/photos"), Path("/cache"), True)  # fmt: skip
+    assert (mounted.photos, mounted.cache) == (Path("/photos"), Path("/cache"))
     assert mounted.note is None
     bare = storage.resolve_dirs(data, "auto", "auto", ismount=lambda p: False)
-    assert (bare.photos, bare.cache, bare.migrate) == (data / "photos", data / "cache", False)
+    assert (bare.photos, bare.cache) == (data / "photos", data / "cache")
     assert bare.note == ("Photos are kept in /data. Mount a volume at /photos to keep them apart.")
 
 
@@ -195,8 +195,7 @@ def test_explicit_folders_are_taken_as_given(tmp_path):
     got = storage.resolve_dirs(
         tmp_path / "d", tmp_path / "p", tmp_path / "c", ismount=lambda p: False
     )
-    assert (got.photos, got.cache, got.migrate, got.note) == (
-        tmp_path / "p", tmp_path / "c", True, None)  # fmt: skip
+    assert (got.photos, got.cache, got.note) == (tmp_path / "p", tmp_path / "c", None)
 
 
 async def test_auto_without_mounts_keeps_photos_in_data(tmp_path, monkeypatch):
@@ -224,3 +223,129 @@ def test_a_jpeg_with_both_markers_and_garbage_inside_is_not_sound():
     from whatsit.photos import _sound
 
     assert not _sound(b"\xff\xd8" + b"garbage" * 20 + b"\xff\xd9")
+
+
+# -- the photos folder must be the one whatsit used --------------------------------------------
+
+LIVE = [(SID, "p1"), (SID, "p2")]
+
+
+def put_originals(root, live=LIVE):
+    for sid, pid in live:
+        (root / sid).mkdir(parents=True, exist_ok=True)
+        (root / sid / f"{pid}.orig").write_bytes(b"x")
+
+
+def test_a_fresh_install_gets_a_marker(tmp_path):
+    root = tmp_path / "photos"
+    got = storage.check_identity(root, tmp_path / "old", None, [])
+    assert (root / storage.MARKER).read_text().strip() == got
+
+
+def test_an_old_install_adopts_the_marker_when_it_holds_the_originals(tmp_path):
+    root = tmp_path / "photos"
+    put_originals(root)
+    got = storage.check_identity(root, tmp_path / "old", None, LIVE)
+    assert (root / storage.MARKER).read_text().strip() == got
+
+
+def test_an_empty_folder_is_not_adopted_for_live_photos(tmp_path):
+    root = tmp_path / "photos"
+    root.mkdir()
+    with pytest.raises(storage.WrongPhotosFolder):
+        storage.check_identity(root, tmp_path / "old", None, LIVE)
+    assert not (root / storage.MARKER).exists()
+
+
+def test_the_wrong_folder_is_refused_and_nothing_is_written(tmp_path):
+    root = tmp_path / "photos"
+    first = storage.check_identity(root, tmp_path / "old", None, [])
+    assert storage.check_identity(root, tmp_path / "old", first, LIVE) == first
+    elsewhere = tmp_path / "other"
+    with pytest.raises(storage.WrongPhotosFolder, match="isn't the one whatsit used"):
+        storage.check_identity(elsewhere, tmp_path / "old", first, LIVE)
+    assert not elsewhere.exists()
+    assert storage.check_identity(elsewhere, tmp_path / "old", first, []) == first  # no photos
+
+
+def test_the_marker_of_the_old_folder_carries_over_and_goes(tmp_path):
+    old, root = tmp_path / "data" / "photos", tmp_path / "photos"
+    first = storage.check_identity(old, tmp_path / "x", None, [])
+    put_originals(root)
+    assert storage.check_identity(root, old, first, LIVE) == first
+    assert (root / storage.MARKER).read_text().strip() == first
+    assert not (old / storage.MARKER).exists()
+
+
+async def test_a_removed_mount_stops_the_start_and_a_returned_one_starts(hb):
+    from whatsit.main import create_app
+
+    state = hb.app.state
+    sid, gid, pid, _ = await shoot_one(hb)
+    await pictures_done(hb.app, pid)
+    assert state.settings.get().photos_id
+    before = sorted(p for p in state.photos.root.rglob("*"))
+    gone = state.data_dir.parent / "gone"
+    app = create_app(
+        data_dir=state.data_dir, photos_dir=gone, cache_dir=state.cache_dir, static_dir=None
+    )
+    with pytest.raises(storage.WrongPhotosFolder):
+        async with app.router.lifespan_context(app):
+            pass
+    assert sorted(state.photos.root.rglob("*")) == before and not gone.exists()
+    assert any(state.cache_dir.rglob("*.view.jpg"))
+    app = create_app(
+        data_dir=state.data_dir,
+        photos_dir=state.photos_dir,
+        cache_dir=state.cache_dir,
+        static_dir=None,
+    )
+    async with app.router.lifespan_context(app):
+        pass
+
+
+async def test_the_process_exits_non_zero_on_the_wrong_folder(hb, tmp_path):
+    import subprocess
+    import sys
+
+    state = hb.app.state
+    await shoot_one(hb)
+    run = await asyncio.to_thread(
+        subprocess.run,
+        [sys.executable, "-m", "whatsit.cli", "serve", "--data-dir", str(state.data_dir),
+         "--photos-dir", str(tmp_path / "gone"), "--cache-dir", str(state.cache_dir),
+         "--host", "127.0.0.1", "--port", "0"],
+        capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    assert run.returncode != 0
+    assert "The photos folder isn't the one whatsit used." in run.stderr
+
+
+async def test_an_upgrade_with_no_new_mounts_moves_only_the_pictures(hb, monkeypatch):
+    from whatsit.main import create_app
+
+    state = hb.app.state
+    sid, gid, pid, _ = await shoot_one(hb)
+    await pictures_done(hb.app, pid)
+    row = await find_photo(state.db, pid)
+    legacy = state.data_dir / "photos" / sid
+    legacy.mkdir(parents=True)
+    for kind in ("orig", "view", "thumb"):  # the layout before the split
+        src = state.photos.path(row, kind)
+        (legacy / src.name).write_bytes(src.read_bytes())
+    await state.settings.update_internal({"photos_id": None})  # nothing was ever recorded
+    monkeypatch.setattr(storage.os.path, "ismount", lambda p: False)
+    made = []
+    from whatsit import pictures
+
+    real = pictures.make_pictures
+    monkeypatch.setattr(pictures, "make_pictures", lambda *a: made.append(a) or real(*a))
+    app = create_app(data_dir=state.data_dir, static_dir=None)
+    async with app.router.lifespan_context(app):
+        assert sorted(p.name for p in (state.data_dir / "photos" / sid).iterdir()) == [
+            f"{pid}.orig"
+        ]
+        assert (state.data_dir / "cache" / sid / f"{pid}.view.jpg").exists()
+        assert (state.data_dir / "cache" / sid / f"{pid}.thumb.jpg").exists()
+        assert await app.state.photos.read_picture(row, "view")
+    assert made == []
