@@ -243,7 +243,7 @@ on for a shoot (or for new shoots, in Settings under **AI**) and its photos are 
 show "Waiting for Finish" and the sheet says how many are waiting. They are read together, at the
 normal price, when you press **Finish**, **Read now**, or switch Batch AI off. Photos shot after
 Finish are read as usual; reopening the shoot holds new ones again. Corrections and labels are never
-held. An empty shoot can be deleted from its sheet.
+held.
 
 **Auto-save and undo.** **Auto-save** on the sheet asks first, then saves sure items by themselves,
 under your Homebox key, as they are read. Only items read after you switch it on and that nobody has

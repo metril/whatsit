@@ -758,3 +758,23 @@ async def test_restart_fails_a_design_that_ran_out_of_tries_and_its_label(make):
     assert row["state"] == "failed" and row["problem"]
     rows = await want_labels(w.db, w.jobs, SESSION, w.user)
     await retry(w.db, w.jobs, rows[0], rows[0].revision, w.user)  # Try again works
+
+
+async def test_a_label_whose_design_was_never_queued_is_failed_at_the_next_start(make):
+    w = await make(label_reply())
+    did = await saved(w)
+    await want_labels(w.db, w.jobs, SESSION, w.user)
+    await w.db.execute("DELETE FROM jobs WHERE kind = 'label'")  # stopped between the two writes
+    await w.jobs.recover()
+    row = await label(w, did)
+    assert row["state"] == "failed" and row["problem"]
+
+
+async def test_a_label_still_queued_is_left_alone_at_the_next_start(make):
+    w = await make(label_reply())
+    did = await saved(w)
+    await want_labels(w.db, w.jobs, SESSION, w.user)
+    await w.jobs.recover()
+    assert (await label(w, did))["state"] == "designing"
+    await w.jobs.drain()
+    assert (await label(w, did))["state"] == "ready"

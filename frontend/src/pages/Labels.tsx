@@ -37,10 +37,10 @@ export function Labels({ admin = false }: { admin?: boolean }) {
   const client = useQueryClient();
   const q = useLabels(sessionId);
   const barsRef = useBarsHeight();
-  const status = useAiStatus(true);
-  const pause = status.data?.paused ?? null;
   const key = ["labels", sessionId];
   const out = q.data;
+  const designing = out?.labels.some((l) => l.state === "designing") ?? false;
+  const pause = useAiStatus(designing).data?.paused ?? null;
   const [said, setSaid] = useState("");
   const [sticking, setSticking] = useState(false);
   const was = useRef<{ designing: number; live: string | null }>({ designing: 0, live: null });
@@ -78,7 +78,7 @@ export function Labels({ admin = false }: { admin?: boolean }) {
         </div>
       </div>
       <p className="sr-only" role="status">{said}</p>
-      {pause && out?.labels.some((l) => l.state === "designing") && <AiPause pause={pause} admin={admin} />}
+      {pause && designing && <AiPause pause={pause} admin={admin} />}
       {off && <Notice tone="error">Ask an admin to connect the label maker.</Notice>}
       {q.isError && !off && <Problem error={q.error} onRetry={() => void q.refetch()} />}
       {!out && !q.isError && <div className="skeleton" role="status" aria-label="Loading"><div className="bar" /><div className="bar" /></div>}

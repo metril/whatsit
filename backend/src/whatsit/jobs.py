@@ -234,11 +234,11 @@ class Jobs:
                     "WHERE state = 'running' AND attempts >= ?",
                     (UNSURE, now, MAX_TRIES),
                 ),
-                (  # a label that lost its design says why, so Try again works
+                (  # no design is coming (given up on, or never queued): say so, so Try again works
                     "UPDATE labels SET state = 'failed', problem = ? WHERE state = 'designing' "
-                    "AND draft_id IN (SELECT draft_id FROM jobs WHERE kind = 'label' "
-                    "AND state = 'failed' AND finished_at = ?)",
-                    (UNSURE, now),
+                    "AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = 'label' "
+                    "AND j.draft_id = labels.draft_id AND j.state IN ('queued', 'running'))",
+                    (UNSURE,),
                 ),
                 ("UPDATE jobs SET state = 'queued' WHERE state = 'running'", ()),
             ]
