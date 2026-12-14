@@ -352,6 +352,7 @@ async def session_view(db: Database, row: SessionRow) -> Session:
         finished=row.finished_at is not None,
         groups=await _groups(db, row.id),
         auto_save=auto,
+        ai_mode=row.ai_mode,
     )
 
 

@@ -47,7 +47,7 @@ async def test_settings_default_shape(admin):
             "photo_keep_days": 30,
         "photos_note": None,
         "ai": {"provider": None, "model": None, "monthly_limit_usd": None, "ai_send_tags": True,
-               "barcode_lookup": True,
+               "ai_mode": "continuous", "barcode_lookup": True,
                "anthropic_key": {"set": False}, "openai_key": {"set": False},
                "gemini_key": {"set": False}, "ollama_url": None, "compat_url": None,
                "compat_key": {"set": False}},
@@ -357,6 +357,11 @@ async def test_send_tags_setting(admin):
     assert r.json()["ai"]["ai_send_tags"] is False
     r = await c.put("/api/v1/settings", json={"ai_send_tags": None})
     assert r.json()["ai"]["ai_send_tags"] is True
+    r = await c.put("/api/v1/settings", json={"ai_mode": "batch"})
+    assert r.json()["ai"]["ai_mode"] == "batch"
+    assert (await c.put("/api/v1/settings", json={"ai_mode": "x"})).status_code == 422
+    r = await c.put("/api/v1/settings", json={"ai_mode": None})
+    assert r.json()["ai"]["ai_mode"] == "continuous"
 
 
 async def test_usage_route(admin):

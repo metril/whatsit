@@ -65,7 +65,7 @@ async def recognise_session(sid: UUID, request: Request, user: CurrentUser) -> R
     jobs = request.app.state.jobs
     view = await drafts_view(request.app.state.db, jobs, row)
     for group_id, ai in view.groups.items():
-        if ai.state in ("unread", "failed") and await jobs.readable(group_id):
+        if ai.state in ("unread", "failed", "held") and await jobs.readable(group_id):
             await jobs.ask(group_id, user.id)
     return Response(status_code=202)
 

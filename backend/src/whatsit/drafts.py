@@ -179,6 +179,13 @@ async def drafts_view(
             state = "reading"
         elif live is not None and not live["asked"] and made[gid] < old:
             state = "unread"  # too old to start by itself
+        elif (
+            live is not None
+            and not live["asked"]
+            and session.ai_mode == "batch"
+            and session.finished_at is None
+        ):
+            state = "held"  # a batch shoot: read at Finish, or when someone says Read now
         elif live is not None and paused is not None:
             state, message = "paused", paused.message
         elif live is not None:
