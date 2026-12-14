@@ -47,6 +47,8 @@ UNREACHABLE_GIVE_UP = timedelta(hours=2)
 NO_CREDIT_S = 3600
 GLITCH_S = (10, 60)
 IDLE_S = 60.0
+# A reading nobody asked for, in a batch shoot that is still open: it waits for Finish or Read now.
+HELD = "(j.kind = 'recognise' AND j.asked = 0 AND s.ai_mode = 'batch' AND s.finished_at IS NULL)"
 
 LIVE = "state IN ('queued', 'running')"
 MONTHS = (
@@ -231,6 +233,12 @@ class Jobs:
                     "UPDATE jobs SET state = 'failed', problem = ?, finished_at = ? "
                     "WHERE state = 'running' AND attempts >= ?",
                     (UNSURE, now, MAX_TRIES),
+                ),
+                (  # no design is coming (given up on, or never queued): say so, so Try again works
+                    "UPDATE labels SET state = 'failed', problem = ? WHERE state = 'designing' "
+                    "AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = 'label' "
+                    "AND j.draft_id = labels.draft_id AND j.state IN ('queued', 'running'))",
+                    (UNSURE,),
                 ),
                 ("UPDATE jobs SET state = 'queued' WHERE state = 'running'", ()),
             ]
@@ -613,7 +621,9 @@ class Jobs:
         if self._gate and self._gate.until:
             times.append(self._gate.until)
         row = await self._db.fetchone(
-            "SELECT MIN(run_after) AS at FROM jobs WHERE state = 'queued' AND run_after > ?",
+            "SELECT MIN(j.run_after) AS at FROM jobs j JOIN photo_groups g ON g.id = j.group_id "
+            "JOIN sessions s ON s.id = g.session_id "
+            f"WHERE j.state = 'queued' AND j.run_after > ? AND NOT {HELD}",
             (stamp(now),),
         )
         if row and row["at"]:
@@ -684,8 +694,9 @@ class Jobs:
         for _ in range(5):
             row = await self._db.fetchone(
                 "SELECT j.id FROM jobs j JOIN photo_groups g ON g.id = j.group_id "
+                "JOIN sessions s ON s.id = g.session_id "
                 "WHERE j.state = 'queued' AND j.kind IN ('recognise', 'correct', 'label') "
-                "AND j.attempts < ? "
+                f"AND j.attempts < ? AND NOT {HELD} "
                 "AND (j.run_after IS NULL OR j.run_after <= ?) "
                 f"AND (j.asked = 1 OR g.created_at >= ?){' AND j.asked = 1' if asked_only else ''} "
                 "ORDER BY (j.kind = 'label'), "

@@ -122,6 +122,8 @@ function Status({ ai, drafts, canRead, onRead, onHand }: ResultProps & { ai: Gro
       return <p className={ai.stale ? "reading" : ""}>{ai.stale ? "Reading the new photo…" : "Waiting"}</p>;
     case "reading":
       return <p className="reading">{ai.stale ? "Reading the new photo…" : "Reading…"}</p>;
+    case "held":
+      return <p>Waiting for Finish</p>;
     case "paused":
       return <p>Not read yet</p>;
     case "unread":

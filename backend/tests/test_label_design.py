@@ -11,7 +11,8 @@ from jobs_kit import SESSION, Fake, World, found
 
 from whatsit.ai.types import AiError
 from whatsit.errors import ApiError
-from whatsit.labels.design import adjust, pick, refit, want_labels
+from whatsit.label_request import label_on_save
+from whatsit.labels.design import adjust, pick, refit, retry, want_labels
 from whatsit.schemas import Tape
 
 LM = "https://labels.example.com"
@@ -691,3 +692,89 @@ async def test_label_designed_before_its_asset_id_is_rebuilt_when_it_arrives(mak
     await fill_asset_ids(w.state, w.user, SESSION)
     definition = json.loads((await label(w, did))["definition"])
     assert definition["type"] == "homebox_asset" and definition["params"]["asset_id"] == "000-009"
+
+
+# -- labels on save -------------------------------------------------------------------------------
+
+
+async def on_save(w, did):
+    w.state.jobs = w.jobs
+    await label_on_save(w.state, did)
+
+
+async def test_a_save_queues_one_design_and_opening_labels_adds_none(make):
+    w = await make(label_reply())
+    did = await saved(w)
+    await w.db.execute("UPDATE drafts SET approved_by = ?", (w.user.id,))
+    await on_save(w, did)
+    await on_save(w, did)
+    await want_labels(w.db, w.jobs, SESSION, w.user)  # as when Labels opens at the same moment
+    await w.jobs.drain()
+    assert (await label(w, did))["state"] == "ready" and w.provider.calls == 1
+    assert len(await w.db.fetchall("SELECT 1 FROM jobs WHERE kind = 'label'")) == 1
+
+
+async def test_a_save_of_an_existing_item_waits_without_a_job(make):
+    w = await make(label_reply())
+    did = await saved(w, asset=None, target="item-x")
+    await on_save(w, did)
+    row = await label(w, did)
+    assert (row["state"], row["picked"]) == ("waiting", 0)
+    assert await w.db.fetchone("SELECT 1 FROM jobs WHERE kind = 'label'") is None
+
+
+async def test_a_save_designs_nothing_without_a_label_maker_or_ai(make):
+    w = await make(label_reply(), labelmaker_url="", labelmaker_key="")
+    did = await saved(w)
+    await on_save(w, did)
+    assert await label(w, did) is None
+    w = await make(label_reply())
+    did = await saved(w)
+    await w.db.execute("UPDATE drafts SET approved_by = ?", (w.user.id,))
+    w.ai._provider_for = lambda values: None
+    await on_save(w, did)
+    assert await label(w, did) is None and await w.db.fetchone("SELECT 1 FROM jobs") is None
+
+
+async def test_a_label_problem_never_escapes_a_save(make, monkeypatch):
+    w = await make(label_reply())
+    did = await saved(w)
+
+    async def boom(*a, **kw):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(w.jobs, "queue_label", boom)
+    await on_save(w, did)  # no raise
+
+
+async def test_restart_fails_a_design_that_ran_out_of_tries_and_its_label(make):
+    w = await make(label_reply())
+    did = await saved(w)
+    await w.db.execute("UPDATE drafts SET approved_by = ?", (w.user.id,))
+    await on_save(w, did)
+    await w.db.execute("UPDATE jobs SET state = 'running', attempts = 3 WHERE kind = 'label'")
+    await w.jobs.recover()
+    row = await label(w, did)
+    assert row["state"] == "failed" and row["problem"]
+    rows = await want_labels(w.db, w.jobs, SESSION, w.user)
+    await retry(w.db, w.jobs, rows[0], rows[0].revision, w.user)  # Try again works
+
+
+async def test_a_label_whose_design_was_never_queued_is_failed_at_the_next_start(make):
+    w = await make(label_reply())
+    did = await saved(w)
+    await want_labels(w.db, w.jobs, SESSION, w.user)
+    await w.db.execute("DELETE FROM jobs WHERE kind = 'label'")  # stopped between the two writes
+    await w.jobs.recover()
+    row = await label(w, did)
+    assert row["state"] == "failed" and row["problem"]
+
+
+async def test_a_label_still_queued_is_left_alone_at_the_next_start(make):
+    w = await make(label_reply())
+    did = await saved(w)
+    await want_labels(w.db, w.jobs, SESSION, w.user)
+    await w.jobs.recover()
+    assert (await label(w, did))["state"] == "designing"
+    await w.jobs.drain()
+    assert (await label(w, did))["state"] == "ready"

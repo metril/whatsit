@@ -263,6 +263,7 @@ CASES = {
     ("POST", "/api/v1/groups/{gid}/drafts"): lambda i: dict(json={"name": "Box", "quantity": 1}),
     ("PATCH", "/api/v1/drafts/{did}"): lambda i: dict(json={"revision": 1, "name": "Mallet"}),
     ("PUT", "/api/v1/sessions/{sid}/auto-save"): lambda i: dict(json={"on": False}),
+    ("PUT", "/api/v1/sessions/{sid}/ai-mode"): lambda i: dict(json={"mode": "batch"}),
     ("POST", "/api/v1/drafts/{did}/undo"): lambda i: dict(json={"revision": 1}),
     ("POST", "/api/v1/drafts/{did}/approve"): lambda i: dict(json={"revision": 1}),
     ("POST", "/api/v1/drafts/{did}/skip"): lambda i: dict(json={"revision": 1}),
@@ -831,3 +832,32 @@ async def test_someone_elses_shoot_cannot_be_deleted(hb):
     ).status_code == 204  # a member, like removing a photo
     assert (await hb.client.delete(f"/api/v1/sessions/{new_id()}")).status_code == 404
     await bea.aclose()
+
+
+async def test_an_empty_shoot_can_be_deleted_and_a_late_photo_brings_it_back(hb):
+    sid = await start(hb.client, hb.collection)
+    assert [s["id"] for s in await listed(hb.client, hb)] == [sid]
+    assert (await hb.client.delete(f"/api/v1/sessions/{sid}")).status_code == 204
+    assert await listed(hb.client, hb) == []
+    gid = await make_group(hb.client, sid)
+    await put_photo(hb.client, sid, gid, jpeg(), seq=1)
+    assert [s["id"] for s in await listed(hb.client, hb)] == [sid]
+
+
+async def test_home_counts_labels_ready_ticked_and_not_printed(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    db = hb.app.state.db
+    assert await pictures_done(hb.app, pid) == "ready"
+    one = await add_draft(db, sid, gid, pid)
+    two = await add_draft(db, sid, gid, pid)
+    three = await add_draft(db, sid, gid, pid)
+    four = await add_draft(db, sid, gid, pid)
+    await db.execute("UPDATE drafts SET state = 'saved' WHERE session_id = ?", (sid,))
+    for did in (one, two, three, four):
+        await ready_label(db, did, sid)
+    await db.execute("UPDATE labels SET picked = 1")
+    await db.execute("UPDATE labels SET picked = 0 WHERE draft_id = ?", (two,))
+    await db.execute("UPDATE labels SET printed_at = ? WHERE draft_id = ?", (utcnow(), three))
+    await db.execute("UPDATE labels SET state = 'designing' WHERE draft_id = ?", (four,))
+    (s,) = await listed(hb.client, hb)
+    assert s["to_print"] == 1

@@ -107,6 +107,7 @@ function Recent({ collections }: { collections: Collection[] }) {
                   {!x.finished && <small className="muted"> · still shooting</small>}
                   {x.to_review > 0 && <small className="muted"> · {x.to_review} to review</small>}
                   {x.to_save > 0 && <small className="muted"> · {x.to_save} to save</small>}
+                  {x.to_print > 0 && <small className="muted"> · {x.to_print} {x.to_print === 1 ? "label" : "labels"} to print</small>}
                 </span>
               </Link>
             </li>

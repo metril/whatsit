@@ -10,10 +10,10 @@ import re
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
 
-from whatsit.db import Database, utcnow
+from whatsit.db import Database
 from whatsit.errors import ApiError
+from whatsit.label_request import SAVED, want_label
 from whatsit.labelmaker_client import LabelMaker, LabelMakerError, Rejected
 from whatsit.labels.build import build_definition, kinds_for
 from whatsit.labels.prompt import label_prompt
@@ -34,7 +34,6 @@ NO_LABELMAKER = "Connect the label maker first."
 NO_HOMEBOX = "Connect Homebox first: labels link to it."
 NO_KIND = "The label maker has no label type for this."
 CHANGED = "Changed while designing. Try again."
-SAVED = "d.state = 'saved' AND d.undone_at IS NULL"
 WORDS_MAX = 500
 REFIT_BUDGET_S = 8.0
 URL = re.compile(r"https?://\S+")
@@ -129,7 +128,7 @@ async def want_labels(
     row (unticked, no job) for items that were there already. With `state`, rows made for another
     tape are previewed again for the current one. Returns the session's rows."""
     drafts = await db.fetchall(
-        "SELECT d.id, d.group_id, d.target_id FROM drafts d "
+        "SELECT d.id, d.session_id, d.group_id, d.target_id FROM drafts d "
         "LEFT JOIN photos p ON p.id = d.photo_id "
         f"WHERE d.session_id = ? AND {SAVED} AND (p.id IS NULL OR p.deleted_at IS NULL) "
         "AND NOT EXISTS (SELECT 1 FROM labels l WHERE l.draft_id = d.id) "
@@ -137,21 +136,7 @@ async def want_labels(
         (session_id,),
     )
     for draft in drafts:
-        targeted = draft["target_id"] is not None
-        made = await db.fetchone(
-            "INSERT INTO labels (id, draft_id, session_id, state, picked, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (draft_id) DO NOTHING RETURNING id",
-            (
-                str(uuid4()),
-                draft["id"],
-                session_id,
-                "waiting" if targeted else "designing",
-                0 if targeted else 1,
-                utcnow(),
-            ),
-        )
-        if made is not None and not targeted:
-            await _queue(jobs, draft["id"], draft["group_id"], 1, None, user.id)
+        await want_label(db, jobs, draft, user.id)
     rows = [
         _row(r)
         for r in await db.fetchall(
@@ -173,13 +158,6 @@ async def want_labels(
             )
         ]
     return rows
-
-
-async def _queue(jobs, draft_id, group_id, revision, words, person_id) -> None:
-    try:
-        await jobs.queue_label(draft_id, group_id, revision, words, person_id)
-    except ApiError:  # one is live already: it will do
-        pass
 
 
 async def adjust(

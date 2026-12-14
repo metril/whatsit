@@ -157,7 +157,8 @@ Homebox label (a link to a location, item or asset on your Homebox) and sets the
 picture of a scan is read and dropped.
 
 **Labels.** Once items are saved, **Labels** on the sheet lists one label per saved item, in the
-order you shot them. Setup is in Settings: under **Label maker**, give the address of your
+order you shot them. A label is designed as soon as its item is saved (if the label maker and AI are
+set up), so it is usually ready when you open Labels; Home counts the ready ones still to print. Setup is in Settings: under **Label maker**, give the address of your
 [brother-label-maker](https://github.com/metril/brother-label-maker) and its key (the `lm_` key it
 made for whatsit), then pick the **Tape** that is in the printer. A label made for another tape asks
 to be fitted again. AI picks each label's kind (ID tag with the Homebox asset number, name with a QR
@@ -236,6 +237,13 @@ twice and counts toward the monthly limit. **Field rules** add a rule per built-
 name up to 10 of your own Homebox custom fields the AI may fill. Those show on each item's
 review, are added to Homebox as text only where the item has no field of that name, and never
 change the value of one it already has.
+
+**Batch AI.** By default each item is read a few seconds after its photos arrive. Switch **Batch AI**
+on for a shoot (or for new shoots, in Settings under **AI**) and its photos are held instead: items
+show "Waiting for Finish" and the sheet says how many are waiting. They are read together, at the
+normal price, when you press **Finish**, **Read now**, or switch Batch AI off. Photos shot after
+Finish are read as usual; reopening the shoot holds new ones again. Corrections and labels are never
+held.
 
 **Auto-save and undo.** **Auto-save** on the sheet asks first, then saves sure items by themselves,
 under your Homebox key, as they are read. Only items read after you switch it on and that nobody has

@@ -30,6 +30,7 @@ class SettingsValues:
     ai_model: str | None = None
     monthly_limit_usd: float | None = None
     ai_send_tags: bool = True
+    ai_mode: str = "continuous"  # what a new shoot starts with: continuous or batch
     barcode_lookup: bool = True
     photo_keep_days: int = 30
     ai_prices: dict = field(default_factory=dict)  # only what the admin changed
@@ -192,6 +193,8 @@ class SettingsStore:
         merged = {**self._values.__dict__, **changed}
         if merged["ai_send_tags"] is None:  # cleared: back to the default
             merged["ai_send_tags"] = True
+        if merged["ai_mode"] is None:
+            merged["ai_mode"] = "continuous"
         if merged["barcode_lookup"] is None:
             merged["barcode_lookup"] = True
         if merged["label_tape"] is None:

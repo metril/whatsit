@@ -17,6 +17,7 @@ from whatsit.db import utcnow
 from whatsit.errors import ApiError
 from whatsit.photos import MAX_BYTES, NewPhoto
 from whatsit.schemas import (
+    AiModeIn,
     Collection,
     FinishIn,
     Group,
@@ -132,9 +133,16 @@ async def put_session(sid: UUID, body: SessionBody, request: Request, user: Uplo
         # Starting a session needs Homebox to confirm the person; carrying on with one does not.
         collection = await request.app.state.memberships.require(user, body.collection_id)
         await db.execute(
-            "INSERT INTO sessions (id, collection_id, collection_name, created_by, created_at) "
-            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
-            (str(sid), collection.id, collection.name, user.id, utcnow()),
+            "INSERT INTO sessions (id, collection_id, collection_name, created_by, created_at, "
+            "ai_mode) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+            (
+                str(sid),
+                collection.id,
+                collection.name,
+                user.id,
+                utcnow(),
+                request.app.state.settings.get().ai_mode,
+            ),
         )
         row = await find_session(db, str(sid))
     if row is None or row.created_by != user.id:
@@ -150,6 +158,7 @@ async def put_session(sid: UUID, body: SessionBody, request: Request, user: Uplo
                 created_at=row.created_at,
                 finished=row.finished_at is not None,
                 groups=[],
+                ai_mode=row.ai_mode,
             )
         )
     return await _json(await session_view(db, row))
@@ -169,6 +178,18 @@ async def patch_session(sid: UUID, body: FinishIn, request: Request, user: Curre
         await db.execute("UPDATE sessions SET finished_at = ? WHERE id = ?", (utcnow(), row.id))
     elif not body.finished:
         await db.execute("UPDATE sessions SET finished_at = NULL WHERE id = ?", (row.id,))
+    request.app.state.jobs.wake()  # Finish releases what a batch shoot held
+    return await _json(await session_view(db, (await find_session(db, row.id)) or row))
+
+
+@router.put("/sessions/{sid}/ai-mode")
+async def put_ai_mode(sid: UUID, body: AiModeIn, request: Request, user: CurrentUser) -> Response:
+    """Read this shoot's photos as they come (continuous) or hold them until Finish or Read now
+    (batch). Going back to continuous releases what was held."""
+    row = await require_session(request, sid, user)
+    db = request.app.state.db
+    await db.execute("UPDATE sessions SET ai_mode = ? WHERE id = ?", (body.mode, row.id))
+    request.app.state.jobs.wake()
     return await _json(await session_view(db, (await find_session(db, row.id)) or row))
 
 
@@ -329,6 +350,7 @@ async def delete_session(sid: UUID, request: Request, user: CurrentUser) -> Resp
         (row.id, row.id),
     ):
         raise busy
+    await db.execute("UPDATE sessions SET deleted_at = ? WHERE id = ?", (utcnow(), row.id))
     for g in await db.fetchall("SELECT id FROM photo_groups WHERE session_id = ?", (row.id,)):
         await _touch(request, g["id"])  # queued readings are superseded
     return Response(status_code=204)

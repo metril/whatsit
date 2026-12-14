@@ -47,6 +47,8 @@ export interface Settings {
     model: string | null;
     monthly_limit_usd: number | null;
     ai_send_tags: boolean;
+    /** What a new shoot starts with. */
+    ai_mode: AiMode;
     barcode_lookup: boolean;
     anthropic_key: Secret;
     openai_key: Secret;
@@ -122,6 +124,7 @@ export type SettingsIn = Partial<{
   ai_model: string | null;
   monthly_limit_usd: number | null;
   ai_send_tags: boolean | null;
+  ai_mode: AiMode | null;
   barcode_lookup: boolean | null;
   anthropic_key: string | null;
   openai_key: string | null;
@@ -198,6 +201,8 @@ export interface Session {
   groups: Group[];
   /** Who switched auto-save on, and when; null while it is off. */
   auto_save: { by: string; at: string } | null;
+  /** Batch: photos are held until Finish or Read now. */
+  ai_mode: AiMode;
 }
 export interface SessionSummary {
   id: string;
@@ -209,6 +214,8 @@ export interface SessionSummary {
   /** Drafts waiting to be approved, and approved (or failed) ones waiting to be saved. */
   to_review: number;
   to_save: number;
+  /** Ready, ticked labels not printed yet. */
+  to_print: number;
 }
 export interface GroupIn {
   place_id: string | null;
@@ -250,7 +257,8 @@ export interface AiStatus {
   sends: string[];
   paused: { reason: PauseReason; message: string } | null;
 }
-export type GroupState = "waiting" | "reading" | "paused" | "done" | "failed" | "unread";
+export type AiMode = "continuous" | "batch";
+export type GroupState = "waiting" | "reading" | "held" | "paused" | "done" | "failed" | "unread";
 export interface GroupAi {
   state: GroupState;
   message: string | null;

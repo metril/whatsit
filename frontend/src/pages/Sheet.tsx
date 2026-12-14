@@ -5,10 +5,11 @@ import type { KeyboardEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError } from "../api/client.ts";
 import { resultsPending, undoWindow, useAiStatus, useDrafts, useSession } from "../api/query.ts";
-import type { Draft, Group, Photo, User } from "../api/types.ts";
+import type { AiMode, Draft, Group, Photo, User } from "../api/types.ts";
 import { loadPrefs, savePrefs } from "../capture/shoot.ts";
 import { AiBanner } from "../components/AiBanner.tsx";
 import { DraftEditor } from "../components/DraftEditor.tsx";
+import { AiModeSwitch } from "../components/AiModeSwitch.tsx";
 import { AutoSaveSwitch } from "../components/AutoSaveSwitch.tsx";
 import { AutoSavedList } from "../components/AutoSavedList.tsx";
 import { SaveBar } from "../components/SaveBar.tsx";
@@ -263,6 +264,10 @@ export function Sheet({ user }: { user: User }) {
   async function setAutoSave(on: boolean) {
     client.setQueryData(["session", sessionId], await api.setAutoSave(sessionId, on));
   }
+  async function setAiMode(mode: AiMode) {
+    client.setQueryData(["session", sessionId], await api.setAiMode(sessionId, mode));
+    refreshResults(); // going back to continuous lets the held photos be read
+  }
   async function approveSure() {
     try {
       return await api.approveSure(sessionId);
@@ -301,6 +306,7 @@ export function Sheet({ user }: { user: User }) {
     setNote(null);
     try {
       client.setQueryData(["session", sessionId], await api.finishSession(sessionId, finished));
+      refreshResults(); // Finish releases a batch shoot's held readings: look at them again
     } catch (e) {
       setNote(e instanceof Error ? e.message : "That didn't work. Try again.");
     }
@@ -317,6 +323,7 @@ export function Sheet({ user }: { user: User }) {
     setLeaving(true);
     setDeleting(null);
     void client.invalidateQueries({ queryKey: ["sessions"] });
+    for (const key of ["session", "drafts", "labels"]) client.removeQueries({ queryKey: [key, sessionId] });
     navigate("/", { replace: true });
   }
   function addPhotos() {
@@ -336,6 +343,7 @@ export function Sheet({ user }: { user: User }) {
 
   const ids = groups.map((g) => g.id);
   const { read, total } = readCount(results.data, ids);
+  const held = groups.filter((g) => results.data?.groups[g.id]?.state === "held").length;
   const unread = groups.filter((g) => results.data?.groups[g.id]?.state === "unread");
   const resultOf = (g: Group, n: number) => ({
     ai: results.data?.groups[g.id],
@@ -386,6 +394,7 @@ export function Sheet({ user }: { user: User }) {
           <Button busy={busy} onClick={() => void finish(!session.finished)}>{session.finished ? "Reopen" : "Finish"}</Button>
           {savedCount > 0 && <Link className="btn" to={`/sessions/${session.id}/labels`}>Labels ({savedCount})</Link>}
           <AutoSaveSwitch auto={session.auto_save} onSet={setAutoSave} />
+          <AiModeSwitch mode={session.ai_mode} onSet={setAiMode} />
           <Button variant="danger" onClick={() => setDeleting({ problem: null, busy: false })}>Delete shoot</Button>
           {(groups.length > 1 || selecting) && <Button ref={selectButton} onClick={() => (selecting ? endSelecting() : setSelecting(true))}>{selecting ? "Stop selecting" : "Select"}</Button>}
         </div>
@@ -399,7 +408,9 @@ export function Sheet({ user }: { user: User }) {
         admin={user.is_admin}
         unreadPhotos={unread.reduce((n, g) => n + g.photos.length, 0)}
         unreadGroups={unread.length}
+        held={held}
         onReadAll={() => void ask(() => api.recogniseSession(sessionId))}
+        onReadHeld={() => void ask(() => api.recogniseSession(sessionId))}
       />
       {selecting && <p className="muted">Only items that are not yet approved can be merged.</p>}
       {q.isError && <Trouble error={q.error} hasData onRetry={() => void q.refetch()} />}

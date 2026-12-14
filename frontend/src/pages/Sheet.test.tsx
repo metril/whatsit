@@ -520,6 +520,41 @@ describe("results on the contact sheet", () => {
     await waitFor(() => expect(s.ai.calls.map((c) => c.path)).toEqual(["recognise session"]));
   });
 
+  it("a batch shoot says what is held, and Read now reads it", async () => {
+    const s = fakeSessions([group(1, [1]), group(2, [2])], { ai_mode: "batch" });
+    s.ai.groups = { [gid(1)]: groupAi("held"), [gid(2)]: groupAi("held") };
+    const user = userEvent.setup();
+    open();
+    expect(await screen.findByText("2 items waiting")).toBeInTheDocument();
+    expect(screen.getAllByText("Waiting for Finish").length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("button", { name: "Read now" }));
+    await waitFor(() => expect(s.ai.calls.map((c) => c.path)).toEqual(["recognise session"]));
+  });
+
+  it("Finish looks at the results again, so held items are seen being read", async () => {
+    const s = fakeSessions([group(1, [1])], { ai_mode: "batch" });
+    s.ai.groups = { [gid(1)]: groupAi("held") };
+    const user = userEvent.setup();
+    open();
+    await screen.findByText("1 item waiting");
+    const before = s.ai.reads;
+    await user.click(screen.getByRole("button", { name: "Finish" }));
+    await waitFor(() => expect(s.ai.reads).toBeGreaterThan(before));
+  });
+
+  it("the Batch AI switch sets the shoot's mode both ways", async () => {
+    const s = fakeSessions([group(1, [1])]);
+    const user = userEvent.setup();
+    open();
+    const sw = await screen.findByRole("switch", { name: "Batch AI" });
+    expect(sw).toHaveAttribute("aria-checked", "false");
+    await user.click(sw);
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Batch AI" })).toHaveAttribute("aria-checked", "true"));
+    expect(s.calls.find((c) => c.path === "ai-mode")?.body).toEqual({ mode: "batch" });
+    await user.click(screen.getByRole("switch", { name: "Batch AI" }));
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Batch AI" })).toHaveAttribute("aria-checked", "false"));
+  });
+
   it("the selected item shows every detail it has, its box and a way to read again", async () => {
     const s = fakeSessions([group(1, [1, 2, 3])]);
     s.ai.groups = { [gid(1)]: groupAi("done", { photos_read: 2 }) };

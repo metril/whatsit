@@ -44,6 +44,7 @@ import type {
   Tape,
   TestResult,
   TestService,
+  AiMode,
   Chat,
   ChatMessage,
   ChatSummary,
@@ -227,6 +228,7 @@ export const api = {
   merge: (sid: string, body: MergeIn) => request<Draft>("POST", `/sessions/${enc(sid)}/merge`, body),
   split: (id: string, revision: number) => request<Draft>("POST", `/drafts/${enc(id)}/split`, { revision }),
   setAutoSave: (sid: string, on: boolean) => request<Session>("PUT", `/sessions/${enc(sid)}/auto-save`, { on }),
+  setAiMode: (sid: string, mode: AiMode) => request<Session>("PUT", `/sessions/${enc(sid)}/ai-mode`, { mode }),
   undo: (id: string, revision: number, anyway = false) => request<Draft>("POST", `/drafts/${enc(id)}/undo`, anyway ? { revision, anyway } : { revision }),
   scan: async (cid: string, blob: Blob) =>
     request<Scan>("POST", `/collections/${enc(cid)}/scan`, undefined, { raw: { bytes: await blob.arrayBuffer(), type: blob.type || "image/jpeg" }, timeoutMs: limits.photoBaseMs }),

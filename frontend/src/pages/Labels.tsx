@@ -2,8 +2,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, ApiError } from "../api/client.ts";
-import { livePrint, useLabels } from "../api/query.ts";
+import { livePrint, useAiStatus, useLabels } from "../api/query.ts";
 import type { Label, LabelsOut } from "../api/types.ts";
+import { AiPause } from "../components/AiPause.tsx";
 import { Button } from "../components/Button.tsx";
 import { LabelCard } from "../components/LabelCard.tsx";
 import { Notice } from "../components/Notice.tsx";
@@ -31,13 +32,15 @@ function useBarsHeight() {
   }, []);
 }
 
-export function Labels() {
+export function Labels({ admin = false }: { admin?: boolean }) {
   const { sessionId = "" } = useParams();
   const client = useQueryClient();
   const q = useLabels(sessionId);
   const barsRef = useBarsHeight();
   const key = ["labels", sessionId];
   const out = q.data;
+  const designing = out?.labels.some((l) => l.state === "designing") ?? false;
+  const pause = useAiStatus(designing).data?.paused ?? null;
   const [said, setSaid] = useState("");
   const [sticking, setSticking] = useState(false);
   const was = useRef<{ designing: number; live: string | null }>({ designing: 0, live: null });
@@ -75,6 +78,7 @@ export function Labels() {
         </div>
       </div>
       <p className="sr-only" role="status">{said}</p>
+      {pause && designing && <AiPause pause={pause} admin={admin} />}
       {off && <Notice tone="error">Ask an admin to connect the label maker.</Notice>}
       {q.isError && !off && <Problem error={q.error} onRetry={() => void q.refetch()} />}
       {!out && !q.isError && <div className="skeleton" role="status" aria-label="Loading"><div className="bar" /><div className="bar" /></div>}
