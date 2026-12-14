@@ -831,3 +831,13 @@ async def test_someone_elses_shoot_cannot_be_deleted(hb):
     ).status_code == 204  # a member, like removing a photo
     assert (await hb.client.delete(f"/api/v1/sessions/{new_id()}")).status_code == 404
     await bea.aclose()
+
+
+async def test_an_empty_shoot_can_be_deleted_and_a_late_photo_brings_it_back(hb):
+    sid = await start(hb.client, hb.collection)
+    assert [s["id"] for s in await listed(hb.client, hb)] == [sid]
+    assert (await hb.client.delete(f"/api/v1/sessions/{sid}")).status_code == 204
+    assert await listed(hb.client, hb) == []
+    gid = await make_group(hb.client, sid)
+    await put_photo(hb.client, sid, gid, jpeg(), seq=1)
+    assert [s["id"] for s in await listed(hb.client, hb)] == [sid]

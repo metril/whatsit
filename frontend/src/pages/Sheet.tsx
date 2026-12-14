@@ -317,6 +317,7 @@ export function Sheet({ user }: { user: User }) {
     setLeaving(true);
     setDeleting(null);
     void client.invalidateQueries({ queryKey: ["sessions"] });
+    for (const key of ["session", "drafts", "labels"]) client.removeQueries({ queryKey: [key, sessionId] });
     navigate("/", { replace: true });
   }
   function addPhotos() {

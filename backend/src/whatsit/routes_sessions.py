@@ -329,6 +329,7 @@ async def delete_session(sid: UUID, request: Request, user: CurrentUser) -> Resp
         (row.id, row.id),
     ):
         raise busy
+    await db.execute("UPDATE sessions SET deleted_at = ? WHERE id = ?", (utcnow(), row.id))
     for g in await db.fetchall("SELECT id FROM photo_groups WHERE session_id = ?", (row.id,)):
         await _touch(request, g["id"])  # queued readings are superseded
     return Response(status_code=204)

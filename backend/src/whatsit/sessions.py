@@ -46,6 +46,8 @@ class SessionRow:
     finished_at: str | None
     auto_save_by: int | None = None
     auto_save_at: str | None = None
+    ai_mode: str = "continuous"
+    deleted_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -127,6 +129,8 @@ def _session(row: Any) -> SessionRow:
         row["finished_at"],
         row["auto_save_by"],
         row["auto_save_at"],
+        row["ai_mode"],
+        row["deleted_at"],
     )
 
 
@@ -406,9 +410,11 @@ async def summaries(db: Database, collection_id: str) -> list[SessionSummary]:
         "(SELECT COUNT(*) FROM drafts d WHERE d.session_id = s.id "
         f"AND d.state IN ('approved', 'save_failed') AND {_SHOWN}) AS to_save "
         "FROM sessions s JOIN users u ON u.id = s.created_by WHERE s.collection_id = ? "
-        # A deleted shoot (it has photos, all removed) is gone; one not yet photographed is not.
+        # A deleted shoot (its photos all removed, or it was deleted empty) is gone; one not yet
+        # photographed is not. A live photo always lists it, so a late one brings it back.
         "AND (EXISTS (SELECT 1 FROM photos p WHERE p.session_id = s.id AND p.deleted_at IS NULL) "
-        "OR NOT EXISTS (SELECT 1 FROM photos p WHERE p.session_id = s.id)) "
+        "OR (s.deleted_at IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM photos p WHERE p.session_id = s.id))) "
         "ORDER BY s.created_at DESC, s.id",
         (collection_id,),
     )
