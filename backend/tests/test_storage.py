@@ -349,3 +349,31 @@ async def test_an_upgrade_with_no_new_mounts_moves_only_the_pictures(hb, monkeyp
         assert (state.data_dir / "cache" / sid / f"{pid}.thumb.jpg").exists()
         assert await app.state.photos.read_picture(row, "view")
     assert made == []
+
+
+async def test_a_copied_marker_in_the_old_folder_never_vouches_again(hb):
+    from whatsit.main import create_app
+
+    state = hb.app.state
+    await shoot_one(hb)
+    old = state.data_dir / "photos"
+    old.mkdir()
+    (old / storage.MARKER).write_text((state.photos.root / storage.MARKER).read_text())
+    app = create_app(
+        data_dir=state.data_dir,
+        photos_dir=state.photos_dir,
+        cache_dir=state.cache_dir,
+        static_dir=None,
+    )
+    async with app.router.lifespan_context(app):
+        pass
+    assert not (old / storage.MARKER).exists()
+    gone = create_app(
+        data_dir=state.data_dir,
+        photos_dir=state.data_dir.parent / "gone",
+        cache_dir=state.cache_dir,
+        static_dir=None,
+    )
+    with pytest.raises(storage.WrongPhotosFolder):
+        async with gone.router.lifespan_context(gone):
+            pass

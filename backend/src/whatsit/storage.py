@@ -188,15 +188,23 @@ def _holds(root: Path, live: list[tuple[str, str]]) -> bool:
     return found > 0 and found * 2 >= len(sample)
 
 
+def _forget(old: Path, ident: str, before: str | None) -> None:
+    """The folder it moved from (or was copied from) no longer vouches for anything."""
+    if before == ident:
+        (old / MARKER).unlink(missing_ok=True)
+        _fsync_dir(old)
+
+
 def check_identity(root: Path, old: Path, known: str | None, live: list[tuple[str, str]]) -> str:
     """The photos folder carries the id the database recorded, or this is a start where nothing
     is lost by writing one (no live photos), or an older install whose folder holds the
     originals. Anything else is the wrong folder: raises before a single file is touched.
     Returns the id, written into the folder."""
     mine = _marker(root)
-    if known is not None and mine == known:
-        return known
     before = _marker(old) if not _same(old, root) else None
+    if known is not None and mine == known:
+        _forget(old, known, before)
+        return known
     if known is None:
         if mine is None and live and not _holds(root, live):
             raise WrongPhotosFolder(MISMATCH)
@@ -206,7 +214,5 @@ def check_identity(root: Path, old: Path, known: str | None, live: list[tuple[st
             raise WrongPhotosFolder(MISMATCH)
         ident = known
     _write_marker(root, ident)
-    if before == ident:  # the folder it moved from no longer vouches for anything
-        (old / MARKER).unlink(missing_ok=True)
-        _fsync_dir(old)
+    _forget(old, ident, before)
     return ident

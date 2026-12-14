@@ -21,16 +21,20 @@ export default defineConfig({
   outputDir: "test-results",
   use: { trace: "retain-on-failure", reducedMotion: "reduce", permissions: ["camera"], ...camera },
   projects: [
-    { name: "phone-light", grepInvert: /@webkit|@contract/, use: { viewport: phone, colorScheme: "light" } },
-    { name: "phone-dark", grepInvert: /@webkit|@contract|@phone|@both/, use: { viewport: phone, colorScheme: "dark" } },
-    { name: "desktop-light", grepInvert: /@webkit|@contract|@phone|@both/, use: { viewport: desktop, colorScheme: "light" } },
-    { name: "desktop-dark", grepInvert: /@webkit|@contract|@phone|@both/, use: { viewport: desktop, colorScheme: "dark" } },
+    { name: "phone-light", grepInvert: /@webkit|@contract|@probe/, use: { viewport: phone, colorScheme: "light" } },
+    { name: "phone-dark", grepInvert: /@webkit|@contract|@probe|@phone|@both/, use: { viewport: phone, colorScheme: "dark" } },
+    { name: "desktop-light", grepInvert: /@webkit|@contract|@probe|@phone|@both/, use: { viewport: desktop, colorScheme: "light" } },
+    { name: "desktop-dark", grepInvert: /@webkit|@contract|@probe|@phone|@both/, use: { viewport: desktop, colorScheme: "dark" } },
     {
       name: "phone-webkit",
       grep: /@webkit|@both/,
+      grepInvert: /@probe/,
       // WebKit has no fake camera, so these tests add photos from the library.
       use: { ...devices["Desktop Safari"], viewport: phone, colorScheme: "light", permissions: [], launchOptions: {} },
     },
-    { name: "contract", grep: /@contract/, use: {} },
+    { name: "contract", grep: /@contract/, grepInvert: /@probe/, use: {} },
+    // Opt in only: `E2E_PROBE=1 npx playwright test --project probe`. Without E2E_PROBE the project does
+    // not exist, so CI (which never sets it) cannot run @probe tests, which watch a known Homebox flaw.
+    ...(process.env.E2E_PROBE ? [{ name: "probe", grep: /@probe/, use: {} }] : []),
   ],
 });
