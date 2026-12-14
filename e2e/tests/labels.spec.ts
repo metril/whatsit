@@ -46,8 +46,8 @@ async function connectLabelMaker(page: Page, env: Env, url: string, over: Record
   expect(r.status(), await r.text()).toBe(200);
 }
 
-/** `n` items read by the stub AI, approved and saved to the stub Homebox, with the label maker connected. Signed in as the admin. */
-async function savedShelf(page: Page, env: Env, n: number, labelMakerUrl = env.labelmaker.url, settings: Record<string, unknown> = {}) {
+/** `n` items read by the stub AI, approved and saved to the stub Homebox, with the label maker connected. Signed in as the admin. Saving designs the labels: `beforeSave` sets up what that meets. */
+async function savedShelf(page: Page, env: Env, n: number, labelMakerUrl = env.labelmaker.url, settings: Record<string, unknown> = {}, beforeSave: () => void = () => {}) {
   env.allowSaves();
   await quickStart(page, env);
   await useAi(page, env);
@@ -57,6 +57,7 @@ async function savedShelf(page: Page, env: Env, n: number, labelMakerUrl = env.l
   await expect
     .poll(async () => (await drafts(page, env, shot.sid)).filter((d) => d.state === "ready" && !d.correcting && !d.checks.includes("unchecked")).length, { timeout: 60_000 })
     .toBe(n);
+  beforeSave();
   // Approved last-shot first, so the order things are approved and saved in is not the order they were shot in.
   for (const d of (await rows(page, env, shot.sid)).reverse()) {
     const r = await page.request.post(`${env.url}/api/v1/drafts/${d.id}/approve`, { data: { revision: d.revision } });
@@ -211,12 +212,12 @@ test("stick view crops the item on every browser @both", async ({ page, env, bro
 test("label screens have no accessibility violations", async ({ page, env }, info) => {
   test.setTimeout(240_000);
   env.allowPrints();
-  const shot = await savedShelf(page, env, 4);
-  // The label maker warns that the QR code is small: each label is ready and carries a note.
-  env.labelmaker.warnings = [{ code: "barcode_small_module", severity: "warning", message: "QR code module size 1px is below the recommended minimum of 2px", object_id: null }];
+  const shot = await savedShelf(page, env, 4, undefined, {}, () => {
+    // The label maker warns that the QR code is small: each label is ready and carries a note.
+    env.labelmaker.warnings = [{ code: "barcode_small_module", severity: "warning", message: "QR code module size 1px is below the recommended minimum of 2px", object_id: null }];
+    env.ai.setMode("hang"); // designing: the AI has not answered yet
+  });
 
-  // Designing: the AI has not answered yet.
-  env.ai.setMode("hang");
   await page.goto(`${env.url}/sessions/${shot.sid}/labels`);
   await expect(page.getByText("Designing…")).toHaveCount(4, { timeout: 30_000 });
   await snap(page, info, "labels-designing");
