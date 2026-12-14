@@ -1,4 +1,5 @@
 import pytest
+from conftest import layout
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, Request
 
@@ -116,7 +117,7 @@ async def _seed(data_dir, *, setting=False, user_token=False, key=True):
 async def test_missing_key_detected_from_settings_and_from_user_tokens(data_dir, where):
     await _seed(data_dir, **{where: True})
     (data_dir / "secret.key").unlink()
-    app = create_app(data_dir=data_dir, static_dir=None)
+    app = create_app(**layout(data_dir), static_dir=None)
     with pytest.raises(RuntimeError, match="secret.key"):
         async with app.router.lifespan_context(app):
             pass
@@ -127,7 +128,7 @@ async def test_missing_key_detected_from_settings_and_from_user_tokens(data_dir,
 async def test_wrong_key_stops_startup(data_dir, where):
     await _seed(data_dir, **{where: True})
     (data_dir / "secret.key").write_bytes(Fernet.generate_key())
-    app = create_app(data_dir=data_dir, static_dir=None)
+    app = create_app(**layout(data_dir), static_dir=None)
     with pytest.raises(RuntimeError, match="secret.key"):
         async with app.router.lifespan_context(app):
             pass
@@ -153,8 +154,8 @@ async def test_static_path_traversal_blocked(make_client, static_dir, path):
 
 
 def test_create_app_is_a_factory(tmp_path):
-    assert create_app(data_dir=tmp_path, static_dir=None) is not create_app(
-        data_dir=tmp_path, static_dir=None
+    assert create_app(**layout(tmp_path / "d"), static_dir=None) is not create_app(
+        **layout(tmp_path / "d"), static_dir=None
     )
 
 

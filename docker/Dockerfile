@@ -35,8 +35,8 @@ ENV PYTHONUNBUFFERED=1 \
     PATH=/opt/venv/bin:$PATH
 
 RUN useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin app \
-    && mkdir /data \
-    && chown app:app /data
+    && mkdir /data /photos /cache \
+    && chown app:app /data /photos /cache
 
 COPY --from=backend /opt/venv /opt/venv
 COPY --from=frontend /fe/dist /app/static
@@ -54,6 +54,8 @@ RUN if [ -n "$VERSION" ]; then printf '%s\n' "$VERSION" > /app/VERSION; fi
 
 USER app
 WORKDIR /data
+# Only /data is a declared volume, so a forgotten /photos or /cache mount never becomes a silent
+# anonymous volume: without them, whatsit keeps photos and pictures under /data.
 VOLUME /data
 EXPOSE 8000
 

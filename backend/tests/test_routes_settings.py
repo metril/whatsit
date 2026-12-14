@@ -45,6 +45,7 @@ async def test_settings_default_shape(admin):
         "labelmaker_url": None, "labelmaker_key": {"set": False},
         "label_tape": {"width_mm": 12.0, "family": "tze"},
             "photo_keep_days": 30,
+        "photos_note": None,
         "ai": {"provider": None, "model": None, "monthly_limit_usd": None, "ai_send_tags": True,
                "barcode_lookup": True,
                "anthropic_key": {"set": False}, "openai_key": {"set": False},
@@ -365,3 +366,11 @@ async def test_usage_route(admin):
     assert (await c.get("/api/v1/settings/usage?month=2026-12")).json()["month"] == "2026-12"
     for bad in ("2026-13", "x", "2026-1"):
         assert (await c.get(f"/api/v1/settings/usage?month={bad}")).status_code == 422
+
+
+async def test_the_settings_page_says_when_photos_stay_in_data(admin):
+    app, c = admin
+    app.state.storage_note = (
+        "Photos are kept in /data. Mount a volume at /photos to keep them apart."
+    )
+    assert (await c.get("/api/v1/settings")).json()["photos_note"].startswith("Photos are kept")

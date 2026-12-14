@@ -210,6 +210,7 @@ class InternalSettingsIn(SettingsIn):
     oidc_admin_group: Text | None = None
     oidc_active: bool | None = None
     session_secret: Secret = None
+    photos_id: Text | None = None
 
     @field_validator("oidc_issuer")
     @classmethod
@@ -357,6 +358,7 @@ class Settings(BaseModel):
     labelmaker_key: SecretState
     label_tape: Tape
     photo_keep_days: int
+    photos_note: str | None
     ai: AiOut
     field_rules: FieldRules
 

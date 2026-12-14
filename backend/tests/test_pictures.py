@@ -11,6 +11,7 @@ from PIL import Image, ImageCms
 from shoot import make_group, new_id, pictures_done, put_photo, shoot_one, start
 
 from whatsit import pictures
+from whatsit.sessions import find_photo
 
 
 def make(tmp_path, data: bytes):
@@ -198,11 +199,10 @@ async def test_the_original_is_not_served_by_any_route(hb):
 async def test_a_missing_picture_is_made_again(hb):
     sid, gid, pid, _ = await shoot_one(hb)
     await pictures_done(hb.app, pid)
-    view = hb.app.state.photos.root / sid / f"{pid}.view.jpg"
+    view = hb.app.state.photos.cache / sid / f"{pid}.view.jpg"
     view.unlink()
-    assert (await hb.client.get(f"/api/v1/photos/{pid}/image")).status_code == 404
-    assert await pictures_done(hb.app, pid) == "ready"
     assert (await hb.client.get(f"/api/v1/photos/{pid}/image")).status_code == 200
+    assert view.exists()
 
 
 async def test_pictures_resume_after_restart(hb, make_client):
@@ -644,3 +644,99 @@ def test_stray_bytes_before_the_first_scan_are_limited(tmp_path):
     assert pictures._too_many_scans(path)
     path.write_bytes(b"\xff\xd8" + b"\x41" * 1000 + scan + b"\xff\xd9")
     assert not pictures._too_many_scans(path)
+
+
+# -- the cache may lose writes: pictures are made again from the original ----------------------
+
+
+async def _ready(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    await pictures_done(hb.app, pid)
+    store = hb.app.state.photos
+    row = await find_photo(hb.app.state.db, pid)
+    return store, row, pid
+
+
+async def _size(client, pid, size):
+    r = await client.get(f"/api/v1/photos/{pid}/image", params={"size": size})
+    assert r.status_code == 200
+    return Image.open(io.BytesIO(r.content)).size
+
+
+@pytest.mark.parametrize("damage", ["missing", "empty", "torn"])
+@pytest.mark.parametrize("size", ["view", "thumb"])
+async def test_a_damaged_picture_is_made_again_at_the_same_size(hb, damage, size):
+    store, row, pid = await _ready(hb)
+    before = await _size(hb.client, pid, size)
+    path = store.path(row, size)
+    good = path.read_bytes()
+    if damage == "missing":
+        path.unlink()
+    elif damage == "empty":
+        path.write_bytes(b"")
+    else:
+        path.write_bytes(good[: len(good) // 2])
+    assert await _size(hb.client, pid, size) == before
+    assert len(path.read_bytes()) > 0 and path.read_bytes()[-2:] == b"\xff\xd9"
+
+
+async def test_two_readers_trigger_one_rebuild(hb, monkeypatch):
+    store, row, pid = await _ready(hb)
+    store.path(row, "view").unlink()
+    calls = []
+    real = pictures.make_pictures
+
+    def counting(*a):
+        calls.append(a)
+        return real(*a)
+
+    monkeypatch.setattr(pictures, "make_pictures", counting)
+    got = await asyncio.gather(*(store.read_picture(row, "view") for _ in range(4)))
+    assert len(calls) == 1 and all(g == got[0] and g for g in got)
+
+
+async def test_no_original_means_no_picture(hb):
+    store, row, pid = await _ready(hb)
+    store.path(row, "view").unlink()
+    store.path(row, "orig").unlink()
+    assert await store.read_picture(row, "view") is None
+
+
+async def test_a_rebuild_runs_on_the_picture_worker_threads(hb, monkeypatch):
+    store, row, pid = await _ready(hb)
+    store.path(row, "view").unlink()
+    names = []
+    real = pictures.make_pictures
+
+    def spy(*a):
+        names.append(threading.current_thread().name)
+        return real(*a)
+
+    monkeypatch.setattr(pictures, "make_pictures", spy)
+    assert await store.read_picture(row, "view")
+    assert names and all(n.startswith("whatsit-pictures") for n in names)
+
+
+async def test_a_photo_that_fails_its_rebuild_does_not_break_the_reader(hb, monkeypatch):
+    store, row, pid = await _ready(hb)
+    store.path(row, "view").unlink()
+
+    def boom(*a):
+        raise RuntimeError("decoder")
+
+    monkeypatch.setattr(pictures, "make_pictures", boom)
+    assert await store.read_picture(row, "view") is None
+    assert not store.path(row, "orig").with_suffix(".work").exists()
+
+
+async def test_a_photo_that_keeps_killing_the_decoder_is_given_up_on(hb, monkeypatch):
+    store, row, pid = await _ready(hb)
+    store.path(row, "view").unlink()
+    store.path(row, "orig").with_suffix(".work").write_text(str(pictures.CRASH_LIMIT))
+    calls = []
+    monkeypatch.setattr(pictures, "make_pictures", lambda *a: calls.append(a))
+    for _ in range(3):
+        assert await store.read_picture(row, "view") is None
+    assert calls == []
+    state = await hb.app.state.db.fetchone("SELECT state FROM photos WHERE id = ?", (pid,))
+    assert state["state"] == "unreadable"

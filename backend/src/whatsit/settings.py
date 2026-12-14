@@ -46,6 +46,7 @@ class SettingsValues:
     oidc_admin_group: str | None = None
     oidc_active: bool | None = None
     session_secret: str | None = _secret()
+    photos_id: str | None = None  # which photos folder this database belongs to
 
 
 # What a server address vouches for. Changing the address to a different server drops these in the

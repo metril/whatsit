@@ -63,7 +63,10 @@ async function freePort(): Promise<number> {
   });
 }
 
-async function waitHealthy(url: string): Promise<void> {
+class AppExited extends Error {}
+
+/** `exited` says the container has stopped, so there is nothing to wait for. */
+async function waitHealthy(url: string, exited?: () => Promise<boolean>): Promise<void> {
   const deadline = Date.now() + 60_000;
   for (;;) {
     try {
@@ -72,6 +75,8 @@ async function waitHealthy(url: string): Promise<void> {
     } catch {
       // not up yet
     }
+    // Not healthy: still starting, or stopped (its port taken first), or the port is another server's.
+    if (exited && (await exited())) throw new AppExited("the app exited before it became healthy");
     if (Date.now() > deadline) throw new Error("the app did not become healthy in 60 s");
     await new Promise((r) => setTimeout(r, 200));
   }
@@ -122,10 +127,9 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox; realLa
   env: async ({}, use, testInfo) => {
     const id = randomBytes(5).toString("hex");
     const name = `whatsit-e2e-${id}`;
-    const volume = `whatsit-e2e-${id}`;
+    const volumes = ["data", "photos", "cache"].map((kind) => `whatsit-e2e-${id}-${kind}`);
     const stubs: Stub[] = [];
-    const port = await freePort();
-    const url = `http://127.0.0.1:${port}`;
+    let url = "";
     try {
       const homebox = await startHomebox();
       stubs.push(homebox);
@@ -137,19 +141,38 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox; realLa
       stubs.push(labelmaker);
       const oidc = await startOidc();
       stubs.push(oidc);
-      await docker("volume", "create", volume);
+      for (const volume of volumes) await docker("volume", "create", volume);
       // Host networking lets the container reach the loopback stubs and the browser reach the
       // app at the same address, which the sign-in redirect needs. The port is the app's own flag.
-      await docker(
-        "run", "-d", "--name", name, "--network", "host", "--read-only", "--tmpfs", "/tmp",
-        "--user", "1000:1000", "-v", `${volume}:/data`, IMAGE, "whatsit", "serve",
-        "--host", "127.0.0.1", "--port", String(port),
-      );
-      await waitHealthy(url);
+      // A port found free can be taken before the app binds it (another test's connection may use
+      // it as its own source port), and the app then exits: start again on a new port.
+      const exited = async () => (await docker("inspect", "--format", "{{.State.Running}}", name)).stdout.trim() !== "true";
       const logs = async () => {
         const out = await docker("logs", name);
         return out.stdout + out.stderr;
       };
+      for (let attempt = 1; ; attempt++) {
+        const port = await freePort();
+        url = `http://127.0.0.1:${port}`;
+        await docker(
+          "run", "-d", "--name", name, "--network", "host", "--read-only", "--tmpfs", "/tmp",
+          "--user", "1000:1000", "-v", `${volumes[0]}:/data`,
+          "-v", `${volumes[1]}:/photos`, "-v", `${volumes[2]}:/cache`, IMAGE, "whatsit", "serve",
+          "--host", "127.0.0.1", "--port", String(port),
+        );
+        try {
+          await waitHealthy(url, exited);
+          break;
+        } catch (error) {
+          // The start-up log and the container's state say why, and are gone once the container is removed.
+          const state = await docker("inspect", "--format", "{{json .State}}", name).then((o) => o.stdout, (e) => String(e));
+          const log = await logs().catch((e) => String(e));
+          await testInfo.attach(`whatsit-start-state-${attempt}`, { body: state, contentType: "application/json" }).catch(() => {});
+          await testInfo.attach(`whatsit-start-log-${attempt}`, { body: log, contentType: "text/plain" }).catch(() => {});
+          if (attempt >= 3 || !(error instanceof AppExited) || !/address already in use/i.test(log)) throw error;
+          await docker("rm", "-f", name);
+        }
+      }
       let saves = false;
       let prints = false;
       const env: Env = {
@@ -193,7 +216,7 @@ export const test = base.extend<{ env: Env }, { realHomebox: RealHomebox; realLa
       if (!prints) expect(labelmaker.prints, "whatsit printed without a test allowing it").toEqual([]);
     } finally {
       await docker("rm", "-f", name).catch(() => {});
-      await docker("volume", "rm", "-f", volume).catch(() => {});
+      await docker("volume", "rm", "-f", ...volumes).catch(() => {});
       await Promise.all(stubs.map((s) => s.close()));
     }
   },

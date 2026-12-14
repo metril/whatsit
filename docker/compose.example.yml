@@ -11,9 +11,13 @@ services:
     ports:
       - "8000:8000"
     volumes:
-      # A named volume on local disk. Everything whatsit keeps is in here.
-      - whatsit-data:/data
+      # Three mounts, one per kind of data (see "Storage" in the README).
+      - whatsit-data:/data      # database and secret.key: back up, never lose
+      - whatsit-photos:/photos  # original photos: back up
+      - whatsit-cache:/cache    # smaller pictures: can be wiped at any time, no backup
     # Serve it over HTTPS in front, for example at https://whatsit.example.com
 
 volumes:
   whatsit-data:
+  whatsit-photos:
+  whatsit-cache:

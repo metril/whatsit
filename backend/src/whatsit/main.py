@@ -46,6 +46,13 @@ from whatsit.secretbox import SecretBox
 from whatsit.session import SessionMiddleware
 from whatsit.settings import SettingsStore
 from whatsit.spending import Spending
+from whatsit.storage import (
+    MISMATCH,
+    WrongPhotosFolder,
+    check_identity,
+    migrate_layout,
+    resolve_dirs,
+)
 from whatsit.tidy.suggest import Tidier
 
 log = logging.getLogger(__name__)
@@ -164,6 +171,8 @@ def _include_routers(app: FastAPI, extra: Sequence[APIRouter]) -> None:
 
 def create_app(
     data_dir: Path = Path("/data"),
+    photos_dir: Path | str = "auto",
+    cache_dir: Path | str = "auto",
     static_dir: Path | None = DEFAULT_STATIC_DIR,
     extra_routers: Sequence[APIRouter] = (),
     print_mover_s: float | None = 5.0,
@@ -181,7 +190,23 @@ def create_app(
             app.state.box = box
             app.state.settings = await SettingsStore.load(db, box)
             app.state.memberships = Memberships(db, box, app.state.settings)
-            app.state.photos = PhotoStore(db, data_dir / "photos")
+            dirs = resolve_dirs(data_dir, photos_dir, cache_dir)
+            app.state.photos_dir, app.state.cache_dir = dirs.photos, dirs.cache
+            app.state.storage_note = dirs.note
+            old = data_dir / "photos"
+            live = await db.fetchall("SELECT session_id, id FROM photos WHERE purged_at IS NULL")
+            wanted = [(r["session_id"], r["id"]) for r in live]
+            await asyncio.to_thread(migrate_layout, old, dirs.photos, dirs.cache)
+            try:  # before anything is swept: the wrong folder changes nothing
+                ident = await asyncio.to_thread(
+                    check_identity, dirs.photos, old, app.state.settings.get().photos_id, wanted
+                )
+            except WrongPhotosFolder:
+                log.error(MISMATCH)
+                raise
+            if ident != app.state.settings.get().photos_id:
+                await app.state.settings.update_internal({"photos_id": ident})
+            app.state.photos = PhotoStore(db, dirs.photos, dirs.cache)
             app.state.pictures = PictureWorker(db, app.state.photos)
             app.state.spending = Spending(db, app.state.settings)
             prompts = await PromptStore.load(db)
@@ -231,6 +256,9 @@ def create_app(
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.data_dir = data_dir
+    app.state.photos_dir = photos_dir
+    app.state.cache_dir = cache_dir
+    app.state.storage_note = None
     app.state.oidc_tests = {}
     app.state.activation_lock = asyncio.Lock()
     app.state.finding = set()  # people with a find under way: one at a time

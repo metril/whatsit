@@ -403,10 +403,10 @@ test("new tag and photos on an existing item @contract", async ({ page, env, rea
 // Known issue in Homebox 0.27.1: when uploads overlap, about half are answered 201 and never kept,
 // whatever their bytes and whichever item they are for (one at a time they are always kept).
 // whatsit sends its photos one at a time and sends again any the item does not list (see
-// saving.py); this test keeps the cause on record. When Homebox stops losing them it XPASSes
-// and fails, which is the cue to remove `test.fail`. The cause is in Homebox 0.27.1 itself.
-test("identical photos on two items at once are both kept @contract", async ({ realHomebox: hb }, testInfo) => {
-  test.fail();
+// saving.py); this probe keeps the cause on record. It is flaky by nature (Homebox drops a
+// nondeterministic share), so it runs only on request: `E2E_PROBE=1 npx playwright test --project probe`.
+// It passes when Homebox keeps every photo and fails when it drops some. The cause is in Homebox 0.27.1.
+test("identical photos on two items at once are both kept @probe", async ({ realHomebox: hb }, testInfo) => {
   test.setTimeout(180_000);
   const who = await hb.newPerson("Twins");
   const sizes = { crop: picture(0), full: largePicture() };

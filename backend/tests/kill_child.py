@@ -27,7 +27,12 @@ async def main(data_dir: Path, hang: bool) -> None:
         pictures.make_pictures = lambda *a: time.sleep(
             600
         )  # the kill lands while pictures are made
-    app = create_app(data_dir=data_dir, static_dir=None)
+    app = create_app(
+        data_dir=data_dir,
+        photos_dir=data_dir.parent / "photos",
+        cache_dir=data_dir.parent / "cache",
+        static_dir=None,
+    )
     async with app.router.lifespan_context(app):
         db = app.state.db
         user = await upsert_user(db, LOCAL_ISSUER, "kill-test", "Kay", None, False)
