@@ -1,8 +1,13 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render as plain, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { draft } from "../test/drafts.ts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactElement } from "react";
 import { CorrectBox } from "./CorrectBox.tsx";
+
+const render = (ui: ReactElement, client = new QueryClient()) =>
+  plain(ui, { wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> });
 
 describe("the correct box", () => {
   it("correct sends words and shows correcting", async () => {
@@ -52,5 +57,21 @@ describe("the correct box", () => {
     await waitFor(() => expect(screen.getByRole("status")).toHaveFocus());
     rerender(<CorrectBox draft={draft("g", "Wing nuts")} onSend={sent} />);
     expect(screen.getByRole("button", { name: "Tell AI what's wrong" })).toHaveFocus();
+  });
+
+  it("keeps unsent words when the editor is made again, without taking focus", async () => {
+    const user = userEvent.setup();
+    const client = new QueryClient();
+    const first = render(<CorrectBox draft={draft("g", "Nuts")} onSend={vi.fn()} />, client);
+    await user.click(screen.getByRole("button", { name: "Tell AI what's wrong" }));
+    await user.type(screen.getByLabelText("What's wrong?"), "It is brass");
+    first.unmount();
+    const second = render(<CorrectBox draft={draft("g", "Nuts")} onSend={vi.fn()} />, client);
+    expect(screen.getByLabelText("What's wrong?")).toHaveValue("It is brass");
+    expect(screen.getByLabelText("What's wrong?")).not.toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    second.unmount();
+    render(<CorrectBox draft={draft("g", "Nuts")} onSend={vi.fn()} />, client);
+    expect(screen.queryByLabelText("What's wrong?")).toBeNull(); // cancelled: forgotten
   });
 });
