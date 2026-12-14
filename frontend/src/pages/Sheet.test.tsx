@@ -7,7 +7,7 @@ import { loadPrefs, savePrefs } from "../capture/shoot.ts";
 import { BEING_MADE, CANT_SHOW } from "../components/Frame.tsx";
 import { fakeBackend, member } from "../test/backend.ts";
 import { draft, groupAi } from "../test/drafts.ts";
-import { fakeSessions, group, SID } from "../test/sessions.ts";
+import { fakeSessions, group, SID, summary } from "../test/sessions.ts";
 import { CID } from "../test/uploads.ts";
 import { renderApp, settle, where } from "../test/utils.tsx";
 
@@ -729,6 +729,103 @@ describe("sure drafts", () => {
     expect(await screen.findByRole("button", { name: "Save 2 to Homebox" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Approve \d+ sure/ })).not.toBeInTheDocument();
     expect(s.ai.calls.filter((c) => c.path === "save")).toHaveLength(0);
+  });
+
+  it("Review opens the first item that needs a look, skipping sure, corrected and approved ones", async () => {
+    const s = three();
+    s.ai.groups[gid(4)] = groupAi("done");
+    s.ai.groups[gid(5)] = groupAi("done");
+    s.ai.drafts = [ready(1, "Claw hammer", { sure: true }), ready(2, "Spirit level", { checks: ["ai_unsure"], correcting: true }), ready(3, "Odd bracket", { checks: ["ai_unsure"] }), ready(4, "Other", { checks: ["ai_unsure"] })];
+    s.session.groups = [group(1, [1], ["Garage"]), group(2, [2], ["Garage"]), group(3, [3], ["Garage"]), group(4, [4], ["Garage"])];
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: "Review" }));
+    expect(await screen.findByRole("dialog", { name: "Item 3, photo 1 of 1" })).toBeInTheDocument();
+  });
+
+  it("Review says nothing is hidden: drafts of items not on the sheet are not counted", async () => {
+    const s = three();
+    s.ai.drafts = [ready(1, "Claw hammer", { sure: true }), ready(9, "Elsewhere", { checks: ["ai_unsure"] })];
+    open();
+    await screen.findByRole("button", { name: "Approve 1 sure" });
+    expect(screen.queryByText(/need a look/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Review" })).not.toBeInTheDocument();
+  });
+
+  it("with nothing sure it says how many to review, and on a wide screen Review selects the item and moves focus beside the sheet", async () => {
+    window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    const s = three();
+    s.ai.drafts = [ready(1, "Claw hammer", { checks: ["ai_unsure"] }), ready(2, "Spirit level", { checks: ["ai_unsure"] })];
+    const user = userEvent.setup();
+    open();
+    expect(await screen.findByText("2 to review")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    const side = await screen.findByRole("region", { name: "Item 1" });
+    await waitFor(() => expect(side).toHaveFocus());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    // @ts-expect-error the test's own stand-in
+    delete window.matchMedia;
+  });
+
+  it("Review is not offered while choosing items to merge", async () => {
+    three();
+    const user = userEvent.setup();
+    open();
+    expect(await screen.findByRole("button", { name: "Review" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Select" }));
+    expect(screen.queryByRole("button", { name: "Review" })).not.toBeInTheDocument();
+    expect(screen.getByText("1 needs a look")).toBeInTheDocument();
+  });
+
+  it("a finished sheet says how many are not saved", async () => {
+    const s = three();
+    s.session.finished = true;
+    s.ai.drafts = [ready(1, "Claw hammer", { state: "approved" }), ready(2, "Spirit level", { state: "save_failed" }), ready(3, "Odd bracket", { state: "saved" })];
+    open();
+    expect(await screen.findByText("2 not saved")).toBeInTheDocument();
+    expect(screen.getByText("Finished")).toBeInTheDocument();
+  });
+
+  it("a sheet still being shot, or with everything saved, does not say not saved", async () => {
+    const s = three();
+    s.ai.drafts = [ready(1, "Claw hammer", { state: "approved" })];
+    open();
+    await screen.findByRole("button", { name: /^Save 1 to Homebox/ });
+    expect(screen.queryByText(/not saved/)).not.toBeInTheDocument();
+  });
+
+  it("Delete shoot asks first, says what is not saved, then goes Home", async () => {
+    const s = three();
+    s.ai.drafts = [ready(1, "Claw hammer", { state: "approved" }), ready(2, "Spirit level", { state: "saved" }), ready(3, "Odd bracket")];
+    s.summaries = [summary(1)];
+    fakeBackend().connections.homebox = { server_configured: true, connected: true, account: "ada", needs_reconnect: false };
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: "Delete shoot" }));
+    const box = await screen.findByRole("dialog", { name: "Delete this shoot?" });
+    expect(within(box).getByText("2 not saved to Homebox.")).toBeInTheDocument();
+    expect(within(box).getByText("Saved items stay in Homebox.")).toBeInTheDocument();
+    await user.click(within(box).getByRole("button", { name: "Keep" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(s.calls.filter((c) => c.path === "delete session")).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: "Delete shoot" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete" }));
+    expect(await screen.findByRole("link", { name: "Shoot" })).toBeInTheDocument(); // Home
+    expect(s.calls.filter((c) => c.path === "delete session")).toHaveLength(1);
+    expect(await screen.findByText(/Nothing shot yet/)).toBeInTheDocument();
+  });
+
+  it("Delete shoot says nothing about saving when there is nothing to save, and shows a refusal in the dialog", async () => {
+    const s = fakeSessions([group(1, [1])]);
+    s.failWrites = { status: 409, code: "shoot_busy" };
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: "Delete shoot" }));
+    const box = await screen.findByRole("dialog", { name: "Delete this shoot?" });
+    expect(within(box).queryByText(/not saved/)).not.toBeInTheDocument();
+    await user.click(within(box).getByRole("button", { name: "Delete" }));
+    expect(await within(box).findByRole("alert")).toHaveTextContent("shoot_busy");
+    expect(screen.getByRole("dialog", { name: "Delete this shoot?" })).toBeInTheDocument();
   });
 
   it("the note shows on saved frames and the mark says where photos go", async () => {

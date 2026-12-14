@@ -244,6 +244,7 @@ CASES = {
     ("PUT", "/api/v1/sessions/{sid}"): lambda i: dict(json={"collection_id": i["home"]}),
     ("GET", "/api/v1/sessions/{sid}"): lambda i: {},
     ("PATCH", "/api/v1/sessions/{sid}"): lambda i: dict(json={"finished": True}),
+    ("DELETE", "/api/v1/sessions/{sid}"): lambda i: {},
     ("PUT", "/api/v1/sessions/{sid}/groups/{gid}"): lambda i: dict(
         json={"place_id": None, "place_path": []}
     ),
@@ -696,3 +697,137 @@ async def test_the_sign_in_check_comes_before_the_session_is_looked_up(hb):
         headers={WHO: "999999"},
     )
     assert r.status_code == 409
+
+
+async def test_summary_counts_what_waits_for_review_and_for_saving(hb):
+    from shoot import add_draft, pictures_done, shoot_one
+
+    sid, gid, pid, _ = await shoot_one(hb)
+    assert await pictures_done(hb.app, pid) == "ready"
+    db = hb.app.state.db
+    ids = {
+        s: await add_draft(db, sid, gid, pid, name=s)
+        for s in ("ready", "approved", "save_failed", "saved", "skipped")
+    }
+    for state, did in ids.items():
+        await db.execute("UPDATE drafts SET state = ? WHERE id = ?", (state, did))
+
+    async def counts():
+        (s,) = (await hb.client.get(f"/api/v1/sessions?collection={hb.collection}")).json()
+        return s["to_review"], s["to_save"]
+
+    assert await counts() == (1, 2)
+    await put_photo(hb.client, sid, gid, jpeg(), seq=2)  # the group stays on the sheet
+    # Drafts of a photo that was removed are not on the sheet, so they are not counted.
+    await db.execute("UPDATE photos SET deleted_at = '2026-12-12T10:00:00Z' WHERE id = ?", (pid,))
+    assert await counts() == (0, 0)
+
+
+# -- deleting a shoot ----------------------------------------------------------------------------
+
+
+async def listed(client, hb):
+    return (await client.get(f"/api/v1/sessions?collection={hb.collection}")).json()
+
+
+async def test_deleting_a_shoot_hides_it_and_keeps_late_photos(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    other = await put_photo(hb.client, sid, gid, jpeg(), seq=2)
+    assert (await hb.client.delete(f"/api/v1/sessions/{sid}")).status_code == 204
+    assert await listed(hb.client, hb) == []
+    sheet = (await hb.client.get(f"/api/v1/sessions/{sid}")).json()
+    assert sheet["groups"] == []
+    assert (
+        await hb.client.delete(f"/api/v1/sessions/{sid}")
+    ).status_code == 204  # again: nothing to do
+    # A photo the phone sends late is kept, and the shoot is back with only that photo.
+    late = await put_photo(hb.client, sid, gid, jpeg(), seq=3)
+    assert late.status_code == 201
+    (s,) = await listed(hb.client, hb)
+    assert s["photo_count"] == 1
+    assert other.status_code == 201
+
+
+async def test_a_retry_of_a_deleted_photo_behaves_as_before(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    await hb.client.delete(f"/api/v1/sessions/{sid}")
+    again = await put_photo(hb.client, sid, gid, jpeg(), pid=pid)
+    assert again.status_code == 200
+    assert await listed(hb.client, hb) == []
+
+
+async def test_a_purged_but_not_deleted_photo_still_lists_the_shoot(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    await hb.app.state.db.execute(
+        "UPDATE photos SET purged_at = '2026-12-12T10:00:00Z' WHERE id = ?", (pid,)
+    )
+    assert [s["id"] for s in await listed(hb.client, hb)] == [sid]
+    await hb.client.delete(f"/api/v1/sessions/{sid}")
+    assert await listed(hb.client, hb) == []
+
+
+async def test_deleting_is_refused_while_saving_or_undoing(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    assert await pictures_done(hb.app, pid) == "ready"
+    db = hb.app.state.db
+    did = await add_draft(db, sid, gid, pid)
+    await db.execute("UPDATE drafts SET state = 'saving' WHERE id = ?", (did,))
+    r = await hb.client.delete(f"/api/v1/sessions/{sid}")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "shoot_busy"
+    await db.execute(
+        "UPDATE drafts SET state = 'saved', undoing_at = '2026-12-12T10:00:00Z' WHERE id = ?",
+        (did,),
+    )
+    assert (await hb.client.delete(f"/api/v1/sessions/{sid}")).status_code == 409
+    assert [s["id"] for s in await listed(hb.client, hb)] == [sid]  # nothing was removed
+
+
+async def test_a_saved_shoot_can_be_deleted_and_its_items_stay(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    db = hb.app.state.db
+    did = await add_draft(db, sid, gid, pid)
+    await db.execute("UPDATE drafts SET state = 'saved' WHERE id = ?", (did,))
+    assert (await hb.client.delete(f"/api/v1/sessions/{sid}")).status_code == 204
+    row = await db.fetchone("SELECT state FROM drafts WHERE id = ?", (did,))
+    assert row["state"] == "saved"
+    assert not [c for c in hb.fake.calls if c[0] == "DELETE"]  # Homebox is never touched
+
+
+async def test_an_approved_draft_of_a_deleted_shoot_is_never_saved(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    assert await pictures_done(hb.app, pid) == "ready"
+    db = hb.app.state.db
+    await hb.client.patch(
+        f"/api/v1/sessions/{sid}/groups/{gid}", json={"place_id": new_id(), "place_path": ["Shed"]}
+    )
+    did = await add_draft(db, sid, gid, pid)
+    assert (
+        await hb.client.post(f"/api/v1/drafts/{did}/approve", json={"revision": 1})
+    ).status_code == 200
+    await hb.client.delete(f"/api/v1/sessions/{sid}")
+    r = await hb.client.post(f"/api/v1/sessions/{sid}/save")
+    assert r.json() == {"queued": 0}
+    assert await hb.app.state.saver.claim(did) is False
+    row = await db.fetchone("SELECT state FROM drafts WHERE id = ?", (did,))
+    assert row["state"] == "approved"
+
+
+async def test_a_draft_without_a_photo_is_not_saved_from_a_deleted_shoot(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    db = hb.app.state.db
+    did = await add_draft(db, sid, gid, None)
+    await db.execute(
+        "UPDATE drafts SET state = 'approved', approved_by = ? WHERE id = ?", (hb.user.id, did)
+    )
+    await hb.client.delete(f"/api/v1/sessions/{sid}")
+    assert (await hb.client.post(f"/api/v1/sessions/{sid}/save")).json() == {"queued": 0}
+
+
+async def test_someone_elses_shoot_cannot_be_deleted(hb):
+    sid, *_ = await shoot_one(hb)
+    bea, _ = await second_person(hb)
+    assert (
+        await bea.delete(f"/api/v1/sessions/{sid}")
+    ).status_code == 204  # a member, like removing a photo
+    assert (await hb.client.delete(f"/api/v1/sessions/{new_id()}")).status_code == 404
+    await bea.aclose()

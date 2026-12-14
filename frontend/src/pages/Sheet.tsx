@@ -15,6 +15,7 @@ import { SaveBar } from "../components/SaveBar.tsx";
 import { MergeBar } from "../components/MergeBar.tsx";
 import { SureBar } from "../components/SureBar.tsx";
 import { Button } from "../components/Button.tsx";
+import { Dialog } from "../components/Dialog.tsx";
 import { Frame } from "../components/Frame.tsx";
 import { BoxedPicture, Details, FrameResult } from "../components/FrameResult.tsx";
 import { HandFill } from "../components/HandFill.tsx";
@@ -94,6 +95,10 @@ export function Sheet({ user }: { user: User }) {
   const [selecting, setSelecting] = useState(false); // choosing items to merge
   const [chosen, setChosen] = useState<string[]>([]); // group ids, in the order they were chosen: the first stays
   const selectButton = useRef<HTMLButtonElement>(null);
+  const side = useRef<HTMLElement>(null);
+  const [reveal, setReveal] = useState(0); // Review on a wide screen: the editor beside the sheet takes focus once it is there
+  const [deleting, setDeleting] = useState<{ problem: string | null; busy: boolean } | null>(null); // the confirm for "Delete shoot"
+  const [leaving, setLeaving] = useState(false); // deleted: on the way Home, so a late read says nothing
   const [hand, setHand] = useState<{ group: Group; n: number } | null>(null);
   const openAfterHand = useRef<{ groupId: string; photoId: string } | null>(null); // "Fill in by hand" ends in the editor
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
@@ -148,6 +153,12 @@ export function Sheet({ user }: { user: User }) {
     if (viewing === null && wasViewing.current) list.current?.querySelector<HTMLElement>(`[data-frame="${current + 1}"]`)?.focus();
     wasViewing.current = viewing !== null;
   }, [viewing, current]);
+
+  useEffect(() => {
+    if (reveal === 0) return;
+    side.current?.focus();
+    side.current?.scrollIntoView?.({ block: "nearest" });
+  }, [reveal]);
 
   function onGridKey(e: KeyboardEvent) {
     const frames = [...(list.current?.querySelectorAll<HTMLElement>("[data-frame]") ?? [])];
@@ -295,11 +306,25 @@ export function Sheet({ user }: { user: User }) {
     }
     setBusy(false);
   }
+  async function deleteShoot() {
+    setDeleting({ problem: null, busy: true });
+    try {
+      await api.deleteSession(sessionId);
+    } catch (e) {
+      setDeleting({ problem: e instanceof Error ? e.message : "That didn't work. Try again.", busy: false });
+      return;
+    }
+    setLeaving(true);
+    setDeleting(null);
+    void client.invalidateQueries({ queryKey: ["sessions"] });
+    navigate("/", { replace: true });
+  }
   function addPhotos() {
     // The shoot screen puts photos in the collection it remembers: make that this session's.
     if (session && loadPrefs(user.id).collectionId !== session.collection.id) savePrefs(user.id, { collectionId: session.collection.id, placeId: null, placePath: [] });
   }
 
+  if (leaving) return <div className="page"><div className="skeleton" role="status" aria-label="Loading"><div className="bar" /><div className="bar" /></div></div>;
   if (!session) {
     return (
       <div className="page">
@@ -321,6 +346,16 @@ export function Sheet({ user }: { user: User }) {
   });
   const all = results.data?.drafts ?? [];
   const savedCount = all.filter((d) => d.state === "saved").length;
+  // What the sheet shows: a draft of an item that is on it. Review goes to the first one, in shooting order, that needs a look.
+  const onSheet = all.filter((d) => ids.includes(d.group_id));
+  const toReview = groups.flatMap((g) => (byGroup.get(g.id) ?? []).filter((d) => d.state === "ready" && !d.sure && !d.correcting).map(() => g))[0];
+  const notSaved = onSheet.filter((d) => d.state === "ready" || d.state === "approved" || d.state === "save_failed").length;
+  function review() {
+    if (!toReview) return;
+    setPicked(toReview.id);
+    if (wide) setReveal((n) => n + 1);
+    else setViewingId(toReview.photos[0].id);
+  }
   const editorsOf = (g: Group, followId?: string) => {
     const stale = results.data?.groups[g.id]?.stale === true;
     const mine = byGroup.get(g.id) ?? [];
@@ -343,6 +378,7 @@ export function Sheet({ user }: { user: User }) {
         </p>
         <div className="row">
           <span className="pending-tag">{session.finished ? "Finished" : "Still shooting"}</span>
+          {session.finished && notSaved > 0 && <span className="muted">{notSaved} not saved</span>}
           <span className="muted">{count === 0 ? "No photos" : `${count} ${count === 1 ? "photo" : "photos"}, ${groups.length} ${groups.length === 1 ? "item" : "items"}`}</span>
         </div>
         <div className="row">
@@ -350,6 +386,7 @@ export function Sheet({ user }: { user: User }) {
           <Button busy={busy} onClick={() => void finish(!session.finished)}>{session.finished ? "Reopen" : "Finish"}</Button>
           {savedCount > 0 && <Link className="btn" to={`/sessions/${session.id}/labels`}>Labels ({savedCount})</Link>}
           <AutoSaveSwitch auto={session.auto_save} onSet={setAutoSave} />
+          <Button variant="danger" onClick={() => setDeleting({ problem: null, busy: false })}>Delete shoot</Button>
           {(groups.length > 1 || selecting) && <Button ref={selectButton} onClick={() => (selecting ? endSelecting() : setSelecting(true))}>{selecting ? "Stop selecting" : "Select"}</Button>}
         </div>
       </div>
@@ -401,7 +438,7 @@ export function Sheet({ user }: { user: User }) {
             ))}
           </ol>
           {wide && selected && (
-            <section className="sheet-side" aria-label={`Item ${current + 1}`}>
+            <section className="sheet-side" aria-label={`Item ${current + 1}`} ref={side} tabIndex={-1}>
               <h2>Item {current + 1}</h2>
               <p className={placeOf(selected) ? "" : "muted"}>{placeOf(selected) ?? "No place yet"}</p>
               <Button onClick={() => setMoving({ group: selected })}>Move to another place</Button>
@@ -479,9 +516,20 @@ export function Sheet({ user }: { user: User }) {
             onDone={endSelecting}
           />
         )}
-        <SureBar drafts={all} onApprove={approveSure} />
+        <SureBar drafts={onSheet} onApprove={approveSure} onReview={selecting || !toReview ? undefined : review} />
         <SaveBar drafts={all} onSave={saveAll} />
       </div>
+      {deleting && (
+        <Dialog title="Delete this shoot?" onClose={() => !deleting.busy && setDeleting(null)}>
+          {notSaved + unread.length > 0 && <p>{notSaved + unread.length} not saved to Homebox.</p>}
+          {savedCount > 0 && <p>Saved items stay in Homebox.</p>}
+          {deleting.problem && <p className="field-error" role="alert">{deleting.problem}</p>}
+          <div className="outbox-actions">
+            <Button variant="danger" busy={deleting.busy} onClick={() => void deleteShoot()}>Delete</Button>
+            <Button onClick={() => setDeleting(null)}>Keep</Button>
+          </div>
+        </Dialog>
+      )}
       {hand && <HandFill n={hand.n} onSave={(name, quantity) => saveByHand(hand.group, name, quantity)} onClose={closeHand} />}
       {moving && <PlacePicker collectionId={session.collection.id} value={moving.group.place_id} onPick={(p) => void move(p)} onClose={() => setMoving(null)} />}
     </div>

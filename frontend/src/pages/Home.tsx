@@ -105,6 +105,8 @@ function Recent({ collections }: { collections: Collection[] }) {
                 <span className="recent-count">
                   {x.photo_count} {x.photo_count === 1 ? "photo" : "photos"}
                   {!x.finished && <small className="muted"> · still shooting</small>}
+                  {x.to_review > 0 && <small className="muted"> · {x.to_review} to review</small>}
+                  {x.to_save > 0 && <small className="muted"> · {x.to_save} to save</small>}
                 </span>
               </Link>
             </li>

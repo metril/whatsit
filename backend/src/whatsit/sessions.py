@@ -381,14 +381,34 @@ async def can_read(request: Request, row: SessionRow, user: CurrentUser) -> bool
     return await request.app.state.memberships.saved(user, row.collection_id)
 
 
+# A draft the sheet shows (see drafts_view): its group has a photo that is not removed, its own
+# photo is not removed, and it is a person's, touched, or from the read that stands.
+_SHOWN = (
+    "EXISTS (SELECT 1 FROM photos p WHERE p.group_id = d.group_id AND p.deleted_at IS NULL "
+    "AND p.state IN ('ready', 'stored')) "
+    "AND (d.photo_id IS NULL OR NOT EXISTS (SELECT 1 FROM photos p WHERE p.id = d.photo_id "
+    "AND p.deleted_at IS NOT NULL)) "
+    "AND (d.job_id IS NULL OR d.touched_at IS NOT NULL OR d.job_id = (SELECT j.id FROM jobs j "
+    "WHERE j.group_id = d.group_id AND j.kind = 'recognise' AND j.state = 'done' "
+    "ORDER BY j.created_at DESC, j.rowid DESC LIMIT 1))"
+)
+
+
 async def summaries(db: Database, collection_id: str) -> list[SessionSummary]:
     rows = await db.fetchall(
         "SELECT s.id, s.created_at, s.finished_at, u.name AS created_by, "
         "(SELECT COUNT(*) FROM photos p WHERE p.session_id = s.id AND p.deleted_at IS NULL) "
         "AS photo_count, "
         "(SELECT p.id FROM photos p WHERE p.session_id = s.id AND p.deleted_at IS NULL "
-        "AND p.state = 'ready' ORDER BY p.uploaded_at, p.id LIMIT 1) AS cover "
+        "AND p.state = 'ready' ORDER BY p.uploaded_at, p.id LIMIT 1) AS cover, "
+        "(SELECT COUNT(*) FROM drafts d WHERE d.session_id = s.id AND d.state = 'ready' "
+        f"AND {_SHOWN}) AS to_review, "
+        "(SELECT COUNT(*) FROM drafts d WHERE d.session_id = s.id "
+        f"AND d.state IN ('approved', 'save_failed') AND {_SHOWN}) AS to_save "
         "FROM sessions s JOIN users u ON u.id = s.created_by WHERE s.collection_id = ? "
+        # A deleted shoot (it has photos, all removed) is gone; one not yet photographed is not.
+        "AND (EXISTS (SELECT 1 FROM photos p WHERE p.session_id = s.id AND p.deleted_at IS NULL) "
+        "OR NOT EXISTS (SELECT 1 FROM photos p WHERE p.session_id = s.id)) "
         "ORDER BY s.created_at DESC, s.id",
         (collection_id,),
     )
@@ -400,6 +420,8 @@ async def summaries(db: Database, collection_id: str) -> list[SessionSummary]:
             finished=r["finished_at"] is not None,
             photo_count=r["photo_count"],
             cover_photo_id=r["cover"],
+            to_review=r["to_review"],
+            to_save=r["to_save"],
         )
         for r in rows
     ]

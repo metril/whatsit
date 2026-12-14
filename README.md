@@ -120,6 +120,12 @@ instead of making a second one, and removes it once the item is complete. If Hom
 unreachable, saving tries again by itself, and an item that can't be saved says why and can be
 tried again.
 
+The bar at the bottom of the contact sheet always says the next step: **Review** opens the first
+item that needs a look, an approved item says "Approved. Not saved yet.", and Home shows how many
+items of each shoot are left to review and to save (a finished shoot says "N not saved" on its
+sheet). **Delete shoot** removes a whole shoot from the sheet and Home after a confirm; items
+already saved stay in Homebox, and nothing unsaved is saved afterwards.
+
 **Sure items.** After it is read, each item is checked against Homebox (by serial, model and
 name) and against the rest of the sheet. An item the AI was sure of, with a name, no size to
 settle, no new tag, no possible duplicate and no item it is aimed at, is marked **Sure**. **Approve N
