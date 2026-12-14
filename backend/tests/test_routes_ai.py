@@ -216,10 +216,10 @@ async def test_hand_draft_is_validated_and_shown(hb):
         assert r.status_code == 422
     r = await hb.client.post(f"/api/v1/groups/{gid}/drafts", json={"name": " <b>Box</b> "})
     assert r.status_code == 201 and r.json()["name"] == "<b>Box</b>" and r.json()["quantity"] == 1
+    assert r.json()["checks"] == ["unchecked"]  # as made: the checker may finish at any moment
     got = (await hb.client.get(f"/api/v1/sessions/{sid}/drafts")).json()
     assert got["groups"][gid]["state"] == "done"  # a person's draft: nothing for AI to do
     assert await hb.app.state.db.fetchall("SELECT 1 FROM jobs WHERE state IN ('queued')") == []
-    assert got["drafts"][0]["checks"] == ["unchecked"]
 
 
 async def test_delete_and_restore_tell_the_worker_and_survive_its_failure(hb):

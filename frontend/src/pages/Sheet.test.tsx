@@ -921,6 +921,32 @@ describe("sure drafts", () => {
     expect(screen.getByRole("list", { name: /order they were shot/ })).toHaveTextContent("Correcting…");
   });
 
+  it("a half-written correction survives the window getting narrow and wide again", async () => {
+    const s = fakeSessions([group(1, [1])]);
+    s.ai.groups = { [group(1, [1]).id]: groupAi("done") };
+    s.ai.drafts = [draft(group(1, [1]).id, "Wood screws")];
+    const media = Object.assign(new EventTarget(), { matches: true });
+    window.matchMedia = vi.fn().mockReturnValue(media);
+    const turn = (wide: boolean) =>
+      act(() => {
+        media.matches = wide;
+        media.dispatchEvent(new Event("change"));
+      });
+    try {
+      const user = userEvent.setup();
+      open();
+      await user.click(await screen.findByRole("button", { name: "Tell AI what's wrong" }));
+      await user.type(screen.getByRole("textbox", { name: "What's wrong?" }), "Bolts");
+      turn(false);
+      expect(screen.queryByRole("textbox", { name: "What's wrong?" })).toBeNull();
+      turn(true);
+      expect(screen.getByRole("textbox", { name: "What's wrong?" })).toHaveValue("Bolts");
+    } finally {
+      // @ts-expect-error jsdom has no matchMedia
+      delete window.matchMedia;
+    }
+  });
+
   it("split adds a draft beside it", async () => {
     const gid = group(1, [1]).id;
     const s = fakeSessions([group(1, [1])]);
