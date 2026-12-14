@@ -29,6 +29,18 @@ describe("Settings: AI service", () => {
     expect(ai.getByLabelText("Model")).toHaveValue("claude-a");
   });
 
+  it("batch AI for new shoots is saved from the AI section", async () => {
+    const b = fakeBackend();
+    renderApp("/settings");
+    const user = userEvent.setup();
+    const ai = await section("AI");
+    const box = ai.getByRole("checkbox", { name: "Batch AI for new shoots" });
+    expect(box).not.toBeChecked();
+    await user.click(box);
+    await user.click(ai.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(b.settings.ai.ai_mode).toBe("batch"));
+  });
+
   it("a test result that arrives after the service changed is ignored", async () => {
     const b = fakeBackend();
     b.testResult = { ok: true, message: "Connected.", models: ["claude-a"] };

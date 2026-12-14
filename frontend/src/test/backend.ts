@@ -22,6 +22,7 @@ export function emptySettings(): Settings {
       model: null,
       monthly_limit_usd: null,
       ai_send_tags: true,
+      ai_mode: "continuous",
       barcode_lookup: true,
       anthropic_key: no,
       openai_key: no,
@@ -106,6 +107,7 @@ function apply(s: Settings, changes: SettingsIn) {
     const value = key.endsWith("_url") && typeof raw === "string" ? raw.replace(/\/+$/, "") : raw;
     if (key in secretKeys) secretKeys[key](s).set = value !== null;
     else if (key === "ai_send_tags") s.ai.ai_send_tags = value !== false;
+    else if (key === "ai_mode") s.ai.ai_mode = value === "batch" ? "batch" : "continuous";
     else if (key === "barcode_lookup") s.ai.barcode_lookup = value !== false;
     else if (key.startsWith("ai_")) (s.ai as unknown as Record<string, unknown>)[key.slice(3)] = value;
     else if (["monthly_limit_usd", "ollama_url", "compat_url"].includes(key)) (s.ai as unknown as Record<string, unknown>)[key] = value;

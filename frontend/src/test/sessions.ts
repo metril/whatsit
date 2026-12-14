@@ -25,7 +25,7 @@ export function fakeSessions(groups: Group[] = [], init: Partial<Session> = {}) 
   const s = {
     /** The results routes: nothing found for anything until a test says so. */
     ai: fakeDrafts(),
-    session: { id: SID, collection: { id: CID, name: "Home" }, created_by: "Ada", created_at: "2026-12-12T10:00:00Z", finished: false, groups, ...init } as Session,
+    session: { id: SID, collection: { id: CID, name: "Home" }, created_by: "Ada", created_at: "2026-12-12T10:00:00Z", finished: false, groups, ai_mode: "continuous", ...init } as Session,
     summaries: [] as SessionSummary[],
     removed: new Set<string>(),
     calls: [] as { method: string; path: string; body?: unknown }[],
@@ -59,6 +59,11 @@ export function fakeSessions(groups: Group[] = [], init: Partial<Session> = {}) 
     http.patch(`${base}/sessions/:sid`, async ({ request }) => {
       await note(request, "session");
       s.session.finished = ((await request.clone().json()) as { finished: boolean }).finished;
+      return HttpResponse.json(view());
+    }),
+    http.put(`${base}/sessions/:sid/ai-mode`, async ({ request }) => {
+      await note(request, "ai-mode");
+      s.session.ai_mode = ((await request.clone().json()) as { mode: "continuous" | "batch" }).mode;
       return HttpResponse.json(view());
     }),
     http.delete(`${base}/sessions/:sid`, async ({ request }) => {
