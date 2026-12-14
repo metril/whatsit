@@ -51,7 +51,7 @@ describe("Home", () => {
       http.get("/api/v1/sessions", () =>
         HttpResponse.json([
           { id: "5e550000-0000-4000-8000-000000000002", created_by: "Sam", created_at: "2026-12-11T09:00:00Z", finished: true, photo_count: 1, cover_photo_id: null, to_review: 0, to_save: 0 },
-          { id: "5e550000-0000-4000-8000-000000000001", created_by: "Ada", created_at: "2026-12-12T10:00:00Z", finished: false, photo_count: 15, cover_photo_id: first, to_review: 0, to_save: 0 },
+          { id: "5e550000-0000-4000-8000-000000000001", created_by: "Ada", created_at: "2026-12-12T10:00:00Z", finished: false, photo_count: 15, cover_photo_id: first, to_review: 0, to_save: 0, to_print: 0 },
         ]),
       ),
     );
@@ -78,8 +78,8 @@ describe("Home", () => {
     server.use(
       http.get("/api/v1/sessions", () =>
         HttpResponse.json([
-          { ...row, id: "5e550000-0000-4000-8000-000000000002", created_at: "2026-12-12T10:00:00Z", to_review: 2, to_save: 1 },
-          { ...row, id: "5e550000-0000-4000-8000-000000000001", created_at: "2026-12-11T10:00:00Z", to_review: 0, to_save: 0 },
+          { ...row, id: "5e550000-0000-4000-8000-000000000002", created_at: "2026-12-12T10:00:00Z", to_review: 2, to_save: 1, to_print: 3 },
+          { ...row, id: "5e550000-0000-4000-8000-000000000001", created_at: "2026-12-11T10:00:00Z", to_review: 0, to_save: 0, to_print: 0 },
         ]),
       ),
     );
@@ -87,8 +87,10 @@ describe("Home", () => {
     const rows = within(await screen.findByRole("list", { name: "Recent shoots" })).getAllByRole("listitem");
     expect(rows[0]).toHaveTextContent("2 to review");
     expect(rows[0]).toHaveTextContent("1 to save");
+    expect(rows[0]).toHaveTextContent("3 labels to print");
     expect(rows[1]).not.toHaveTextContent("to review");
     expect(rows[1]).not.toHaveTextContent("to save");
+    expect(rows[1]).not.toHaveTextContent("to print");
   });
 
   it("says nothing is shot yet when there are no sessions", async () => {

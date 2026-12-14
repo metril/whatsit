@@ -841,3 +841,22 @@ async def test_an_empty_shoot_can_be_deleted_and_a_late_photo_brings_it_back(hb)
     gid = await make_group(hb.client, sid)
     await put_photo(hb.client, sid, gid, jpeg(), seq=1)
     assert [s["id"] for s in await listed(hb.client, hb)] == [sid]
+
+
+async def test_home_counts_labels_ready_ticked_and_not_printed(hb):
+    sid, gid, pid, _ = await shoot_one(hb)
+    db = hb.app.state.db
+    assert await pictures_done(hb.app, pid) == "ready"
+    one = await add_draft(db, sid, gid, pid)
+    two = await add_draft(db, sid, gid, pid)
+    three = await add_draft(db, sid, gid, pid)
+    four = await add_draft(db, sid, gid, pid)
+    await db.execute("UPDATE drafts SET state = 'saved' WHERE session_id = ?", (sid,))
+    for did in (one, two, three, four):
+        await ready_label(db, did, sid)
+    await db.execute("UPDATE labels SET picked = 1")
+    await db.execute("UPDATE labels SET picked = 0 WHERE draft_id = ?", (two,))
+    await db.execute("UPDATE labels SET printed_at = ? WHERE draft_id = ?", (utcnow(), three))
+    await db.execute("UPDATE labels SET state = 'designing' WHERE draft_id = ?", (four,))
+    (s,) = await listed(hb.client, hb)
+    assert s["to_print"] == 1

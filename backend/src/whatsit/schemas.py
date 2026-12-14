@@ -481,6 +481,7 @@ class SessionSummary(BaseModel):
     cover_photo_id: str | None
     to_review: int = 0
     to_save: int = 0
+    to_print: int = 0
 
 
 class SessionIn(BaseModel):

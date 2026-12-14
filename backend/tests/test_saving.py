@@ -1223,3 +1223,48 @@ async def test_unusable_key_when_checking_the_item_says_reconnect_or_no_server(
     row = await w.draft(did)
     want = NO_SERVER if unset else RECONNECT
     assert row["state"] == "saving" and row["problem"] == want.format(name="Alex")
+
+
+# -- labels ---------------------------------------------------------------------------------------
+
+
+def labels_on(w, *, fail=False):
+    """Settings, an AI and a job queue for the Saver to ask for labels with."""
+    import types
+
+    from whatsit.settings import SettingsValues
+
+    asked = []
+
+    async def queue_label(*args):
+        if fail:
+            raise RuntimeError("down")
+        asked.append(args)
+
+    values = SettingsValues(labelmaker_url="https://l.example.com", labelmaker_key="k",
+                            homebox_url="https://h.example.com")  # fmt: skip
+    w.state.settings = types.SimpleNamespace(get=lambda: values)
+    w.state.ai = types.SimpleNamespace(provider=lambda: object())
+    w.state.jobs = types.SimpleNamespace(queue_label=queue_label)
+    return asked
+
+
+async def test_a_save_asks_for_its_label_as_the_approver(world):
+    w = world
+    asked = labels_on(w)
+    (did,) = await w.seed(by="Bea")
+    await save(w)
+    assert (await w.draft(did))["state"] == "saved"
+    assert [(a[0], a[4]) for a in asked] == [(did, w.people["Bea"])]
+    assert (await w.db.fetchone("SELECT state FROM labels WHERE draft_id = ?", (did,)))[
+        "state"
+    ] == "designing"
+
+
+async def test_a_label_problem_never_fails_a_save(world):
+    w = world
+    labels_on(w, fail=True)
+    (did,) = await w.seed()
+    await save(w)
+    assert (await w.draft(did))["state"] == "saved" and len(w.items()) == 1
+    assert (await w.steps(did))["done"] == "done"

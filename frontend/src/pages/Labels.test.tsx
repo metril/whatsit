@@ -79,6 +79,23 @@ describe("the labels page", () => {
     expect(isOff(await screen.findByRole("button", { name: /^Print/ }))).toBe(true);
   });
 
+  it("says why designing waits when the AI is paused, and only then", async () => {
+    const b = fakeBackend();
+    b.aiStatus = { ...b.aiStatus, paused: { reason: "limit", message: "The monthly AI limit is reached." } };
+    fakeLabels([label(1, { state: "designing" })]);
+    open();
+    expect(await screen.findByText("The monthly AI limit is reached.")).toBeInTheDocument();
+  });
+
+  it("says nothing of a pause when no label is designing", async () => {
+    const b = fakeBackend();
+    b.aiStatus = { ...b.aiStatus, paused: { reason: "limit", message: "The monthly AI limit is reached." } };
+    fakeLabels([label(1)]);
+    open();
+    await screen.findByText("Item 1");
+    expect(screen.queryByText("The monthly AI limit is reached.")).not.toBeInTheDocument();
+  });
+
   it("reprint asks first", async () => {
     const f = fakeLabels([label(1, { printed: { by: "Ada", at: "2026-12-12T10:00:00Z" } }), label(2)]);
     open();

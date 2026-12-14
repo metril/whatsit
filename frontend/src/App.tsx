@@ -61,7 +61,7 @@ export function App() {
         <Route path="find" element={<Find admin={user.is_admin} />} />
         <Route path="find/ask/:chatId?" element={<Ask admin={user.is_admin} />} />
         <Route path="sessions/:sessionId" element={<Sheet user={user} />} />
-        <Route path="sessions/:sessionId/labels" element={<Labels />} />
+        <Route path="sessions/:sessionId/labels" element={<Labels admin={user.is_admin} />} />
         <Route path="documents" element={<Documents />} />
         <Route path="documents/:receiptId" element={<Receipt />} />
         <Route path="tidy" element={<Tidy admin={user.is_admin} />} />

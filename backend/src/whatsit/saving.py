@@ -35,6 +35,7 @@ from whatsit.homebox_client import (
     asset_of,
     attachment_names,
 )
+from whatsit.label_request import label_on_save
 from whatsit.schemas import User
 from whatsit.sessions import is_sure, order_photos
 
@@ -1048,4 +1049,5 @@ class Saver:
             "VALUES (?, 'done', 'done', ?) ON CONFLICT (draft_id, step) DO NOTHING",
             (did, now),
         )
+        await label_on_save(self._state, did)  # never raises, never touches the network
         self._forget(did)

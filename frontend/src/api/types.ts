@@ -209,6 +209,8 @@ export interface SessionSummary {
   /** Drafts waiting to be approved, and approved (or failed) ones waiting to be saved. */
   to_review: number;
   to_save: number;
+  /** Ready, ticked labels not printed yet. */
+  to_print: number;
 }
 export interface GroupIn {
   place_id: string | null;

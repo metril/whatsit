@@ -97,5 +97,5 @@ export function fakeSessions(groups: Group[] = [], init: Partial<Session> = {}) 
 
 /** A line of Recent shoots. */
 export function summary(n: number, over: Partial<SessionSummary> = {}): SessionSummary {
-  return { id: `5e550000-0000-4000-8000-${String(n).padStart(12, "0")}`, created_by: "Ada", created_at: "2026-12-12T10:00:00Z", finished: false, photo_count: 1, cover_photo_id: null, to_review: 0, to_save: 0, ...over };
+  return { id: `5e550000-0000-4000-8000-${String(n).padStart(12, "0")}`, created_by: "Ada", created_at: "2026-12-12T10:00:00Z", finished: false, photo_count: 1, cover_photo_id: null, to_review: 0, to_save: 0, to_print: 0, ...over };
 }
