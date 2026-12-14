@@ -200,3 +200,15 @@ def test_default_composed_prompt_is_today_s():
 def test_hash_is_of_the_default_text():
     assert default_hash("tidy") == default_hash("tidy") != default_hash("chat")
     assert prompts.MAX_PROMPT == 4000
+
+
+def test_description_rule_is_fixed_so_edited_prompts_get_it():
+    """Said after the fence: a person's own words for the task can't drop it."""
+    prompt, _ = build(None, text="My words.")
+    after = prompt.system.split(FENCE)[1]
+    assert "description and notes: describe only the thing" in after
+    assert "never" in after.split("description and notes:")[1].lower()
+    assert (
+        "say so in notes" not in TASKS["recognise"].default
+        and "unsure about" not in TASKS["recognise"].default
+    )

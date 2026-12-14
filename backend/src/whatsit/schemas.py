@@ -479,6 +479,8 @@ class SessionSummary(BaseModel):
     finished: bool
     photo_count: int
     cover_photo_id: str | None
+    to_review: int = 0
+    to_save: int = 0
 
 
 class SessionIn(BaseModel):

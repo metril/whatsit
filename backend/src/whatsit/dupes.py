@@ -125,6 +125,8 @@ class Checker:
             "SELECT id FROM drafts WHERE checked_rev IS NULL "
             "AND state IN ('ready', 'approved', 'save_failed') AND NOT EXISTS "
             "(SELECT 1 FROM save_steps s WHERE s.draft_id = drafts.id AND s.step = 'create') "
+            "AND NOT EXISTS (SELECT 1 FROM photos p WHERE p.id = drafts.photo_id "
+            "AND p.deleted_at IS NOT NULL) "
             "ORDER BY created_at, id"
         )
         now = self._clock()

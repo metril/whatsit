@@ -191,6 +191,13 @@ MAX_NEW_FIELDS = 10  # custom fields added to one item in one save
 MAX_FIELD_VALUE = 255  # Homebox text fields hold this much
 
 
+# A draft with no photo of its own still needs its item to have one: a deleted shoot saves nothing.
+LIVE = (
+    "AND (drafts.photo_id IS NOT NULL OR EXISTS (SELECT 1 FROM photos q "
+    "WHERE q.group_id = drafts.group_id AND q.deleted_at IS NULL))"
+)
+
+
 class Saver:
     def __init__(self, state, *, clock: Callable[[], float] = time.time) -> None:
         self._state = state  # db, memberships, photos
@@ -234,7 +241,7 @@ class Saver:
             "UPDATE drafts SET state = 'saving', problem = NULL, revision = revision + 1, "
             "touched_at = ? WHERE session_id = ? AND state IN ('approved', 'save_failed') "
             "AND approved_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM photos p "
-            "WHERE p.id = drafts.photo_id AND p.deleted_at IS NOT NULL) RETURNING id",
+            "WHERE p.id = drafts.photo_id AND p.deleted_at IS NOT NULL) " + LIVE + " RETURNING id",
             (utcnow(), session_id),
         )
         if rows:
@@ -247,7 +254,7 @@ class Saver:
             "UPDATE drafts SET state = 'saving', problem = NULL, revision = revision + 1, "
             "touched_at = ? WHERE id = ? AND state = 'approved' AND approved_how = ? "
             "AND approved_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM photos p "
-            "WHERE p.id = drafts.photo_id AND p.deleted_at IS NOT NULL) RETURNING id",
+            "WHERE p.id = drafts.photo_id AND p.deleted_at IS NOT NULL) " + LIVE + " RETURNING id",
             (utcnow(), draft_id, AUTO),
         )
         if row is not None:
@@ -482,6 +489,10 @@ class Saver:
             )
             if photo is None or photo["deleted_at"] is not None:
                 raise _Failed(PHOTO_GONE)
+        elif not await self._db.fetchone(
+            "SELECT 1 FROM photos WHERE group_id = ? AND deleted_at IS NULL", (row["group_id"],)
+        ):
+            raise _Failed(PHOTO_GONE)
         return Job(
             id=row["id"],
             session_id=row["session_id"],

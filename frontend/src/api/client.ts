@@ -207,6 +207,7 @@ export const api = {
   session: (sid: string) => request<Session>("GET", `/sessions/${enc(sid)}`),
   finishSession: (sid: string, finished: boolean) => request<Session>("PATCH", `/sessions/${enc(sid)}`, { finished }),
   moveGroup: (sid: string, gid: string, body: GroupIn) => request<Group>("PATCH", `/sessions/${enc(sid)}/groups/${enc(gid)}`, body),
+  deleteSession: (sid: string) => request<void>("DELETE", `/sessions/${enc(sid)}`),
   removePhoto: (pid: string) => request<void>("DELETE", `/photos/${enc(pid)}`),
   restorePhoto: (pid: string) => request<void>("POST", `/photos/${enc(pid)}/restore`),
   aiStatus: () => request<AiStatus>("GET", "/ai/status"),

@@ -33,6 +33,8 @@ export function fakeSessions(groups: Group[] = [], init: Partial<Session> = {}) 
     fail: null as null | { status: number; code: string; message?: string } | "network",
     failWrites: null as null | { status: number; code: string },
     reads: 0,
+    /** The shoot was deleted. */
+    deleted: false,
     /** The next restore calls fail with a 503. */
     failRestore: 0,
   };
@@ -47,7 +49,7 @@ export function fakeSessions(groups: Group[] = [], init: Partial<Session> = {}) 
   };
   const base = "/api/v1";
   server.use(
-    http.get(`${base}/sessions`, () => HttpResponse.json(s.summaries)),
+    http.get(`${base}/sessions`, () => HttpResponse.json(s.deleted ? [] : s.summaries)),
     http.get(`${base}/sessions/:sid`, () => {
       s.reads++;
       if (s.fail === "network") return HttpResponse.error();
@@ -58,6 +60,12 @@ export function fakeSessions(groups: Group[] = [], init: Partial<Session> = {}) 
       await note(request, "session");
       s.session.finished = ((await request.clone().json()) as { finished: boolean }).finished;
       return HttpResponse.json(view());
+    }),
+    http.delete(`${base}/sessions/:sid`, async ({ request }) => {
+      await note(request, "delete session");
+      if (s.failWrites) return err(s.failWrites);
+      s.deleted = true;
+      return new HttpResponse(null, { status: 204 });
     }),
     http.patch(`${base}/sessions/:sid/groups/:gid`, async ({ request, params }) => {
       await note(request, `group ${String(params.gid)}`);
@@ -85,4 +93,9 @@ export function fakeSessions(groups: Group[] = [], init: Partial<Session> = {}) 
     }),
   );
   return s;
+}
+
+/** A line of Recent shoots. */
+export function summary(n: number, over: Partial<SessionSummary> = {}): SessionSummary {
+  return { id: `5e550000-0000-4000-8000-${String(n).padStart(12, "0")}`, created_by: "Ada", created_at: "2026-12-12T10:00:00Z", finished: false, photo_count: 1, cover_photo_id: null, to_review: 0, to_save: 0, ...over };
 }

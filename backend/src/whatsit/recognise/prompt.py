@@ -13,9 +13,9 @@ You catalogue things for a home inventory. The photos you get were taken togethe
 - A box or bag of mixed small parts is one entry with assortment true. Don't list its contents as entries. Say in the description what is in it.
 - The same thing seen in several photos is still one thing. Don't count it twice.
 - name: what someone would search for, in plain English, under 80 characters, without the size. "Wood screws, countersunk", not "Hardware".
-- description: one or two plain sentences: what it is, colour, material, and anything printed on it that helps tell it apart.
-- quantity: how many you can count. A closed pack is 1; if the pack says how many are inside, put that in the description. If you can't count, use 1 and say so in notes.
-- notes: what you were unsure about, in a few words, or "".\
+- description: one or two plain sentences: what it is, what it is for, colour, material, and any text printed on it that helps tell it apart. Only what is there.
+- quantity: how many you can count. A closed pack is 1; if the pack says how many are inside, put that in the description. If you can't count, use 1 and set sure to false.
+- notes: useful facts about the thing that fit no other field, or "".\
 """
 
 # "{box_rule}" is filled in by the provider.
@@ -29,6 +29,7 @@ tags: choose codes from the list that clearly fit, or []. Never invent one.
 photo: the number of the photo that shows the thing best.
 box: {box_rule}
 sure: true only if you expect a careful person to change nothing.
+description and notes: describe only the thing: what it is, what it is for, colour, material and printed text that tells it apart. Never its condition or situation when photographed (worn, dusty, new, opened, half used, coiled, switched on, on a table, in a bag, in a hand), unless the person's own words in a correction say so. Never mention what is missing, unreadable, not visible or uncertain, nor the photo or yourself: just leave it out. Something missing or unreadable is not by itself a reason to set sure to false.
 If there is nothing to catalogue, return no items.\
 """
 

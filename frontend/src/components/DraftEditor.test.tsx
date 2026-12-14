@@ -203,6 +203,24 @@ describe("the editor", () => {
     await waitFor(() => expect(screen.getByLabelText("Size")).toHaveFocus());
   });
 
+  it("an approved item says it is not saved yet, and says it out loud only when approved here", async () => {
+    const { s } = setup();
+    const user = userEvent.setup();
+    expect(screen.queryByText("Approved. Not saved yet.")).not.toBeInTheDocument();
+    const approve = await screen.findByRole("button", { name: "Approve" });
+    s.drafts = [{ ...s.drafts[0], state: "approved", revision: 2 }];
+    await user.click(approve);
+    const said = await screen.findByText("Approved. Not saved yet.");
+    expect(said).toHaveAttribute("role", "status");
+    expect(said).toHaveAttribute("aria-live", "polite");
+  });
+
+  it("an item found approved shows the same line without announcing it", async () => {
+    setup({ state: "approved" });
+    const said = await screen.findByText("Approved. Not saved yet.");
+    expect(said).toHaveAttribute("aria-live", "off");
+  });
+
   it("an item being read again says so", async () => {
     setup({}, [], true);
     expect(await screen.findByText(/being read again/i)).toBeInTheDocument();

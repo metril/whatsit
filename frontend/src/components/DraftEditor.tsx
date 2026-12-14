@@ -206,8 +206,10 @@ export function DraftEditor({
   });
   const after = () => void send();
 
+  const [approvedHere, setApprovedHere] = useState(false); // said out loud only when this editor approved it
   async function act(kind: "approve" | "skip" | "reopen") {
     setBusy(true);
+    if (kind === "approve") setApprovedHere(true);
     setProblem(null);
     const ok = kind === "reopen" || (await send());
     if (ok) {
@@ -427,6 +429,7 @@ export function DraftEditor({
           </>
         )}
         {(state === "ready" || draft.correcting) && <CorrectBox draft={draft} onSend={correct} />}
+        {state === "approved" && <p className="muted" role="status" aria-live={approvedHere ? "polite" : "off"}>Approved. Not saved yet.</p>}
         <div className="row">
           {state === "ready" && (
             <>

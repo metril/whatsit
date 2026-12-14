@@ -206,6 +206,9 @@ export interface SessionSummary {
   finished: boolean;
   photo_count: number;
   cover_photo_id: string | null;
+  /** Drafts waiting to be approved, and approved (or failed) ones waiting to be saved. */
+  to_review: number;
+  to_save: number;
 }
 export interface GroupIn {
   place_id: string | null;

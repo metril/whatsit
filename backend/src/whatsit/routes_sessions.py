@@ -302,6 +302,38 @@ async def delete_photo(pid: UUID, request: Request, user: CurrentUser) -> Respon
     return Response(status_code=204)
 
 
+@router.delete("/sessions/{sid}", status_code=204)
+async def delete_session(sid: UUID, request: Request, user: CurrentUser) -> Response:
+    """Remove every photo of a shoot the way removing one photo does: it leaves the sheet and Home,
+    nothing of it is saved afterwards, and Homebox is never touched. A late photo brings it back."""
+    row = await require_session(request, sid, user)
+    db = request.app.state.db
+    busy = ApiError(409, "shoot_busy", "Something is being saved. Try again in a moment.")
+    if await db.fetchone(
+        "SELECT 1 FROM drafts WHERE session_id = ? "
+        "AND (state = 'saving' OR undoing_at IS NOT NULL)",
+        (row.id,),
+    ):
+        raise busy
+    # One statement: it removes nothing if a save was claimed a moment ago.
+    await db.execute(
+        "UPDATE photos SET deleted_at = ? WHERE session_id = ? AND deleted_at IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.session_id = ? "
+        "AND (d.state = 'saving' OR d.undoing_at IS NOT NULL))",
+        (utcnow(), row.id, row.id),
+    )
+    if await db.fetchone(
+        "SELECT 1 FROM photos WHERE session_id = ? AND deleted_at IS NULL "
+        "AND EXISTS (SELECT 1 FROM drafts d WHERE d.session_id = ? "
+        "AND (d.state = 'saving' OR d.undoing_at IS NOT NULL))",
+        (row.id, row.id),
+    ):
+        raise busy
+    for g in await db.fetchall("SELECT id FROM photo_groups WHERE session_id = ?", (row.id,)):
+        await _touch(request, g["id"])  # queued readings are superseded
+    return Response(status_code=204)
+
+
 def _removed(photo) -> ApiError:
     if photo.deleted_at is not None:  # never saved to Homebox because of this deletion
         return ApiError(410, "photo_removed", "Removed some days after it was deleted.")
